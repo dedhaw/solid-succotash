@@ -96,6 +96,10 @@ pub(super) async fn transcribe(
             )),
         },
         Ok(serde_json::Value::String(text)) => Ok(text.trim().to_string()),
+        // JSON cut at the cap no longer parses. It is not a transcript.
+        Err(_) if bytes.len() >= BODY_CAP && text.trim_start().starts_with(['{', '"']) => Err(
+            ModelError::Backend("the server's answer is too long".to_string()),
+        ),
         _ => Ok(text.trim().to_string()),
     }
 }

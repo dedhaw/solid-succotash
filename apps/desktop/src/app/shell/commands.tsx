@@ -11,13 +11,7 @@ import {
   LAYOUT_LABELS,
   type TabKind,
 } from "../workspace/model";
-import {
-  selectCanReopen,
-  selectSolo,
-  selectTrayHost,
-  selectTrayPlace,
-  useWorkspace,
-} from "../workspace/store";
+import { selectCanReopen, selectSolo, selectTrayPlace, useWorkspace } from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
 import { startRename } from "./rename";
 import { useTray } from "./useTray";
@@ -64,8 +58,6 @@ export function ShellCommands() {
     (state) => focusedTab(state) !== undefined && (!selectSolo(state) || state.repo !== null),
   );
   const frontNamed = useWorkspace((state) => Boolean(focusedTab(state)?.name));
-  // A single pane showing a terminal has no tray, but its agent tab would.
-  const trayHost = useWorkspace((state) => selectTrayHost(state) !== undefined);
   const trayFits = useTrayFits();
 
   // `Mod+W`. Outside a Mac that is Control+W, which deletes a word in a shell:
@@ -281,16 +273,12 @@ export function ShellCommands() {
         group: "Workspace",
         shortcut: key,
         keywords: [...keywords],
-        enabled: tray.place !== null || trayHost,
+        enabled: tray.place !== null,
         run: () => {
           const state = useWorkspace.getState();
-          // No tray beside this tab: the pane's agent or editor tab comes to the front.
-          const host = selectTrayHost(state);
-          const pane = state.panes[0];
-          if (host && pane) state.activateTab(pane.id, host.id);
           state.setTrayTab(page);
-          // Split panes: the page shows in the menu under the top bar's button.
-          if (selectTrayPlace(useWorkspace.getState()) === "menu") {
+          // No full agent view: the page shows in the menu under the top bar's button.
+          if (selectTrayPlace(state) === "menu") {
             state.setTrayMenuOpen(true);
             return;
           }

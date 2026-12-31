@@ -10,6 +10,7 @@ import { LoaderMark } from "../../app/ui/Loader";
 import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { useAgentData } from "./agentData";
 import { startLogin, startSession } from "./api";
+import { beginStart } from "./starting";
 import type { Provider, Session } from "./types";
 
 function message(error: unknown): string {
@@ -17,10 +18,18 @@ function message(error: unknown): string {
 }
 
 export interface TerminalAgentProps {
+  /** The tab it is in: no other tab takes the agent this one starts. */
+  tabId: string;
   provider: Provider;
   /** The model to start it with. Null: the provider's own default. */
   model?: string | null;
   worktree: string | null;
+  /**
+   * The workspace has no worktree yet: `worktree` is then the main one. A chat
+   * is asked to make itself a worktree; a program in a terminal cannot be, and
+   * would work in the main worktree. So it cannot be started here.
+   */
+  draft?: boolean;
   /** The running session the tab is bound to, if any: one session shows in one tab. */
   session?: Session | undefined;
   /** The tab started a session: it is that tab's. */
@@ -32,9 +41,11 @@ export interface TerminalAgentProps {
 }
 
 export function TerminalAgent({
+  tabId,
   provider,
   model,
   worktree,
+  draft = false,
   session,
   onStarted,
   visible,
@@ -60,9 +71,10 @@ export function TerminalAgent({
   }
 
   const start = async () => {
-    if (!worktree || busy) return;
+    if (!worktree || draft || busy) return;
     setBusy(true);
     setError(null);
+    const settled = beginStart(tabId, { provider: provider.id, worktree }, sessions ?? []);
     try {
       const started = await startSession({
         provider: provider.id,
@@ -74,6 +86,7 @@ export function TerminalAgent({
     } catch (cause) {
       setError(message(cause));
     } finally {
+      settled();
       setBusy(false);
     }
   };
@@ -99,7 +112,7 @@ export function TerminalAgent({
           <button
             type="button"
             className="ws-btn ws-btn-lg ws-btn-primary"
-            disabled={!worktree || busy || sessions === null}
+            disabled={!worktree || draft || busy || sessions === null}
             onClick={start}
           >
             {busy || sessions === null ? <LoaderMark /> : null}
@@ -114,6 +127,11 @@ export function TerminalAgent({
       ) : (
         <p className="ag-term-note">{provider.name} is not installed</p>
       )}
+      {provider.installed && draft ? (
+        <p className="ag-term-note">
+          {provider.name} needs a worktree to run in. Name this workspace to make one.
+        </p>
+      ) : null}
       {error ? (
         <p className="ag-error" role="alert">
           {error}

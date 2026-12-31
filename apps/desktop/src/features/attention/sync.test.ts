@@ -132,6 +132,16 @@ describe("attention sync", () => {
     expect(showNative).not.toHaveBeenCalled();
   });
 
+  it("announces when the window has the focus but is hidden", async () => {
+    focused = true;
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    useWorkspace.getState().selectWorkspace("/code/app-login");
+    report([]);
+    report([waitingChat()]);
+    await settle();
+    expect(showNative).toHaveBeenCalledTimes(1);
+  });
+
   it("announces when the window is in front but shows another workspace", async () => {
     focused = true;
     useWorkspace.getState().selectWorkspace("/code/app");

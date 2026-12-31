@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RateLimit } from "./chat";
 import {
   activityText,
+  contextText,
   formatCost,
   formatTokens,
   limitsToShow,
@@ -23,12 +24,13 @@ const limit = (more: Partial<RateLimit> = {}): RateLimit => ({
 
 describe("numbers", () => {
   it("say tokens and dollars in few digits", () => {
-    expect([1, 364, 999, 1000, 18_449, 999_960, 1_240_000].map(formatTokens)).toEqual([
+    expect([1, 364, 999, 1000, 18_449, 999_949, 999_950, 1_240_000].map(formatTokens)).toEqual([
       "1",
       "364",
       "999",
       "1k",
       "18.4k",
+      "999.9k",
       "1M",
       "1.2M",
     ]);
@@ -114,5 +116,15 @@ describe("limits", () => {
     ]);
     expect(limitsToShow([limit({ resets_at_ms: NOW - 1 })], NOW)).toEqual([]);
     expect(limitsToShow(undefined, NOW)).toEqual([]);
+  });
+});
+
+describe("the context window", () => {
+  const full = (percent: number) => ({ used_tokens: 0, max_tokens: 200_000, percent });
+  it("is mentioned only once it is filling up", () => {
+    expect(contextText(undefined)).toBeNull();
+    expect(contextText(full(59))).toBeNull();
+    expect(contextText(full(60))).toBe("Context 60% full");
+    expect(contextText(full(91.6))).toBe("Context 92% full");
   });
 });

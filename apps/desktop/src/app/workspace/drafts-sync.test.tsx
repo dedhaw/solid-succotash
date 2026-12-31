@@ -281,6 +281,23 @@ describe("a draft the lists resolved before the event came", () => {
   });
 });
 
+describe("a draft that became its worktree while another workspace is selected", () => {
+  it("offers to show it, and leaves the selection alone until asked", async () => {
+    await openDraft();
+    act(() => store().selectWorkspace("/code/app-login"));
+    listed = [app(MAIN, LOGIN, CART)];
+    act(() => store().syncChats([chatSession({ worktree: "/code/app", spawned: [CART.path] })]));
+    await act(() => refreshWorktrees());
+    expect(drafts()).toEqual([]);
+
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
+    expect(store().workspaceId).toBe("/code/app-login");
+    act(() => screen.getByRole("button", { name: "Show" }).click());
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+  });
+});
+
 describe("a list of worktrees read by another part of the window", () => {
   it("cannot take the selected workspace away, and the store asks the daemon itself", async () => {
     listed = [app(MAIN, LOGIN, CART)];

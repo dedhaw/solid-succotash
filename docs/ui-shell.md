@@ -24,7 +24,7 @@ All paths are under `apps/desktop/src/`.
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
-│   └─ .tb-right                   daemon status, Environment button (split layout, or a hidden tray), <Bell/>
+│   └─ .tb-right                   daemon status, Environment button (unless the tray is over a full agent view), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
 │   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
@@ -130,10 +130,9 @@ stylesheet with its component, `mobile.css` last.
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it (a feature that read the list itself hands it over with `offerWorktrees(list)` from `sync.ts`). `fresh: false` marks a list that may be older than what the window knows (asked for before the active worktree was selected, or read elsewhere): it cannot say a worktree is gone. A fresh list also lets go of what pointed at a worktree that is gone: tabs pinned to it (`ws` and `ref` cleared: they follow the selection, empty) and its status override. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayPlace` (`over`
-a single agent or editor pane, `menu` for split panes, or `null`),
-`selectTrayVisible` (the layout has a tray, open or not),
-`selectTrayHost` (where the layout has no tray: the only pane's agent or
-editor tab that would bring one, if any), `selectCanReopen` (a tab closed in
+a full agent view: one pane, an agent in front; `menu` for anything else; or
+`null` with no repository), `selectTrayVisible` (there is a tray, open or not),
+`selectCanReopen` (a tab closed in
 the selected workspace can be brought back),
 `selectSidebarShown`, `selectWorkspace` (selectors for `useWorkspace(…)`);
 hooks `useSolo()`, `useTrayVisible()`, `useSelectedWorkspace()`,
@@ -432,6 +431,10 @@ draft is this window's own and is not saved: it is gone after a reload.
   (docs/features/agents.md): the daemon asks the agent, with that message, to
   create a worktree for the work on a branch it names, and to work there. The
   draft's row says what that agent is doing.
+- **No terminal agent.** An agent that runs in a terminal cannot be asked to
+  make a worktree, so a draft never has one: the main worktree's do not show
+  in it, and its agent tab does not start one, but says to name the workspace
+  first.
 - **The agent creates the worktree**: the draft becomes that workspace, under
   the branch the agent chose, with the chat still in its tab. The store does
   this from the daemon's lists, whichever says so first: the chat's `home`
@@ -690,12 +693,15 @@ staggered rise.
   reopens, the daemon is switched, Refresh is pressed or ten minutes have
   passed) there is no badge and no message. Any other 404 (a relay's or a
   proxy's page) is a failed request like the rest.
-- **Agents**, **Terminals**, **Browsers**, **Editors**, **Drawings**: what is
+- **Terminals**, **Browsers**, **Editors**, **Drawings**: what is
   open in the selected workspace, one row per tab of that kind in its stage
   (`panes`), so the lists change with the selection. A list with nothing open
-  is its heading and `+` only. Click: `activateTab`; `+`: `newAgentTab()` for
-  an agent, `newTerminalTab()` for a terminal, `openTab(kind, { fresh: true })`
-  for the others. The Agents `+` is "New agent" and says its key (`Mod+N`).
+  is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
+  for a terminal, `openTab(kind, { fresh: true })` for the others. Agents are
+  not listed here: they are in the Environment tray's Agents tab, with their
+  "New agent" button. Only a narrow screen, which has no tray, has an
+  **Agents** list too, above Terminals (`useNarrow()`; its `+` is
+  `newAgentTab()`).
   The row of the tab in front in the focused pane is lit (`.sb-active`,
   `aria-current`).
   - **What a row says**: `tabTitle(tab)` (the name the user typed, else the
@@ -746,8 +752,8 @@ under it.
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
 The frame (`app/shell/TopBar.tsx`, `app/shell/topbar.css`) places them and
 holds the sidebar toggle (left, after the window buttons; not on narrow
-screens, which have the drawer button), the daemon status and the split
-layout's Environment button. The bar gets
+screens, which have the drawer button), the daemon status and the
+Environment button. The bar gets
 `.tb-has-repo` while a repository is open; anything with `.tb-repo-only` (the
 toggle, the bell's slot `.tb-bell-slot`) fades and slides in with it and is
 `inert` without a repository.
@@ -884,7 +890,9 @@ tab's name, or F2 on the focused tab, puts a field (`.st-tab-name`) in place
 of the label, whatever the kind: the strip draws it, so a kind's `Label` does
 not have to know. `app/shell/rename.tsx` has `startRename(tabId, place?)`
 (`"strip"`, or `"sidebar"` for the tab's sidebar row: the default when the
-pane is alone and has no strip; the sidebar is opened for it), `useIsRenaming`
+pane is alone and has no strip; the sidebar is opened for it. A lone agent has
+no row there in a wide window, so its strip comes out while its name is typed:
+`useNamingInStrip`, Stage.tsx), `useIsRenaming`
 and the field. What is typed is kept in `useRenaming().draft`: if the field
 goes away without a blur (another workspace is selected, the pane is left
 alone) the name is kept and the rename is over. The commands "Rename tab" (`shell.renameTab`) and "Reset tab
@@ -895,8 +903,8 @@ close x. Enter/Space show a tab, Left/Right move between tabs.
 
 The `+` opens the new-tab menu (hung from the pane, under the `+`; arrow
 keys, Escape): the kinds of `tabKinds`, Agent first. Agent always opens a new
-agent tab for the selected workspace (`newAgentTab(paneId)`, as the sidebar's
-"New agent" and `Mod+N` do); Terminal and Editor always open a new
+agent tab for the selected workspace (`newAgentTab(paneId)`, as the Environment
+tray's "New agent" and `Mod+N` do); Terminal and Editor always open a new
 tab (`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
 because their panels are still shared. **A kind that becomes one-thing-per-tab
 adds itself to `PER_TAB` in `TabStrip.tsx`.**
@@ -1001,7 +1009,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `env.*` | `env-` | `app/shell/EnvTray.tsx`, `app/shell/tray.css`, `features/environment/*` | Tray slides in/out; travelling tab indicator; height animation between tabs; pages slide past each other; folds (folders, rows arriving and leaving, sub-agents, diffs); badge and count ticks; change dots | — |
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
 | `tools.*` (browser) | `tl-` | `features/browser/*` (`BrowserView.tsx`, `browser.css`) | View fades in; loading bar (`tl-load`, as transitions: a real load has no fixed length); page rises in (`tl-page`) and dims while loading (both iframe mode only: a native webview is not DOM); reload icon turns (`tl-rot`); address row focus ring | The "Reloaded" chip (needs a hot-reload signal from a dev server) |
-| `editor.*` | `ed-` | `features/editor/*` (`EditorTab.tsx`, `theme.ts`, `editor.css`) | Header status word cross-fade; changed-on-disk banner folds in and shakes on a refused save; flash on lines written from disk; change bars in the gutter; dirty dot on the tab; tray / pill clearance | Gutter marks for unsaved edits (bars show the diff against HEAD as last saved); click a line number to select the line |
+| `editor.*` | `ed-` | `features/editor/*` (`EditorTab.tsx`, `theme.ts`, `editor.css`) | Header status word cross-fade; changed-on-disk banner folds in and shakes on a refused save; flash on lines written from disk; change bars in the gutter; dirty dot on the tab; pill clearance | Gutter marks for unsaved edits (bars show the diff against HEAD as last saved); click a line number to select the line |
 | `diagrams.*` | `dg-` | `features/diagrams/*` (`diagrams.css`) | List rows (rise in, collapse out, rename shake, hover actions); narrow list slides over; save word fades between states; banner slides down; title and canvas fade on switching; menus pop | The stand-in canvas itself (shapes scaling in, `dg-in`'s scale): the canvas is Excalidraw, which only fades in |
 
 ## Commands and keys
@@ -1026,7 +1034,7 @@ Moving around the window, with VS Code's keys:
 | `Mod+Alt+ArrowRight` / `ArrowLeft`, `Ctrl+Tab` / `Ctrl+Shift+Tab` | `shell.nextTab` / `shell.previousTab` | `cycleTab`: the focused pane's tabs, wrapping. The features' `Mod+Shift+]` / `[` step through tabs of one kind across panes. |
 | `Mod+Alt+ArrowDown` / `ArrowUp` | `shell.nextPane` / `shell.previousPane` | `cyclePane`. Listed only in a split layout. |
 | `Mod+J`, ``Ctrl+` `` | `shell.show.terminal` Show Terminal | The open terminal tab, else a new one. New terminal is the terminal feature's `Mod+T` / ``Ctrl+Shift+` ``. |
-| `Mod+Shift+E` / `Mod+Shift+G` | `shell.tray.files` / `shell.tray.changes` Show files / changes | Sets `trayTab` and opens the tray when it is pushed away. In a single pane showing a terminal, a browser or a diagram there is no tray: the pane's first agent or editor tab (`selectTrayHost`) comes to the front first. Not listed when there is no such tab, or no repository. |
+| `Mod+Shift+E` / `Mod+Shift+G` | `shell.tray.files` / `shell.tray.changes` Show files / changes | Sets `trayTab` and opens the tray when it is pushed away. Without a full agent view it drops the Environment menu down on that page. Not listed with no repository. |
 | none | `shell.closeOtherTabs`, `shell.closeAllTabs` | `closeOtherTabs` (the focused pane) and `closeAllTabs`. Close guards apply: a file with unsaved changes stays and asks. |
 
 Closing and stepping are off while the welcome screen covers the panes.
@@ -1065,16 +1073,25 @@ docs/features/commands.md.
   menu is open over it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
-- The Environment tray goes over the right side of a single pane whose
-  visible tab is an agent or an editor (`data-tray="shown"`: the view keeps
-  clear of it). The top bar's **Environment** button, left of the bell, or
+- The Environment tray goes over the right side of a full agent view, a single
+  pane with an agent in front (`data-tray="shown"`: the view keeps clear of
+  it). The top bar's **Environment** button, left of the bell, or
   `Mod+Alt+B`, pushes it away and brings it back. Until the person chooses, it is open in
   a window with room for it (900px wide) and pushed away in a smaller one.
-- In a split layout the panes take the whole stage and the tray is a menu
+- When something else has the main screen or shares it (a terminal, an editor,
+  a browser, a drawing, split panes) the tray is a menu
   (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
   is open; Escape, a press outside it, or the button closes it. It starts
   closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
+- Between the two the tray flies (`app/shell/trayFlight.ts`, run by
+  `EnvTray`): an open tray shrinks up into the Environment button, which
+  lights up as it arrives, and grows out of it back on the full agent view. A
+  flight turned round starts from where the card is. No flight with reduced
+  motion, for a tray that was pushed away, or for the menu opening and
+  closing, which only drops down. What measures the tray uses the region's
+  box and the card's `offsetHeight`, never the card's own box, which is on
+  the move.
 - Placeholders: whatever the table above still lists.
 - `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
   which relies on the `data-*` attributes and `aria-label`s named on this page

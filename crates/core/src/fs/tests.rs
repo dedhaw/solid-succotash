@@ -192,6 +192,119 @@ fn deleting_a_symlink_removes_the_link_not_its_target() {
     assert!(fx.outside.join("secret.txt").exists());
 }
 
+#[test]
+fn a_nul_byte_is_refused_in_the_root_and_the_path() {
+    let fx = fixture();
+    fx.put("a.txt", "a");
+    assert!(invalid(read(&fx.root, "a.txt\0.png")).contains("NUL"));
+    invalid(fx.save("new\0.txt", "x", None));
+    invalid(read(&format!("{}\0", fx.root), "a.txt"));
+}
+
+#[test]
+fn clean_relative_keeps_plain_names_and_refuses_every_way_up_or_out() {
+    for (path, clean) in [
+        ("", ""),
+        (".", ""),
+        ("a/b.txt", "a/b.txt"),
+        ("./a//b/./c/", "a/b/c"),
+        // Dots that are part of a name are not a way up.
+        ("..a/b..", "..a/b.."),
+        (".../x", ".../x"),
+    ] {
+        assert_eq!(
+            paths::clean_relative(path).unwrap(),
+            Path::new(clean),
+            "{path:?}"
+        );
+    }
+    // Refused even where the result would still be inside.
+    for path in ["..", "a/..", "a/../b", "./..", "/", "/etc/hosts", "//a"] {
+        invalid(paths::clean_relative(path));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_whose_name_starts_like_the_root_is_still_outside() {
+    use std::os::unix::fs::symlink;
+    let fx = fixture();
+    // `<tmp>/worktree-secrets` beside `<tmp>/worktree`.
+    let beside = format!("{}-secrets", fx.root);
+    fs::create_dir_all(&beside).unwrap();
+    fs::write(Path::new(&beside).join("key"), "secret").unwrap();
+    symlink(&beside, fx.path("beside")).unwrap();
+    symlink("../worktree-secrets/key", fx.path("relative")).unwrap();
+
+    for path in ["beside/key", "relative"] {
+        assert!(invalid(read(&fx.root, path)).contains("outside the worktree"));
+        assert!(invalid(fx.save(path, "x", None)).contains("outside the worktree"));
+    }
+    assert_eq!(
+        fs::read_to_string(Path::new(&beside).join("key")).unwrap(),
+        "secret"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_is_refused_however_many_links_lead_to_it() {
+    use std::os::unix::fs::symlink;
+    let fx = fixture();
+    fx.put("dir/inner.txt", "inner");
+    symlink(&fx.outside, fx.path("dir/out")).unwrap();
+    symlink(fx.path("dir/out"), fx.path("second")).unwrap();
+    symlink(fx.path("dir"), fx.path("in")).unwrap();
+    // A link to itself resolves to nothing.
+    symlink(fx.path("loop"), fx.path("loop")).unwrap();
+
+    invalid(read(&fx.root, "second/secret.txt"));
+    invalid(read(&fx.root, "in/out/secret.txt"));
+    invalid(fx.save("in/out/new.txt", "planted", None));
+    not_found(read(&fx.root, "loop"));
+    invalid(fx.save("loop", "x", None));
+    assert!(!fx.outside.join("new.txt").exists());
+
+    // Through the link that stays inside, everything still works.
+    assert_eq!(read(&fx.root, "in/inner.txt").unwrap().content, "inner");
+    saved(fx.save("in/new.txt", "new", None).unwrap());
+    assert_eq!(fs::read_to_string(fx.path("dir/new.txt")).unwrap(), "new");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_root_that_is_a_link_is_the_folder_it_points_at() {
+    let fx = fixture();
+    fx.put("a.txt", "a");
+    let link = format!("{}-link", fx.root);
+    std::os::unix::fs::symlink(&fx.root, &link).unwrap();
+    assert_eq!(read(&link, "a.txt").unwrap().content, "a");
+    invalid(read(&link, "../outside/secret.txt"));
+}
+
+#[test]
+fn a_file_is_not_a_folder_to_put_things_in() {
+    let fx = fixture();
+    fx.put("a.txt", "a");
+    fx.put("b.txt", "b");
+
+    let moved = rename(&RenameRequest {
+        root: fx.root.clone(),
+        from: "b.txt".into(),
+        to: "a.txt/b.txt".into(),
+    });
+    assert!(invalid(moved).contains("not inside a folder"));
+    assert!(fx.save("a.txt/new.txt", "x", None).is_err());
+    assert!(create(&CreateRequest {
+        root: fx.root.clone(),
+        path: "a.txt/new.txt".into(),
+        kind: EntryKind::File,
+    })
+    .is_err());
+    assert_eq!(fs::read_to_string(fx.path("a.txt")).unwrap(), "a");
+    assert_eq!(fs::read_to_string(fx.path("b.txt")).unwrap(), "b");
+}
+
 // ---- listing ----
 
 #[test]
@@ -421,6 +534,80 @@ fn reading_a_folder_or_a_missing_file_fails_clearly() {
     assert!(not_found(read(&fx.root, "dir/missing.txt")).contains("dir/missing.txt"));
 }
 
+/// Reading a pipe nobody writes to would never end.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_refused_instead_of_waited_for() {
+    let fx = fixture();
+    let made = std::process::Command::new("mkfifo")
+        .arg(fx.path("pipe"))
+        .arg(fx.path("pipe.png"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(invalid(read(&fx.root, "pipe")).contains("not a regular file"));
+    assert!(invalid(image(&fx.root, "pipe.png")).contains("not a regular file"));
+    assert!(invalid(fx.save("pipe", "x", None)).contains("not a regular file"));
+}
+
+#[test]
+fn an_image_is_read_as_it_is_with_the_type_its_name_says() {
+    let fx = fixture();
+    let bytes = [0x89, b'P', b'N', b'G', 0, 0xFF];
+    for (name, media_type) in [
+        ("a.png", "image/png"),
+        ("UPPER.PNG", "image/png"),
+        ("a.jpg", "image/jpeg"),
+        ("a.jpeg", "image/jpeg"),
+        ("a.gif", "image/gif"),
+        ("a.webp", "image/webp"),
+        ("a.avif", "image/avif"),
+        ("a.bmp", "image/bmp"),
+        ("favicon.ico", "image/x-icon"),
+        ("dir/logo.svg", "image/svg+xml"),
+    ] {
+        fx.put(name, bytes);
+        let read = image(&fx.root, name).unwrap();
+        assert_eq!(read.media_type, media_type, "{name}");
+        assert_eq!(read.bytes, bytes, "{name}");
+    }
+}
+
+#[test]
+fn only_image_files_inside_the_root_are_read_as_images() {
+    let fx = fixture();
+    fx.put("notes.txt", "text");
+    fx.put("png", "no extension");
+    fs::create_dir_all(fx.path("folder.png")).unwrap();
+    fs::write(fx.outside.join("private.png"), "secret").unwrap();
+
+    assert!(invalid(image(&fx.root, "notes.txt")).contains("not an image"));
+    assert!(invalid(image(&fx.root, "png")).contains("not an image"));
+    assert!(invalid(image(&fx.root, "folder.png")).contains("folder"));
+    not_found(image(&fx.root, "missing.png"));
+    invalid(image(&fx.root, "../outside/private.png"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(fx.outside.join("private.png"), fx.path("link.png")).unwrap();
+        assert!(invalid(image(&fx.root, "link.png")).contains("outside the worktree"));
+    }
+}
+
+#[test]
+fn an_image_over_the_size_cap_is_refused() {
+    let fx = fixture();
+    // Sparse: no real disk space is used.
+    fs::File::create(fx.path("big.png"))
+        .unwrap()
+        .set_len(MAX_IMAGE_BYTES + 1)
+        .unwrap();
+    let message = invalid(image(&fx.root, "big.png"));
+    assert!(
+        message.contains("too large") && message.contains("20.0 MB"),
+        "{message}"
+    );
+}
+
 // ---- writing ----
 
 #[test]
@@ -612,6 +799,100 @@ fn rename_moves_an_entry_and_refuses_to_replace_one() {
 }
 
 #[test]
+fn a_name_can_change_only_its_case() {
+    let fx = fixture();
+    fx.put("a.txt", "a");
+    fx.put("dir/keep", "kept");
+    fx.put("dir/été", "summer");
+    for (from, to, kind) in [
+        ("a.txt", "A.txt", EntryKind::File),
+        ("dir/été", "dir/ÉTÉ", EntryKind::File),
+        ("dir", "Dir", EntryKind::Dir),
+    ] {
+        let moved = rename(&RenameRequest {
+            root: fx.root.clone(),
+            from: from.into(),
+            to: to.into(),
+        })
+        .unwrap();
+        assert_eq!((moved.path.as_str(), moved.kind), (to, kind));
+    }
+    // What the folder lists is the new spelling, not just another way in.
+    assert_eq!(fx.list("", true).unwrap(), vec!["Dir", "A.txt"]);
+    assert_eq!(fs::read_to_string(fx.path("A.txt")).unwrap(), "a");
+    assert_eq!(fs::read_to_string(fx.path("Dir/keep")).unwrap(), "kept");
+    assert_eq!(fs::read_to_string(fx.path("Dir/ÉTÉ")).unwrap(), "summer");
+}
+
+#[test]
+fn a_rename_never_replaces_another_name_of_the_same_file() {
+    let fx = fixture();
+    let refused = |from: &str, to: &str| {
+        let result = rename(&RenameRequest {
+            root: fx.root.clone(),
+            from: from.into(),
+            to: to.into(),
+        });
+        assert!(invalid(result).contains("already exists"), "{from} to {to}");
+    };
+    fx.put("a.txt", "a");
+    fx.put("dir/keep", "");
+    fs::hard_link(fx.path("a.txt"), fx.path("b.txt")).unwrap();
+    fs::hard_link(fx.path("a.txt"), fx.path("dir/A.txt")).unwrap();
+    refused("a.txt", "a.txt");
+    refused("a.txt", "b.txt");
+    refused("a.txt", "dir/A.txt");
+
+    // Two files whose names differ only in case: only where the disk allows.
+    if !fx.path("A.TXT").exists() {
+        fs::hard_link(fx.path("a.txt"), fx.path("A.txt")).unwrap();
+        refused("a.txt", "A.txt");
+        fx.put("other", "one");
+        fx.put("Other", "two");
+        refused("other", "Other");
+        assert_eq!(fs::read_to_string(fx.path("Other")).unwrap(), "two");
+        assert!(fx.path("A.txt").exists());
+    }
+    assert!(fx.path("a.txt").exists() && fx.path("b.txt").exists());
+}
+
+#[test]
+fn renaming_a_folder_moves_what_is_in_it() {
+    let fx = fixture();
+    fx.put("old/sub/a.txt", "a");
+    let moved = rename(&RenameRequest {
+        root: fx.root.clone(),
+        from: "old".into(),
+        to: "new".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        (moved.name.as_str(), moved.kind, moved.size, moved.symlink),
+        ("new", EntryKind::Dir, 0, false)
+    );
+    assert_eq!(fs::read_to_string(fx.path("new/sub/a.txt")).unwrap(), "a");
+    assert!(!fx.path("old").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn renaming_a_link_moves_the_link_even_when_it_leads_nowhere() {
+    let fx = fixture();
+    std::os::unix::fs::symlink("gone", fx.path("old")).unwrap();
+    let moved = rename(&RenameRequest {
+        root: fx.root.clone(),
+        from: "old".into(),
+        to: "new".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        (moved.kind, moved.size, moved.symlink),
+        (EntryKind::File, 0, true)
+    );
+    assert_eq!(fs::read_link(fx.path("new")).unwrap(), Path::new("gone"));
+}
+
+#[test]
 fn delete_removes_files_and_folder_trees_but_never_the_root_or_dot_git() {
     let fx = fixture();
     fx.put("a.txt", "a");
@@ -662,9 +943,61 @@ async fn the_service_runs_the_same_operations() {
     assert_eq!(listing.entries.len(), 1);
     let all = service.files(fx.root.clone()).await.unwrap();
     assert_eq!(all.files, vec!["a.txt"]);
+    let made = service
+        .create(CreateRequest {
+            root: fx.root.clone(),
+            path: "b.png".into(),
+            kind: EntryKind::File,
+        })
+        .await
+        .unwrap();
+    assert_eq!(made.path, "b.png");
+    let moved = service
+        .rename(RenameRequest {
+            root: fx.root.clone(),
+            from: "b.png".into(),
+            to: "c.png".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(moved.path, "c.png");
+    let drawn = service
+        .image(fx.root.clone(), "c.png".into())
+        .await
+        .unwrap();
+    assert_eq!((drawn.bytes.len(), drawn.media_type), (0, "image/png"));
+
+    // A dropped file is kept with the daemon's data, not in the worktree.
+    let dropped = service
+        .save_drop("shot.png".into(), b"png".to_vec())
+        .await
+        .unwrap();
+    assert!(Path::new(&dropped.path).starts_with(tmp.path().join("drops")));
+    assert_eq!(fs::read(&dropped.path).unwrap(), b"png");
+
     service
         .delete(fx.root.clone(), "a.txt".into())
         .await
         .unwrap();
     assert!(!fx.path("a.txt").exists());
+}
+
+/// `.GIT` is `.git` on a file system that ignores case (macOS by default),
+/// and git itself refuses that name everywhere.
+#[test]
+fn dot_git_is_protected_however_it_is_spelled() {
+    let fx = fixture();
+    fx.put(".git/HEAD", "ref");
+    fx.put("a.txt", "a");
+    for path in [".GIT", ".Git/HEAD", "./.gIT"] {
+        assert!(invalid(delete(&fx.root, path)).contains(".git cannot be changed"));
+        for (from, to) in [(path, "moved"), ("a.txt", path)] {
+            invalid(rename(&RenameRequest {
+                root: fx.root.clone(),
+                from: from.into(),
+                to: to.into(),
+            }));
+        }
+    }
+    assert_eq!(fs::read_to_string(fx.path(".git/HEAD")).unwrap(), "ref");
 }

@@ -450,7 +450,9 @@ fn rename(request: &RenameRequest) -> Result<Entry> {
     let from_meta = fs::symlink_metadata(&from)
         .map_err(|_| Error::NotFound(format!("{} does not exist", paths::display(&from_rel))))?;
     let to = paths::resolve_entry(&root, &to_rel)?;
-    if fs::symlink_metadata(&to).is_ok() {
+    let taken = fs::symlink_metadata(&to)
+        .is_ok_and(|to_meta| !only_case_differs(&from, &from_meta, &to, &to_meta));
+    if taken {
         return Err(Error::Invalid(format!(
             "{} already exists",
             paths::display(&to_rel)
@@ -476,6 +478,40 @@ fn rename(request: &RenameRequest) -> Result<Entry> {
     })
 }
 
+/// Whether `to` is `from` itself, found under another case because the file
+/// system ignores case: the one name that exists and may still be renamed to.
+fn only_case_differs(from: &Path, from_meta: &Metadata, to: &Path, to_meta: &Metadata) -> bool {
+    let (Some(parent), Some(old), Some(new)) = (to.parent(), from.file_name(), to.file_name())
+    else {
+        return false;
+    };
+    if from.parent() != Some(parent)
+        || old.to_string_lossy().to_lowercase() != new.to_string_lossy().to_lowercase()
+        || !same_file(from_meta, to_meta)
+    {
+        return false;
+    }
+    // A hard link is the same file too. It has an entry of its own, spelled
+    // exactly like that. When the folder cannot be read, assume there is one.
+    fs::read_dir(parent).is_ok_and(|entries| {
+        entries
+            .into_iter()
+            .all(|entry| entry.is_ok_and(|entry| entry.file_name() != new))
+    })
+}
+
+#[cfg(unix)]
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// Not known here, so nothing is taken for the same file.
+#[cfg(not(unix))]
+fn same_file(_: &Metadata, _: &Metadata) -> bool {
+    false
+}
+
 fn delete(root: &str, path: &str) -> Result<()> {
     let root = paths::canonical_root(root)?;
     let rel = paths::clean_relative(path)?;
@@ -499,8 +535,10 @@ fn entry_name(rel: &Path) -> Result<String> {
 }
 
 /// Renaming or deleting the repository metadata is never what the editor means.
+/// Any case counts: `.GIT` is the same folder on macOS, and no name git accepts.
 fn refuse_git_dir(rel: &Path) -> Result<()> {
-    if rel.components().next().map(|c| c.as_os_str()) == Some(".git".as_ref()) {
+    let first = rel.components().next().map(|c| c.as_os_str());
+    if first.is_some_and(|name| name.eq_ignore_ascii_case(".git")) {
         return Err(Error::Invalid(
             ".git cannot be changed from the editor".into(),
         ));

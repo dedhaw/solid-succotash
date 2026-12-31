@@ -69,6 +69,9 @@ was saved before, the dialog names it and offers "Keep waiting", which hides
 the dialog until the next time the connection drops; the shell keeps retrying
 every 5 seconds either way and the dialog goes away when the daemon answers.
 
+It also appears when the daemon answers but refuses the token this app has, or
+the lack of one: "This daemon needs its token", with the address filled in.
+
 When the daemon is expected on this very device (a loopback address was
 chosen, or a browser tab is still on the default `127.0.0.1:7433`) the dialog
 says so instead: "Can't reach the daemon on this machine", start `workspaced`,
@@ -172,8 +175,8 @@ None of this has been run yet. The steps follow the Tauri CLI in this repo
    `apps/desktop/src-tauri/tauri.ios.conf.json` with
    `{ "bundle": { "iOS": { "developmentTeam": "<team id>" } } }`.
 5. Start a daemon to connect to. For the simulator, which shares the Mac's
-   network: `make daemon`, then in the app enter `127.0.0.1` and leave the token
-   empty.
+   network: `make daemon`, then in the app enter `127.0.0.1` and the token
+   the daemon shows.
 6. `make ios-dev` and pick a simulator. The connect screen should appear.
 7. On a real phone: `make ios-dev ARGS="--host"` (the dev server must listen
    on the network; `vite.config.ts` already honours `TAURI_DEV_HOST`). Run the

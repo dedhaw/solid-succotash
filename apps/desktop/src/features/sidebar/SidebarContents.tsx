@@ -1,9 +1,11 @@
 /**
  * What the sidebar tray lists: Workspaces (one per git worktree, main first,
  * then the drafts: workspaces that have no worktree yet), then what is open
- * in the selected one: Agents, Terminals, Browsers, Editors and Drawings (its
- * tabs of those kinds, each with a close button and a name that can be typed). The box around it (pill <->
- * tray, Account, Settings) is app/shell/Sidebar.tsx.
+ * in the selected one: Terminals, Browsers, Editors and Drawings (its tabs of
+ * those kinds, each with a close button and a name that can be typed). Its
+ * agents are in the Environment tray (features/environment/AgentsTab.tsx);
+ * only a narrow screen, which has no tray, lists them here. The box around it
+ * (pill <-> tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
  * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
@@ -35,6 +37,7 @@ import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
+import { useNarrow } from "../mobile/drawer";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
@@ -778,13 +781,15 @@ function Lists() {
   const kept = useRef(listed);
   if (hasRepo) kept.current = listed;
   const workspaces = usePresence(kept.current);
+  // A narrow screen has no Environment tray: its drawer is where the agents are.
+  const narrow = useNarrow();
   const agents = useToolTabs("agent");
   const terminals = useToolTabs("term");
   const browsers = useToolTabs("browser");
   const editors = useToolTabs("editor");
   const drawings = useToolTabs("draw");
   const afterWorkspaces = 1 + workspaces.length;
-  const afterAgents = afterWorkspaces + 1 + agents.length;
+  const afterAgents = afterWorkspaces + (narrow ? 1 + agents.length : 0);
   const afterTerminals = afterAgents + 1 + terminals.length;
   const afterBrowsers = afterTerminals + 1 + browsers.length;
   const afterEditors = afterBrowsers + 1 + editors.length;
@@ -822,16 +827,18 @@ function Lists() {
         </div>
         <WorkspaceList rows={workspaces} />
       </section>
-      <ToolList
-        kind="agent"
-        title="Agents"
-        add="New agent"
-        shortcut={NEW_AGENT_SHORTCUT[0]}
-        onAdd={newAgentTab}
-        RowLabel={AgentName}
-        rows={agents}
-        from={afterWorkspaces}
-      />
+      {narrow ? (
+        <ToolList
+          kind="agent"
+          title="Agents"
+          add="New agent"
+          shortcut={NEW_AGENT_SHORTCUT[0]}
+          onAdd={newAgentTab}
+          RowLabel={AgentName}
+          rows={agents}
+          from={afterWorkspaces}
+        />
+      ) : null}
       <ToolList
         kind="term"
         title="Terminals"

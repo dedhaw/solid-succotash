@@ -4,6 +4,7 @@ import {
   Annotation,
   Compartment,
   EditorState,
+  type Extension,
   RangeSet,
   RangeSetBuilder,
   StateEffect,
@@ -59,6 +60,13 @@ export interface CodeEditorProps {
    * line" can move this editor's cursor: see `reveal.ts`.
    */
   docId?: string;
+  /**
+   * Shows the text another way (the markdown view), with a language of its
+   * own instead of the path's. It can come and go while the editor stays.
+   */
+  extension?: Extension;
+  /** Called with the editor when it is there, after everything that happens in it, and with null when it goes. */
+  onView?: (view: EditorView | null) => void;
 }
 
 /** How long the wash on freshly written lines lasts (editor.css: `ed-flash`). */
@@ -145,6 +153,8 @@ export function CodeEditor({
   visible = true,
   takeFocus = false,
   docId,
+  extension,
+  onView,
 }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
@@ -152,6 +162,12 @@ export function CodeEditor({
   useEffect(() => {
     changed.current = onChange;
   }, [onChange]);
+  const watching = useRef(onView);
+  useEffect(() => {
+    watching.current = onView;
+  }, [onView]);
+  const syntax = () =>
+    extension ?? (language === undefined ? languageFor(path) : languageByName(language));
   const [languageSlot] = useState(() => new Compartment());
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only; the text is replaced through `revision` or a new key.
@@ -167,12 +183,13 @@ export function CodeEditor({
           keymap.of([indentWithTab]),
           EditorState.tabSize.of(2),
           indentUnit.of("  "),
-          languageSlot.of(language === undefined ? languageFor(path) : languageByName(language)),
+          languageSlot.of(syntax()),
           workspaceTheme,
           marksField,
           flashField,
           EditorView.contentAttributes.of({ "aria-label": `Contents of ${path}` }),
           EditorView.updateListener.of((update) => {
+            watching.current?.(update.view);
             if (!update.docChanged) return;
             if (update.transactions.every((transaction) => transaction.annotation(external))) {
               return;
@@ -183,6 +200,7 @@ export function CodeEditor({
       }),
     });
     editor.current = view;
+    watching.current?.(view);
     const detach = docId ? attachView(docId, view) : null;
     // A split being dragged, a pane gliding to its place, the tray opening:
     // the editor's box changes without the window resizing. Measure again.
@@ -195,21 +213,19 @@ export function CodeEditor({
       observer?.disconnect();
       detach?.();
       editor.current = null;
+      watching.current?.(null);
       view.destroy();
     };
   }, []);
 
-  // The guess at the language changed.
-  const shownLanguage = useRef(language);
+  // The guess at the language changed, or how the text is shown.
+  const shown = useRef({ language, extension });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `syntax` is made from what is listed.
   useEffect(() => {
-    if (language === shownLanguage.current) return;
-    shownLanguage.current = language;
-    editor.current?.dispatch({
-      effects: languageSlot.reconfigure(
-        language === undefined ? languageFor(path) : languageByName(language),
-      ),
-    });
-  }, [language, path, languageSlot]);
+    if (language === shown.current.language && extension === shown.current.extension) return;
+    shown.current = { language, extension };
+    editor.current?.dispatch({ effects: languageSlot.reconfigure(syntax()) });
+  }, [language, extension, path, languageSlot]);
 
   // The text was replaced from disk.
   const shownRevision = useRef(revision);

@@ -85,6 +85,7 @@ impl Harness {
                 mode: None,
                 model: None,
                 make_worktree: false,
+                ..StartChat::default()
             })
             .await
             .unwrap()
@@ -99,6 +100,7 @@ impl Harness {
             mode: None,
             model: Some(model.into()),
             make_worktree: false,
+            ..StartChat::default()
         };
         self.agents.chat.start(request).await.unwrap()
     }
@@ -220,7 +222,8 @@ async fn a_turn_streams_into_the_transcript_and_ends_done() {
         bodies(&transcript),
         vec![
             &ChatItemBody::User {
-                text: "hello there".into()
+                text: "hello there".into(),
+                images: Vec::new(),
             },
             &ChatItemBody::Assistant {
                 text: "Hello".into(),
@@ -528,6 +531,7 @@ fn old_items_lose_their_detail_when_a_chat_holds_too_much() {
         at_ms: 0,
         body: ChatItemBody::User {
             text: "long ".repeat(100),
+            images: Vec::new(),
         },
     };
     // Ten bytes of output and nine of diff a row; what is said is not detail.
@@ -799,7 +803,8 @@ async fn malformed_lines_are_skipped_and_the_turn_goes_on() {
         bodies(&transcript),
         vec![
             &ChatItemBody::User {
-                text: "garbage in".into()
+                text: "garbage in".into(),
+                images: Vec::new(),
             },
             // Among the garbage is a request the app does not know.
             &ChatItemBody::Notice {
@@ -1045,6 +1050,7 @@ async fn bad_requests_are_refused_with_a_reason() {
         mode: None,
         model: None,
         make_worktree: false,
+        ..StartChat::default()
     };
     let unknown = h.agents.chat.start(start("nope", h.worktree())).await;
     assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
@@ -1140,6 +1146,7 @@ impl Harness {
             mode: None,
             model: None,
             make_worktree: false,
+            ..StartChat::default()
         };
         self.agents.chat.start(request).await.unwrap()
     }
@@ -1461,7 +1468,8 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
         bodies(&transcript),
         vec![
             &ChatItemBody::User {
-                text: "permission please".into()
+                text: "permission please".into(),
+                images: Vec::new(),
             },
             &ChatItemBody::Tool {
                 tool: "Bash".into(),
@@ -1509,7 +1517,8 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 output_tokens: None,
             },
             &ChatItemBody::User {
-                text: CONTINUE_MESSAGE.into()
+                text: CONTINUE_MESSAGE.into(),
+                images: Vec::new(),
             },
             &ChatItemBody::Assistant {
                 text: "Carrying on".into(),
@@ -1561,7 +1570,8 @@ async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_clos
     assert_eq!(texts(&transcript), vec!["Thinking", "Carrying on"]);
     assert!(transcript.items.iter().any(|item| item.body
         == ChatItemBody::User {
-            text: CONTINUE_MESSAGE.into()
+            text: CONTINUE_MESSAGE.into(),
+            images: Vec::new(),
         }));
 }
 
@@ -1774,7 +1784,8 @@ async fn a_chat_the_user_stopped_while_it_was_coming_back_stays_ended() {
     assert_eq!(transcript.session.status, ChatStatus::Idle);
     assert!(!transcript.items.iter().any(|item| item.body
         == ChatItemBody::User {
-            text: CONTINUE_MESSAGE.into()
+            text: CONTINUE_MESSAGE.into(),
+            images: Vec::new(),
         }));
     again.agents.chat.flush();
     assert_eq!(again.saved(&session.id)["session"]["running"], false);
@@ -1805,7 +1816,8 @@ async fn a_chat_the_user_interrupted_while_it_was_coming_back_does_not_go_on() {
     assert_eq!(texts(&transcript).last(), Some(&"resumed fake-session-1"));
     assert!(!transcript.items.iter().any(|item| item.body
         == ChatItemBody::User {
-            text: CONTINUE_MESSAGE.into()
+            text: CONTINUE_MESSAGE.into(),
+            images: Vec::new(),
         }));
 }
 
@@ -1827,6 +1839,7 @@ async fn a_chat_starts_in_auto_mode_unless_another_is_asked_for() {
         mode: Some(ChatMode::Plan),
         model: None,
         make_worktree: false,
+        ..StartChat::default()
     };
     let session = h.agents.chat.start(request).await.unwrap();
     assert_eq!(session.mode, Some(ChatMode::Plan));
@@ -2046,6 +2059,7 @@ async fn a_change_of_model_is_refused_for_a_bad_model_or_an_ended_chat() {
         mode: None,
         model: Some("--dangerously-skip-permissions".into()),
         make_worktree: false,
+        ..StartChat::default()
     };
     let refused = h.agents.chat.start(request).await;
     assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
@@ -2089,7 +2103,7 @@ fn said(transcript: &ChatTranscript) -> Vec<&str> {
         .items
         .iter()
         .filter_map(|item| match &item.body {
-            ChatItemBody::User { text } => Some(text.as_str()),
+            ChatItemBody::User { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect()
@@ -2106,6 +2120,7 @@ async fn a_chat_of_a_workspace_without_a_worktree_is_asked_to_make_one() {
         mode: None,
         make_worktree: true,
         model: None,
+        ..StartChat::default()
     };
     let session = h.agents.chat.start(request).await.unwrap();
     assert_eq!(session.title, "hello");
@@ -2137,6 +2152,7 @@ async fn the_request_to_make_a_worktree_waits_for_the_first_message() {
         mode: None,
         make_worktree: true,
         model: None,
+        ..StartChat::default()
     };
     let session = h.agents.chat.start(request).await.unwrap();
     assert_eq!(session.status, ChatStatus::Idle);
@@ -2286,6 +2302,7 @@ async fn a_revived_chat_keeps_its_mode_and_its_model() {
         mode: Some(ChatMode::Plan),
         model: Some("opus".into()),
         make_worktree: false,
+        ..StartChat::default()
     };
     let session = h.agents.chat.start(request).await.unwrap();
     h.until_status(&session.id, ChatStatus::Done).await;
@@ -2504,7 +2521,7 @@ async fn two_messages_racing_to_revive_a_chat_start_one_agent() {
         .items
         .iter()
         .filter(
-            |item| matches!(&item.body, ChatItemBody::User { text } if text.starts_with("hang")),
+            |item| matches!(&item.body, ChatItemBody::User { text, .. } if text.starts_with("hang")),
         )
         .count();
     assert_eq!(said, 1);
@@ -2827,6 +2844,7 @@ impl Harness {
             mode: None,
             model: None,
             make_worktree: true,
+            ..StartChat::default()
         };
         self.agents.chat.start(request).await.unwrap()
     }
@@ -4201,3 +4219,6 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
         .await;
     assert_eq!(transcript.session.mode, Some(ChatMode::Plan));
 }
+
+#[path = "image_tests.rs"]
+mod images;

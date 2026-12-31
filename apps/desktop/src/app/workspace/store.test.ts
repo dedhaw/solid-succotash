@@ -19,7 +19,6 @@ import {
   selectCanReopen,
   selectSidebarShown,
   selectSolo,
-  selectTrayHost,
   selectTrayPlace,
   selectTrayVisible,
   selectWorktree,
@@ -430,12 +429,11 @@ describe("workspaces", () => {
 describe("panes, tabs and trays", () => {
   beforeEach(() => workspace().openRepo("r1"));
 
-  it("puts the Environment tray over a lone agent pane and in a menu for split panes", () => {
+  it("puts the Environment tray over a full agent view and in a menu for anything else", () => {
     expect(selectTrayPlace(workspace())).toBe("over");
     workspace().openTab("term");
     expect(selectSolo(workspace())).toBe(false);
-    expect(selectTrayPlace(workspace())).toBeNull();
-    expect(selectTrayVisible(workspace())).toBe(false);
+    expect(selectTrayPlace(workspace())).toBe("menu");
     workspace().openTab("agent");
     expect(selectTrayPlace(workspace())).toBe("over");
     workspace().setLayout("cols2");
@@ -495,11 +493,13 @@ describe("panes, tabs and trays", () => {
     expect(JSON.parse(localStorage.getItem("workspace.layout") ?? "{}").trayOpen).toBeUndefined();
   });
 
-  it("keeps the Environment tray beside a lone editor too", () => {
-    workspace().openTab("editor");
-    expect(selectTrayVisible(workspace())).toBe(true);
-    workspace().openTab("draw");
-    expect(selectTrayVisible(workspace())).toBe(false);
+  it("has the Environment menu whatever takes the main screen from the agent", () => {
+    for (const kind of ["term", "browser", "editor", "draw"] as const) {
+      workspace().openTab(kind);
+      expect(selectTrayPlace(workspace())).toBe("menu");
+    }
+    workspace().closeRepo();
+    expect(selectTrayPlace(workspace())).toBeNull();
   });
 
   it("toggles the sidebar, in step with useShell, and only with a repository open", () => {
@@ -809,24 +809,6 @@ describe("closing several tabs", () => {
     } finally {
       setCloseGuard("browser", null);
     }
-  });
-});
-
-describe("the tab that has the Environment tray", () => {
-  it("is the pane's agent or editor tab, while another kind is in front of it", () => {
-    workspace().openRepo("r1");
-    const agent = workspace().panes[0]?.tabs[0];
-    // The tray is there already.
-    expect(selectTrayHost(workspace())).toBeUndefined();
-    workspace().openTab("term", { fresh: true });
-    expect(selectTrayPlace(workspace())).toBeNull();
-    expect(selectTrayHost(workspace())).toBe(agent);
-    workspace().closeTab(workspace().panes[0]?.id ?? "", agent?.id ?? "");
-    expect(selectTrayHost(workspace())).toBeUndefined();
-  });
-
-  it("is nothing with no repository open", () => {
-    expect(selectTrayHost(workspace())).toBeUndefined();
   });
 });
 
@@ -1549,5 +1531,302 @@ describe("stages at the edges", () => {
     });
     expect(tabRoot(workspace(), term ?? {})).toBeNull();
     expect(tabRoot(workspace(), workspace().panes[0]?.tabs[0] ?? {})).toBe("/code/app-login");
+  });
+});
+
+describe("saved layouts that are damaged or old", () => {
+  const read = () => JSON.parse(localStorage.getItem("workspace.layout") ?? "{}");
+  const refsOf = (panes: { tabs: { ref?: string; kind: string }[] }[] | undefined) =>
+    (panes ?? []).flatMap((pane) => pane.tabs.map((tab) => tab.ref ?? tab.kind));
+  const stage = (pane: string, ...tabs: object[]) => ({
+    layout: "single",
+    tree: { type: "pane", id: pane },
+    focusedPane: pane,
+    panes: [{ id: pane, active: (tabs[0] as { id?: string })?.id, tabs }],
+  });
+  const term = (id: string) => ({ id, kind: "term", ref: id });
+
+  /** Puts `saved` where the app repository is remembered, then opens it. */
+  const openSaved = (saved: unknown) => {
+    workspace().openRepo("r1");
+    workspace().openRepo("r2");
+    const store = read();
+    const key = Object.keys(store.repos).find((other) => other.endsWith("|/code/app")) ?? "";
+    expect(key).not.toBe("");
+    store.repos[key] = saved;
+    localStorage.setItem("workspace.layout", JSON.stringify(store));
+    workspace().openRepo("r1");
+  };
+
+  it("opens the repository with an agent tab when nothing saved can be used", () => {
+    for (const saved of [
+      7,
+      null,
+      {},
+      { stages: {} },
+      { stages: { "/code/app": null, "/code/app-login": { panes: "none" } } },
+    ]) {
+      openSaved(saved);
+      expect(workspace().repo?.id).toBe("r1");
+      expect(refsOf(workspace().panes)).toEqual(["agent"]);
+      expect(workspace().parked).toEqual({});
+    }
+  });
+
+  it("keeps the stages that can be read beside one that cannot", () => {
+    openSaved({
+      trayTab: 4,
+      stages: { "/code/app": { panes: [{}] }, "/code/app-login": stage("p1", term("t-login")) },
+    });
+    expect(refsOf(workspace().panes)).toEqual(["agent"]);
+    expect(refsOf(workspace().parked["/code/app-login"]?.panes)).toEqual(["t-login"]);
+    expect(workspace().trayTab).toBe("files");
+  });
+
+  it("gives a tab two stages claim to the first one only", () => {
+    openSaved({
+      stages: {
+        "/code/app": stage("p1", term("same")),
+        "/code/app-login": stage("p2", term("same")),
+      },
+    });
+    expect(refsOf(workspace().panes)).toEqual(["same"]);
+    expect(workspace().parked).toEqual({});
+  });
+
+  it("does not bring back the stage of a draft from an earlier launch, nor a pin to one", () => {
+    openSaved({
+      stages: {
+        "/code/app": stage("p1", { id: "a1", kind: "agent", ws: "draft:7", ref: "c1" }),
+        "draft:7": stage("p2", term("t-draft")),
+      },
+    });
+    expect(workspace().parked).toEqual({});
+    // The tab is there, as an empty chat of the selected workspace.
+    expect(workspace().panes[0]?.tabs).toEqual([{ id: "a1", kind: "agent" }]);
+    expect(tabWorkspace(workspace(), workspace().panes[0]?.tabs[0] ?? {})?.id).toBe("/code/app");
+  });
+
+  it("ignores ids that are not there any more", () => {
+    workspace().openRepo("r1");
+    workspace().openTab("term", { ref: "t1" });
+    const before = workspace();
+    before.openRepo("gone");
+    before.selectWorkspace("gone");
+    before.closeTab("gone", "gone");
+    before.closeOtherTabs(before.panes[0]?.id ?? "", "gone");
+    before.renameTab("gone", "x");
+    before.noteDraftChat("draft:9", "c1");
+    before.discardDraft("draft:9");
+    expect(before.resolveDraft("draft:9", "/code/app-login")).toBe(false);
+    expect(showTab("gone")).toBe(false);
+    expect(workspace()).toBe(before);
+  });
+});
+
+describe("closing the last tab", () => {
+  it("of a parked workspace leaves that stage one empty chat of its own", () => {
+    workspace().openRepo("r1");
+    const pane = workspace().panes[0];
+    const tab = pane?.tabs[0]?.id ?? "";
+    workspace().updateTab(tab, { ref: "c1" });
+    workspace().selectWorkspace("/code/app-login");
+    const shown = workspace().panes;
+    workspace().closeTab(pane?.id ?? "", tab);
+    expect(workspace().panes).toBe(shown);
+    const left = workspace().parked["/code/app"]?.panes;
+    expect(left?.map((each) => each.tabs.length)).toEqual([1]);
+    expect(left?.[0]?.tabs[0]).toMatchObject({ kind: "agent", ws: "/code/app" });
+    expect(left?.[0]?.tabs[0]?.ref).toBeUndefined();
+    // It is brought back in the workspace it was closed in, not the one on screen.
+    expect(selectCanReopen(workspace())).toBe(false);
+    workspace().selectWorkspace("/code/app");
+    workspace().reopenClosedTab();
+    expect(everyTab(workspace()).filter((each) => each.ref === "c1")).toHaveLength(1);
+  });
+
+  it("finds a tab in any parked workspace, not only the first", () => {
+    const CART = { ...APP, worktrees: [...APP.worktrees, worktree("/code/app-cart", "fix/cart")] };
+    workspace().syncDaemon([CART, SITE], []);
+    workspace().openRepo("r1");
+    workspace().selectWorkspace("/code/app-login");
+    workspace().openTab("term", { ref: "t-login" });
+    const tab = workspace().panes[0]?.tabs[1]?.id ?? "";
+    workspace().selectWorkspace("/code/app-cart");
+    workspace().renameTab(tab, "server");
+    expect(findTabAnywhere(workspace(), (each) => each.id === tab)).toMatchObject({
+      ws: "/code/app-login",
+      tab: { name: "server" },
+    });
+  });
+});
+
+describe("a repository there is little to show of", () => {
+  const only = (over: Partial<Worktree>): RepoWorktrees => ({
+    ...APP,
+    worktrees: [{ ...worktree("/code/app", "main", true), ...over }],
+  });
+
+  it("with no worktree to work in cannot be opened", () => {
+    workspace().syncDaemon([only({ bare: true }), SITE], []);
+    workspace().openRepo("r1");
+    expect(workspace().repo).toBeNull();
+    expect(useShell.getState().activeWorktree).toBeNull();
+  });
+
+  it("whose main worktree is bare has nowhere for a draft to stand", () => {
+    const bare = only({ bare: true });
+    workspace().syncDaemon(
+      [
+        { ...bare, worktrees: [...bare.worktrees, worktree("/code/app-login", "feat/login")] },
+        SITE,
+      ],
+      [],
+    );
+    workspace().openRepo("r1");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(workspace().newDraft()).toBeNull();
+    expect(workspace().workspaces.map((ws) => ws.id)).toEqual(["/code/app-login"]);
+  });
+
+  it("names a worktree on no branch by its commit, and one with no commit as detached", () => {
+    workspace().syncDaemon([only({ branch: null, detached: true })], []);
+    workspace().openRepo("r1");
+    expect(workspace().workspaces[0]?.branch).toBe("abc1234");
+    workspace().syncDaemon([only({ branch: null, head: null, detached: true })], []);
+    expect(workspace().workspaces[0]?.branch).toBe("detached");
+  });
+});
+
+describe("drafts and what else is open", () => {
+  const CART = { ...APP, worktrees: [...APP.worktrees, worktree("/code/app-cart", "fix/cart")] };
+  const refsOf = (panes: { tabs: { ref?: string; kind: string }[] }[] | undefined) =>
+    (panes ?? []).flatMap((pane) => pane.tabs.map((tab) => tab.ref ?? tab.kind));
+
+  beforeEach(() => {
+    localStorage.removeItem("workspace.layout");
+    workspace().openRepo("r1");
+  });
+
+  it("a chat is noted in its draft once", () => {
+    workspace().newDraft();
+    workspace().noteDraftChat("draft:1", "c1");
+    workspace().noteDraftChat("draft:1", "c1");
+    expect(workspace().workspaces.find((ws) => ws.draft)?.draft?.chats).toEqual(["c1"]);
+  });
+
+  it("a tab closed in a draft can be reopened in the workspace the draft became", () => {
+    workspace().openTab("browser", { ref: "http://main" });
+    const main = workspace().panes[0];
+    workspace().closeTab(main?.id ?? "", main?.tabs[1]?.id ?? "");
+    workspace().newDraft();
+    workspace().openTab("browser", { ref: "http://draft" });
+    const pane = workspace().panes[0];
+    workspace().closeTab(pane?.id ?? "", pane?.tabs[1]?.id ?? "");
+    workspace().syncDaemon([CART, SITE], []);
+    expect(workspace().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    expect(selectCanReopen(workspace())).toBe(true);
+    workspace().reopenClosedTab();
+    expect(refsOf(workspace().panes)).toEqual(["agent", "http://draft"]);
+    // The one closed in the main workspace is still that one's.
+    expect(selectCanReopen(workspace())).toBe(false);
+    workspace().selectWorkspace("/code/app");
+    expect(selectCanReopen(workspace())).toBe(true);
+  });
+
+  it("a draft discarded from another repository says which of its tabs went", () => {
+    const dropped: string[] = [];
+    const stop = onTabsDropped((tabs) => dropped.push(...tabs.map((tab) => tab.ref ?? tab.kind)));
+    workspace().newDraft();
+    workspace().openTab("term", { ref: "t-draft" });
+    workspace().openRepo("r2");
+    const panes = workspace().panes;
+    workspace().discardDraft("draft:1");
+    stop();
+    expect(dropped).toEqual(["agent", "t-draft"]);
+    expect(workspace().repo?.id).toBe("r2");
+    expect(workspace().panes).toBe(panes);
+    workspace().openRepo("r1");
+    expect(workspace().workspaces.some((ws) => ws.draft)).toBe(false);
+  });
+
+  it("a discarded draft's tabs make a stage for a main workspace that had none", () => {
+    // Opened straight on another worktree: main was never on screen, nor saved.
+    resetWorkspace();
+    localStorage.removeItem("workspace.layout");
+    useShell.setState({ activeWorktree: null });
+    workspace().syncDaemon([APP, SITE], []);
+    useShell.getState().setActiveWorktree("/code/app-login");
+    workspace().newDraft();
+    workspace().openTab("term", { ref: "t-draft" });
+    workspace().selectWorkspace("/code/app-login");
+    expect(workspace().parked).not.toHaveProperty("/code/app");
+    workspace().discardDraft("draft:1");
+    expect(refsOf(workspace().parked["/code/app"]?.panes)).toEqual(["t-draft"]);
+    expect(workspace().workspaceId).toBe("/code/app-login");
+  });
+
+  it("resolved from another repository, its tabs show on going straight to the worktree", () => {
+    workspace().newDraft();
+    workspace().openTab("term", { ref: "t-draft" });
+    const ids = workspace().panes[0]?.tabs.map((tab) => tab.id);
+    workspace().openRepo("r2");
+    workspace().syncDaemon([CART, SITE], []);
+    expect(workspace().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    useShell.getState().setActiveWorktree("/code/app-cart");
+    expect(workspace().workspaceId).toBe("/code/app-cart");
+    expect(workspace().panes[0]?.tabs.map((tab) => tab.id)).toEqual(ids);
+    expect(workspace().parked).not.toHaveProperty("draft:1");
+  });
+
+  it("resolved from another repository into a worktree with tabs of its own, joins them", () => {
+    workspace().syncDaemon([CART, SITE], []);
+    // Once with the repository opened on that worktree, once on another one.
+    for (const [draft, landing] of [
+      ["draft:1", "/code/app-cart"],
+      ["draft:2", "/code/app"],
+    ] as const) {
+      localStorage.removeItem("workspace.layout");
+      workspace().selectWorkspace("/code/app-cart");
+      workspace().openTab("browser", { ref: "http://cart" });
+      expect(workspace().newDraft()).toBe(draft);
+      workspace().openTab("term", { ref: draft });
+      workspace().selectWorkspace(landing);
+      workspace().openRepo("r2");
+      expect(workspace().resolveDraft(draft, "/code/app-cart")).toBe(true);
+      useShell.getState().setActiveWorktree(landing);
+      expect(workspace().workspaceId).toBe(landing);
+      const cart =
+        landing === "/code/app-cart"
+          ? workspace().panes
+          : workspace().parked["/code/app-cart"]?.panes;
+      expect(refsOf(cart)).toContain("http://cart");
+      expect(refsOf(cart)).toContain(draft);
+    }
+  });
+
+  it("two drafts that became the same worktree while away share its stage", () => {
+    workspace().newDraft();
+    workspace().openTab("term", { ref: "t-one" });
+    workspace().newDraft();
+    workspace().openTab("term", { ref: "t-two" });
+    workspace().openRepo("r2");
+    workspace().syncDaemon([CART, SITE], []);
+    workspace().resolveDraft("draft:1", "/code/app-cart");
+    workspace().resolveDraft("draft:2", "/code/app-cart");
+    useShell.getState().setActiveWorktree("/code/app-cart");
+    expect(refsOf(workspace().panes).filter((ref) => ref !== "agent")).toEqual(["t-one", "t-two"]);
+  });
+
+  it("a remembered tab pinned to a draft comes back pinned to what the draft became", () => {
+    workspace().newDraft();
+    workspace().selectWorkspace("/code/app-login");
+    workspace().openTab("agent", { ws: "draft:1", fresh: true, ref: "c1" });
+    workspace().openRepo("r2");
+    workspace().syncDaemon([CART, SITE], []);
+    workspace().resolveDraft("draft:1", "/code/app-cart");
+    workspace().openRepo("r1");
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(workspace().panes[0]?.tabs[1]).toMatchObject({ ws: "/code/app-cart", ref: "c1" });
   });
 });

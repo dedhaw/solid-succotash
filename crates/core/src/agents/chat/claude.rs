@@ -90,7 +90,7 @@ use workspace_protocol::agents::{
     RateLimit, ToolKind, ToolStatus,
 };
 
-use super::{ChatAdapter, ChatCodec, SubagentProgress, ToolCall, Update};
+use super::{ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
@@ -197,6 +197,10 @@ impl ChatAdapter for ClaudeAdapter {
 
     fn mode_args(&self, mode: ChatMode) -> Vec<String> {
         vec!["--permission-mode".to_string(), mode_name(mode).to_string()]
+    }
+
+    fn takes_images(&self) -> bool {
+        true
     }
 
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
@@ -1440,11 +1444,29 @@ impl ChatCodec for ClaudeCodec {
     }
 
     fn user_message(&mut self, text: &str) -> String {
-        json!({
-            "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
-        })
-        .to_string()
+        self.message_with_images(text, &[])
+    }
+
+    fn message_with_images(&mut self, text: &str, images: &[ImageData]) -> String {
+        // The pictures first: that is how the model reads them best.
+        let mut content: Vec<Value> = images
+            .iter()
+            .map(|image| {
+                json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": image.media_type,
+                        "data": image.base64,
+                    },
+                })
+            })
+            .collect();
+        // The API refuses an empty text block.
+        if content.is_empty() || !text.is_empty() {
+            content.push(json!({ "type": "text", "text": text }));
+        }
+        json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
     }
 
     fn interrupt(&mut self) -> Option<String> {
@@ -2089,6 +2111,30 @@ mod tests {
             assert_eq!(mode_named(name), Some(mode));
         }
         assert_eq!(mode_named("bypassPermissions"), None);
+    }
+
+    #[test]
+    fn pictures_go_before_the_words_as_blocks_of_their_own() {
+        let content = |text: &str, images: &[ImageData]| -> Value {
+            let line = codec().message_with_images(text, images);
+            assert!(!line.contains('\n'));
+            let message: Value = serde_json::from_str(&line).unwrap();
+            message["message"]["content"].clone()
+        };
+        let picture = ImageData {
+            media_type: "image/png",
+            base64: "QUJD".into(),
+        };
+        let block = json!({ "type": "image",
+            "source": { "type": "base64", "media_type": "image/png", "data": "QUJD" } });
+        let words = json!({ "type": "text", "text": "What is it?" });
+        assert_eq!(
+            content("What is it?", std::slice::from_ref(&picture)),
+            json!([block, words])
+        );
+        // Pictures alone: the API refuses an empty text block.
+        assert_eq!(content("", &[picture]), json!([block]));
+        assert_eq!(content("What is it?", &[]), json!([words]));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDaemon } from "../../lib/daemon";
 import { FakeSocket } from "../../test/sockets";
@@ -134,6 +134,37 @@ describe("StatusPills: what is drawn", () => {
     // A colour that is not one is never used as CSS.
     expect(bad?.children[0]?.getAttribute("style") ?? null).toBeNull();
     expect(bad?.textContent).toBe("x");
+  });
+
+  it("draws the script's text styles, and swaps the colours of inverse text", async () => {
+    const styled = (more: Partial<Line["spans"][number]>): Line => ({
+      text: "x",
+      spans: [{ text: "x", ...more }],
+      segments: [],
+    });
+    answerWith(() =>
+      status([], {
+        lines: [
+          styled({ dim: true, italic: true }),
+          styled({ underline: true, strike: true }),
+          styled({ fg: "#ff0000", bg: "#0000ff", inverse: true }),
+          styled({ inverse: true }),
+        ],
+      }),
+    );
+    render(<StatusPills worktree="/w" />);
+    await tick();
+
+    const [faint, struck, swapped, plain] = Array.from(
+      document.querySelectorAll<HTMLElement>(".sl-root > .sl-pill .sl-text > span"),
+    ).map((span) => span.style);
+    expect(faint).toMatchObject({ opacity: "0.6", fontStyle: "italic" });
+    expect(struck?.textDecoration).toBe("underline line-through");
+    expect(swapped?.color).toBe("rgb(0, 0, 255)");
+    expect(swapped?.background).toBe("rgb(255, 0, 0)");
+    // Inverse without colours of its own still stands out from the pill.
+    expect(plain?.color).toBe("var(--bg-sunken)");
+    expect(plain?.background.toLowerCase()).toBe("currentcolor");
   });
 
   it.each<Reason>(["not_configured", "disabled", "untrusted", "failed", "empty"])(
@@ -531,9 +562,271 @@ describe("StatusPills: overflow", () => {
     expect(pillTexts()).toEqual(SIX.slice(0, 2));
     expect(circles()).toEqual(["Usa", "git", "+2"]);
   });
+
+  describe("when the line changes width", () => {
+    let resized: () => void;
+
+    beforeEach(() => {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: () => void) {
+            resized = callback;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+    });
+
+    it("fits the pills to it again", async () => {
+      lineWidth = 2000;
+      answerWith(() => status(SIX));
+      render(<StatusPills worktree="/w" />);
+      await tick();
+      expect(pillTexts()).toEqual(SIX);
+
+      lineWidth = 386;
+      act(() => resized());
+      expect(pillTexts()).toEqual(SIX.slice(0, 3));
+      expect(circles()).toEqual(["git", "ci", "+1"]);
+    });
+
+    it("waits for the end of a drag to do so", async () => {
+      lineWidth = 2000;
+      answerWith(() => status(SIX));
+      render(<StatusPills worktree="/w" />);
+      await tick();
+      const grip = screen.getByRole("button", { name: "Move ox" });
+      fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 8, clientY: 12 });
+
+      lineWidth = 386;
+      act(() => resized());
+      expect(pillTexts()).toEqual(SIX);
+
+      fireEvent.pointerUp(grip, { pointerId: 1, clientX: 8, clientY: 12 });
+      expect(pillTexts()).toEqual(SIX.slice(0, 3));
+    });
+  });
+
+  describe("dragging onto and out of the stack", () => {
+    const stack = () => document.querySelector(".sl-stack") as HTMLElement;
+    const circle = (line: number) =>
+      document.querySelector(`.sl-circle[data-line="${line}"]`) as HTMLElement;
+    const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
+
+    /** The pills side by side, 100px each with a 6px gap, then the stack, 24px high. */
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        const shown = Array.from(document.querySelectorAll(".sl-root > .sl-pill"));
+        const at = shown.indexOf(this);
+        const isStack = this.classList.contains("sl-stack");
+        const left = isStack ? shown.length * 106 : Math.max(0, at) * 106;
+        const width = isStack ? 68 : at < 0 ? 0 : 100;
+        return { left, right: left + width, top: 0, bottom: 24, width, height: 24 } as DOMRect;
+      });
+      lineWidth = 2000;
+    });
+
+    async function show(shown: number) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ order: [], shown }));
+      answerWith(() => status(SIX));
+      render(<StatusPills worktree="/w" />);
+      await tick();
+      expect(pillTexts()).toEqual(SIX.slice(0, shown));
+    }
+
+    it("hides a pill dropped on the stack, as its first circle, and remembers", async () => {
+      await show(3);
+      const grip = screen.getByRole("button", { name: "Move ox" });
+      fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 8, clientY: 12 });
+      fireEvent.pointerMove(grip, { pointerId: 1, clientX: 330, clientY: 12 });
+      expect(stack()).toHaveClass("sl-drop");
+      fireEvent.pointerUp(grip, { pointerId: 1, clientX: 330, clientY: 12 });
+
+      expect(stack()).not.toHaveClass("sl-drop");
+      expect(pillTexts()).toEqual([SIX[1], SIX[2]]);
+      expect(circles()).toEqual(["ox", "git", "+2"]);
+      expect(saved()).toEqual({ order: [1, 2, 0, 3, 4, 5], shown: 2 });
+    });
+
+    it("keeps a pill that only passed over the stack, or whose drag was cancelled there", async () => {
+      await show(3);
+      const grip = screen.getByRole("button", { name: "Move Usa" });
+      fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 220, clientY: 12 });
+      fireEvent.pointerMove(grip, { pointerId: 1, clientX: 330, clientY: 12 });
+      expect(stack()).toHaveClass("sl-drop");
+      fireEvent.pointerMove(grip, { pointerId: 1, clientX: 270, clientY: 12 });
+      expect(stack()).not.toHaveClass("sl-drop");
+      fireEvent.pointerUp(grip, { pointerId: 1, clientX: 270, clientY: 12 });
+      expect(pillTexts()).toEqual(SIX.slice(0, 3));
+
+      fireEvent.pointerDown(grip, { button: 0, pointerId: 2, clientX: 220, clientY: 12 });
+      fireEvent.pointerMove(grip, { pointerId: 2, clientX: 330, clientY: 12 });
+      fireEvent.pointerCancel(grip, { pointerId: 2 });
+      expect(pillTexts()).toEqual(SIX.slice(0, 3));
+      expect(stack()).not.toHaveClass("sl-drop");
+      expect(saved()).toEqual({ order: [], shown: 3 });
+    });
+
+    it("never hides the last pill", async () => {
+      await show(1);
+      const grip = screen.getByRole("button", { name: "Move ox" });
+      fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 8, clientY: 12 });
+      fireEvent.pointerMove(grip, { pointerId: 1, clientX: 120, clientY: 12 });
+      expect(stack()).not.toHaveClass("sl-drop");
+      fireEvent.pointerUp(grip, { pointerId: 1, clientX: 120, clientY: 12 });
+      expect(pillTexts()).toEqual([SIX[0]]);
+    });
+
+    it("shows a circle dragged out of the stack where it was dropped", async () => {
+      await show(2);
+      const git = circle(3);
+      fireEvent.pointerDown(git, { button: 0, pointerId: 1, clientX: 240, clientY: 12 });
+      // Within a click's wobble it is not a drag yet.
+      fireEvent.pointerMove(git, { pointerId: 1, clientX: 238, clientY: 12 });
+      expect(git).not.toHaveClass("sl-dragging");
+      fireEvent.pointerMove(git, { pointerId: 1, clientX: 110, clientY: 14 });
+      expect(git).toHaveClass("sl-dragging");
+      expect(git.style.transform).toBe("translate(-130px, 2px)");
+      fireEvent.pointerUp(git, { pointerId: 1, clientX: 110, clientY: 14 });
+
+      // Past the middle of the first pill, short of the second's: between the two.
+      expect(pillTexts()).toEqual([SIX[0], SIX[3], SIX[1]]);
+      expect(circles()).toEqual(["Usa", "ci", "+1"]);
+      expect(saved()).toEqual({ order: [0, 3, 1, 2, 4, 5], shown: 3 });
+
+      // The click the browser sends after the release does not open the stack; the next does.
+      fireEvent.click(stack());
+      expect(stack()).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(stack());
+      expect(stack()).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("puts a circle back that is dropped in the stack or whose drag is cancelled", async () => {
+      await show(2);
+      const git = circle(3);
+      for (const end of [
+        () => fireEvent.pointerUp(git, { pointerId: 1, clientX: 250, clientY: 12 }),
+        () => fireEvent.pointerCancel(git, { pointerId: 1, clientX: 10, clientY: 12 }),
+      ]) {
+        fireEvent.pointerDown(git, { button: 0, pointerId: 1, clientX: 240, clientY: 12 });
+        fireEvent.pointerMove(git, { pointerId: 1, clientX: 250, clientY: 12 });
+        expect(git).toHaveClass("sl-dragging");
+        end();
+        expect(git).not.toHaveClass("sl-dragging");
+        expect(git.style.transform).toBe("");
+        expect(pillTexts()).toEqual(SIX.slice(0, 2));
+      }
+      expect(saved()).toEqual({ order: [], shown: 2 });
+      // No click came after the cancelled drag: a later one opens the stack as usual.
+      await tick();
+      fireEvent.click(stack());
+      expect(stack()).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("drags neither the +N circle nor with another mouse button", async () => {
+      await show(2);
+      const more = stack().querySelector(".sl-circle:last-child") as HTMLElement;
+      expect(more).toHaveTextContent("+2");
+      for (const [target, button] of [
+        [more, 0],
+        [circle(3), 2],
+      ] as const) {
+        fireEvent.pointerDown(target, { button, pointerId: 1, clientX: 240, clientY: 12 });
+        fireEvent.pointerMove(target, { pointerId: 1, clientX: 20, clientY: 12 });
+        fireEvent.pointerUp(target, { pointerId: 1, clientX: 20, clientY: 12 });
+        expect(target.style.transform).toBe("");
+      }
+      expect(pillTexts()).toEqual(SIX.slice(0, 2));
+    });
+  });
 });
 
 describe("StatusPills: reordering", () => {
+  it("shows the new order on every line of pills in the window", async () => {
+    answerWith(() => status(THREE));
+    render(
+      <>
+        <StatusPills worktree="/w" />
+        <StatusPills worktree="/w" />
+      </>,
+    );
+    await tick();
+    const [first, second] = screen.getAllByRole("group", { name: "Status" });
+    const texts = (group?: HTMLElement) =>
+      Array.from(group?.querySelectorAll(":scope > .sl-pill") ?? [], (pill) => pill.textContent);
+
+    const grip = within(first as HTMLElement).getByRole("button", { name: "Move ox" });
+    fireEvent.keyDown(grip, { key: "ArrowRight" });
+    await tick();
+    expect(texts(first)).toEqual([THREE[1], THREE[0], THREE[2]]);
+    expect(texts(second)).toEqual([THREE[1], THREE[0], THREE[2]]);
+  });
+
+  describe("the slide to the new place", () => {
+    const slide = vi.fn();
+
+    beforeEach(() => {
+      slide.mockReset();
+      // jsdom has no animations and lays nothing out: 106px from one pill to the next.
+      Object.defineProperty(HTMLElement.prototype, "animate", {
+        configurable: true,
+        value: function (this: HTMLElement, frames: Keyframe[]) {
+          slide(this.textContent?.trim(), frames[0]?.transform);
+        },
+      });
+      vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        const pills = Array.from(document.querySelectorAll(".sl-root > .sl-pill"));
+        return Math.max(0, pills.indexOf(this)) * 106;
+      });
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    });
+
+    async function moveFirstRight() {
+      answerWith(() => status(THREE));
+      render(<StatusPills worktree="/w" />);
+      await tick();
+      fireEvent.keyDown(screen.getByRole("button", { name: "Move ox" }), { key: "ArrowRight" });
+      expect(pillTexts()).toEqual([THREE[1], THREE[0], THREE[2]]);
+    }
+
+    it("starts each pill that moved from where it stood", async () => {
+      await moveFirstRight();
+      expect(Object.fromEntries(slide.mock.calls)).toEqual({
+        [THREE[0] as string]: "translate(-106px,0px)",
+        [THREE[1] as string]: "translate(106px,0px)",
+      });
+    });
+
+    it("is left out when the system asks for less motion", async () => {
+      vi.stubGlobal("matchMedia", () => ({ matches: true }));
+      await moveFirstRight();
+      expect(slide).not.toHaveBeenCalled();
+    });
+  });
+
+  it("forgets a drag whose pills went away", async () => {
+    answerWith(() => status(THREE));
+    const { unmount } = render(<StatusPills worktree="/w" />);
+    await tick();
+    const grip = screen.getByRole("button", { name: "Move ox" });
+    fireEvent.pointerDown(grip, { button: 0, pointerId: 1, clientX: 8, clientY: 12 });
+    const pill = grip.parentElement as HTMLElement;
+    unmount();
+    fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 170, clientY: 12 });
+    fireEvent.pointerUp(document.body, { pointerId: 1, clientX: 170, clientY: 12 });
+    expect(pill.style.transform).toBe("");
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
   it("moves a pill with the arrow keys on its grip, keeps focus, and remembers", async () => {
     answerWith(() => status(THREE));
     const { unmount } = render(<StatusPills worktree="/w" />);

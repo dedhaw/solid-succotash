@@ -474,3 +474,88 @@ async fn untracked_files_too_large_to_read_count_no_lines() {
     );
     assert!(changes.files[0].binary);
 }
+
+#[tokio::test]
+async fn a_repository_git_cannot_read_is_an_error_not_a_clean_worktree() {
+    let fixture = Fixture::new();
+    let dir = fixture.repo(&[("a.txt", "one\n")]).await;
+    write(&dir, "a.txt", "ONE\n");
+    std::fs::write(dir.join(".git/index"), "this is not an index").unwrap();
+    let worktree = dir.to_str().unwrap();
+
+    for error in [
+        fixture.service.list(worktree).await.unwrap_err(),
+        fixture
+            .service
+            .diff(worktree, "a.txt", None)
+            .await
+            .unwrap_err(),
+    ] {
+        match error {
+            Error::Invalid(message) => assert!(
+                message.contains("index") && !message.contains("fatal:"),
+                "{message}"
+            ),
+            other => panic!("expected git's explanation, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_failure_git_did_not_explain_still_says_something() {
+    assert_eq!(failure("", "git diff failed"), "git diff failed");
+    assert_eq!(
+        failure("hint: try this\n", "git diff failed"),
+        "git diff failed"
+    );
+    assert_eq!(
+        failure("fatal: bad object\n", "git diff failed"),
+        "bad object"
+    );
+}
+
+#[tokio::test]
+async fn a_repository_inside_the_worktree_is_one_untracked_entry() {
+    let fixture = Fixture::new();
+    let dir = fixture.repo(&[("a.txt", "one\n")]).await;
+    let nested = fixture.empty_repo("repo/nested");
+    write(&nested, "inner.txt", "1\n2\n");
+    git(&nested, &["add", "."]);
+    git(&nested, &["commit", "--quiet", "-m", "inner"]);
+
+    let changes = fixture.list(&dir).await;
+    assert_eq!(
+        summary(&changes),
+        vec![("nested/", ChangeStatus::Untracked, 0, 0)]
+    );
+    assert!(!changes.files[0].binary);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_untracked_file_that_cannot_be_read_is_listed_and_its_diff_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let dir = fixture.repo(&[("a.txt", "one\n")]).await;
+    write(&dir, "locked.txt", "1\n2\n");
+    let locked = dir.join("locked.txt");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&locked).is_ok() {
+        // Root reads it all the same.
+        return;
+    }
+
+    assert_eq!(
+        summary(&fixture.list(&dir).await),
+        vec![("locked.txt", ChangeStatus::Untracked, 0, 0)]
+    );
+    let error = fixture
+        .service
+        .diff(dir.to_str().unwrap(), "locked.txt", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Invalid(message) if message.contains("locked.txt")),
+        "{error:?}"
+    );
+}

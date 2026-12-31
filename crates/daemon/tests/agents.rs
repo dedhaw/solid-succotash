@@ -183,6 +183,7 @@ async fn providers_lists_install_and_sign_in_state() {
             "can_logout": true,
             "builtin": true,
             "chat": true,
+            "images": true,
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");
@@ -1444,4 +1445,36 @@ async fn a_chat_says_what_a_turn_cost_how_full_it_is_and_what_its_sub_agents_did
     assert_eq!(done["items"][1]["background"], true);
     assert!(done["session"].get("activity").is_none());
     assert!(done["session"].get("other_mode").is_none());
+}
+
+#[tokio::test]
+async fn a_dropped_picture_is_sent_and_shown_over_http() {
+    let h = Harness::with_scripted_chat();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend([0, 0, 0, 4, 0, 0, 0, 3, 8, 2, 0, 0, 0]);
+    let kept = h.core.fs.save_drop("shot.png".into(), png).await.unwrap();
+    let start = json!({ "provider": "claude", "worktree": h.worktree(),
+        "images": [{ "path": kept.path }] });
+    let (status, chat) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    assert_eq!(status, StatusCode::CREATED, "{chat}");
+    let id = chat["id"].as_str().unwrap().to_string();
+    let done = h.wait_for_chat(&id, "done").await;
+    assert_eq!(done["items"][0]["text"], "");
+    let image = &done["items"][0]["images"][0];
+    assert_eq!(image["name"], "shot.png");
+    assert_eq!(image["media_type"], "image/png");
+    assert_eq!(
+        (image["width"].as_u64(), image["height"].as_u64()),
+        (Some(4), Some(3))
+    );
+    assert_eq!(done["items"][1]["text"], "Saw a picture");
+
+    // A file of the machine that is neither kept nor in the worktree.
+    let outside = h.tmp.path().join("outside.png");
+    std::fs::copy(&kept.path, &outside).unwrap();
+    let messages = format!("/api/agents/chats/{id}/messages");
+    let body = json!({ "text": "look", "images": [{ "path": outside }] });
+    let (status, error) = h.send("POST", &messages, Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
 }

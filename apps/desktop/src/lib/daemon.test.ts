@@ -62,6 +62,27 @@ describe("daemon client", () => {
     expect(error).toMatchObject({ status: 404, code: "not_found", message: "no such worktree" });
   });
 
+  it("says what came back when an error is not the daemon's own", async () => {
+    // A proxy in between answers with a page, or with nothing but a status.
+    fetchMock.mockResolvedValueOnce(new Response("upstream is down", { status: 502 }));
+    expect(await api("/api/x").catch((e) => e)).toMatchObject({
+      status: 502,
+      code: "internal",
+      message: "upstream is down",
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, { status: 503, statusText: "Service Unavailable" }),
+    );
+    expect(await api("/api/x").catch((e) => e)).toMatchObject({ message: "Service Unavailable" });
+  });
+
+  it("falls back to the default for a stored daemon it cannot read", async () => {
+    for (const saved of ["{ not json", "null", '{"token":"t"}', '{"url":7}']) {
+      localStorage.setItem("workspace.daemon", saved);
+      expect(await initDaemon()).toEqual({ url: "http://127.0.0.1:7433" });
+    }
+  });
+
   it("returns undefined for an empty body", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     expect(await api("/api/x", { method: "DELETE" })).toBeUndefined();
@@ -157,6 +178,32 @@ describe("before the daemon target is known", () => {
     await Promise.all(waiting);
     expect(seen).toHaveBeenCalledTimes(1);
     expect(await fresh.daemonReady()).toMatchObject({ url: "http://127.0.0.1:51234" });
+  });
+
+  it("answers a lookup that was started over with the newer one's daemon", async () => {
+    const fresh = await loadInsideTauri();
+    const first = fresh.initDaemon();
+    await tick();
+    const answerFirst = answer;
+    const second = fresh.initDaemon();
+    await tick();
+    answerFirst({ url: "http://127.0.0.1:1", token: "old" });
+    await tick();
+    expect(fresh.isDaemonReady()).toBe(false);
+    answer({ url: "http://127.0.0.1:2", token: "new" });
+    expect(await first).toMatchObject({ url: "http://127.0.0.1:2" });
+    expect(await second).toMatchObject({ url: "http://127.0.0.1:2" });
+  });
+
+  it("sends no health check that was called off while waiting", async () => {
+    const fresh = await loadInsideTauri();
+    const controller = new AbortController();
+    const pinged = fresh.pingDaemon(controller.signal);
+    await tick();
+    controller.abort();
+    answer({ url: "http://127.0.0.1:51234", token: "embedded" });
+    expect(await pinged).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("keeps a daemon chosen while the embedded one was still being looked up", async () => {

@@ -4,7 +4,9 @@
  * worktree's path, but only the chats started in it are its agents.
  */
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatShortcut } from "../../app/commands";
 import { EnvTray } from "../../app/shell/EnvTray";
 import { useShell } from "../../app/store";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
@@ -176,4 +178,40 @@ describe("the tray's Agents tab of a workspace with no worktree yet (a draft)", 
     // One agent working here; the one that needs a person is the draft's.
     expect(tray().getByRole("tab", { name: "Agents1" })).toBeInTheDocument();
   });
+});
+
+describe("New agent", () => {
+  it("opens another agent tab for the selected workspace, every time", async () => {
+    render(<EnvTray shown />);
+    const add = page().getByRole("button", { name: "New agent" });
+    expect(add).toHaveAttribute("title", `New agent (${formatShortcut("Mod+N")})`);
+    const tabs = () => useWorkspace.getState().panes.flatMap((pane) => pane.tabs);
+    expect(tabs()).toHaveLength(1);
+    await userEvent.click(add);
+    await userEvent.click(add);
+    expect(tabs().map((tab) => [tab.kind, tab.ws ?? null])).toEqual([
+      ["agent", null],
+      ["agent", "/code/app"],
+      ["agent", "/code/app"],
+    ]);
+    // The new one is in front.
+    expect(useWorkspace.getState().panes[0]?.active).toBe(tabs()[2]?.id);
+  });
+
+  it("is there with no agents to list", () => {
+    render(<EnvTray shown />);
+    expect(page().getByText("No agents")).toBeInTheDocument();
+    expect(page().getByRole("button", { name: "New agent" })).toBeEnabled();
+  });
+});
+
+it("calls an agent by the name typed for its tab", async () => {
+  routes["/api/agents/chats"] = () => [chat({ id: "c1", title: "Fix the login" })];
+  render(<EnvTray shown />);
+  await waitFor(() => expect(useEnv.getState().chats).toHaveLength(1));
+  expect(page().getByRole("button", { name: /^Fix the login, Claude Code/ })).toBeInTheDocument();
+  const tab = useWorkspace.getState().panes[0]?.tabs[0]?.id ?? "";
+  act(() => useWorkspace.getState().updateTab(tab, { ref: "c1" }));
+  act(() => useWorkspace.getState().renameTab(tab, "reviewer"));
+  expect(page().getByRole("button", { name: /^reviewer, Claude Code/ })).toBeInTheDocument();
 });

@@ -102,7 +102,8 @@ is currently pointed at is stored under `workspace.daemon` by
 `lib/daemon.ts`. Tokens are not encrypted at rest and are not sent to any
 daemon other than the one they belong to. "Forget" removes a saved machine
 from that device. To revoke access for every device, restart `workspaced`
-with a new token.
+with a new token (or, if it made its own, delete `<data dir>/daemon-token`
+first).
 
 ## API
 

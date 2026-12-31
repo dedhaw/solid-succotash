@@ -6,7 +6,7 @@
 //! - `GET /api/events`: WebSocket stream of every [`workspace_protocol::Event`].
 //! - `/api/<feature>/...`: one router per feature, in `routes/<feature>.rs`.
 //!
-//! Everything under `/api` requires the token when one is configured, as
+//! Everything under `/api` requires the token, as
 //! `Authorization: Bearer <token>` or `?token=<token>` (for WebSockets, which
 //! cannot set headers from a browser).
 
@@ -14,6 +14,7 @@ pub mod auth;
 pub mod error;
 pub mod logging;
 pub mod routes;
+pub mod token_file;
 
 use std::sync::Arc;
 
@@ -28,8 +29,9 @@ pub use error::ApiResult;
 /// State shared by every route.
 pub type AppState = Arc<Core>;
 
-/// Builds the full HTTP application. `token: None` disables authentication,
-/// which is only safe on loopback.
+/// Builds the full HTTP application. `token: None` disables authentication and
+/// is for tests only: not even loopback is safe without a token, because any
+/// web page the user visits can send requests there.
 pub fn app(core: Arc<Core>, token: Option<String>) -> Router {
     let api = routes::router()
         // Declared before the auth layer so unknown paths also require the
@@ -45,7 +47,8 @@ pub fn app(core: Arc<Core>, token: Option<String>) -> Router {
         .route("/health", get(health))
         .nest("/api", api)
         // Authentication is by bearer token, never by cookie, so allowing any
-        // origin does not let a web page act with the user's credentials.
+        // origin does not let a web page act with the user's credentials. This
+        // relies on there being a token.
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
 }

@@ -346,6 +346,7 @@ impl Service {
             can_logout: definition.logout_args.is_some(),
             builtin: definition.builtin,
             chat: self.chat.supports(&definition.id, definition.builtin),
+            images: self.chat.takes_images(&definition.id, definition.builtin),
             id: definition.id,
             name: definition.name,
         }

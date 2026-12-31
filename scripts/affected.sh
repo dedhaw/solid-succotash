@@ -24,7 +24,7 @@
 #   - docs and other files                -> nothing
 set -euo pipefail
 
-FEATURES="agents changes fs models network notify relay statusline terminal worktrees"
+FEATURES="agents changes fs models network notify relay search statusline terminal worktrees"
 
 is_feature() {
   case " $FEATURES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
@@ -41,10 +41,13 @@ changed_files() {
     echo "__everything__"
     return
   fi
+  # --no-renames: a moved file counts at its old place too, or the feature it
+  # left would go untested. quotePath: names outside ASCII stay as they are, or
+  # git quotes them and no rule below matches.
   {
-    git diff --name-only "$base"...HEAD
-    git diff --name-only HEAD
-    git ls-files --others --exclude-standard
+    git -c core.quotePath=false diff --no-renames --name-only "$base"...HEAD
+    git -c core.quotePath=false diff --no-renames --name-only HEAD
+    git -c core.quotePath=false ls-files --others --exclude-standard
   } | sort -u
 }
 

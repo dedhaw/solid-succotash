@@ -269,4 +269,39 @@ mod tests {
             Some("Tailscale needs you to log in.")
         );
     }
+
+    #[test]
+    fn each_way_of_not_being_connected_says_what_to_do() {
+        for (state, expected) in [
+            (
+                "NeedsMachineAuth",
+                "This machine is waiting for approval on the tailnet.",
+            ),
+            ("", "Tailscale is not running."),
+            ("Starting", "Tailscale is not connected (Starting)."),
+        ] {
+            let scan = parse(&format!(r#"{{"BackendState":"{state}"}}"#), "");
+            assert!(scan.status.installed && !scan.status.running, "{state:?}");
+            assert_eq!(scan.status.detail.as_deref(), Some(expected), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_peer_with_no_host_name_goes_by_its_dns_name() {
+        let scan = parse(
+            r#"{"BackendState":"Running","Peer":{
+                "k1":{"HostName":" ","DNSName":"phone.example.ts.net.","Online":true},
+                "k2":{"TailscaleIPs":["100.64.0.9"],"Online":true}
+            }}"#,
+            "",
+        );
+        // One with neither name cannot be shown as anything, so it is left out.
+        assert_eq!(scan.peers.len(), 1);
+        assert_eq!(scan.peers[0].name, "phone");
+        assert_eq!(
+            scan.peers[0].dns_name.as_deref(),
+            Some("phone.example.ts.net")
+        );
+        assert!(scan.peers[0].addresses.is_empty());
+    }
 }

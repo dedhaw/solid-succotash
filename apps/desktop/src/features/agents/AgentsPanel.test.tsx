@@ -346,6 +346,14 @@ describe("AgentsPanel", () => {
     ]);
   });
 
+  it("says when it cannot tell whether an installed provider is signed in", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.providers = [{ ...claude, auth: "unknown" }];
+    render(<AgentsPanel />);
+    const providers = within(await screen.findByRole("region", { name: "Agent providers" }));
+    expect(await providers.findByText("Installed, sign-in unknown")).toBeInTheDocument();
+  });
+
   it("signs in through the provider's own flow in a terminal, then re-checks", async () => {
     const daemon = fakeDaemon();
     daemon.routes.set("POST /api/agents/providers/codex/login", () =>
@@ -581,6 +589,20 @@ describe("AgentsPanel", () => {
     );
 
     expect(await screen.findByText("No agents yet. Start one to see it here.")).toBeInTheDocument();
+  });
+
+  it("says why an ended session could not be removed, and keeps it", async () => {
+    const daemon = fakeDaemon();
+    daemon.state.sessions = [session({ status: "finished", exit_code: 0 })];
+    daemon.routes.set("DELETE /api/agents/sessions/s1", () =>
+      daemon.json({ code: "internal", message: "the disk is full" }, 500),
+    );
+    render(<AgentsPanel />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove Fix login from the list" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("the disk is full");
+    expect(screen.getByText("Fix login")).toBeInTheDocument();
   });
 
   it("shows a load failure with a way to retry", async () => {

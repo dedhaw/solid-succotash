@@ -604,3 +604,134 @@ async fn a_lagging_listener_recovers() {
     f.events = f.ctx.events.subscribe();
     f.next_is_marker().await;
 }
+
+#[tokio::test]
+async fn a_saved_history_that_is_too_long_keeps_only_the_newest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("notify");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Oldest first, as the file has it.
+    let saved: Vec<Value> = (0..HISTORY_LIMIT + 5)
+        .map(|n| {
+            json!({
+                "id": format!("id{n}"), "title": format!("n{n}"), "body": "",
+                "level": "info", "source": "external", "ts_ms": n, "read": false,
+            })
+        })
+        .collect();
+    std::fs::write(
+        dir.join("history.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+
+    let service = Service::with_grace(
+        Context {
+            events: EventBus::new(),
+            data_dir: tmp.path().to_path_buf(),
+        },
+        GRACE,
+    );
+    let history = service.history();
+    assert_eq!(history.notifications.len(), HISTORY_LIMIT);
+    assert_eq!(history.unread, HISTORY_LIMIT);
+    assert_eq!(
+        history.notifications[0].title,
+        format!("n{}", HISTORY_LIMIT + 4)
+    );
+    assert_eq!(history.notifications.last().unwrap().title, "n5");
+}
+
+#[tokio::test]
+async fn a_history_that_cannot_be_saved_still_notifies() {
+    let mut f = fixture();
+    std::fs::write(f.ctx.data_dir.join("notify"), "in the way").unwrap();
+    let sent = f.service.send_test();
+    assert_eq!(f.next().await.id, sent.id);
+    assert!(f.service.mark_read(&sent.id).unwrap().read);
+    assert_eq!(f.service.history().unread, 0);
+}
+
+#[tokio::test]
+async fn a_failure_without_a_worktree_says_only_the_exit_code() {
+    let mut f = fixture();
+    f.ctx.events.publish(
+        "agents",
+        "finished",
+        json!({ "id": "a1", "provider": "codex", "exit_code": 2 }),
+    );
+    let event = f.next().await;
+    assert_eq!(event.title, "codex failed");
+    assert_eq!(event.body, "Exit code 2");
+}
+
+#[tokio::test]
+async fn terminal_events_without_an_id_are_skipped() {
+    let mut f = fixture();
+    f.service
+        .update_settings(SettingsPatch {
+            terminals: Some(TerminalRule::All),
+            ..Default::default()
+        })
+        .unwrap();
+    for (topic, kind) in [
+        ("terminal", "created"),
+        ("terminal", "exited"),
+        ("agents", "started"),
+    ] {
+        f.ctx.events.publish(topic, kind, json!({ "exit_code": 1 }));
+    }
+    f.next_is_marker().await;
+    f.settle().await;
+    assert_eq!(f.service.history().notifications.len(), 1);
+}
+
+/// Terminals whose exit is never reported must not pile up, and forgetting
+/// them must not lose the one that just started.
+#[tokio::test]
+async fn remembered_terminals_are_bounded() {
+    let mut f = fixture();
+    f.service
+        .update_settings(SettingsPatch {
+            terminals: Some(TerminalRule::All),
+            ..Default::default()
+        })
+        .unwrap();
+    let event = |topic: &str, kind: &str, payload: Value| Event {
+        topic: topic.into(),
+        kind: kind.into(),
+        payload,
+        ts_ms: 1,
+    };
+    for n in 0..=TRACKED_TERMINALS_MAX {
+        f.service.inner.handle(event(
+            "terminal",
+            "created",
+            json!({ "id": format!("t{n}"), "title": format!("job {n}") }),
+        ));
+        f.service.inner.handle(event(
+            "agents",
+            "started",
+            json!({ "terminal_id": format!("a{n}") }),
+        ));
+    }
+    {
+        let state = f.service.inner.lock();
+        assert!(state.terminal_titles.len() <= TRACKED_TERMINALS_MAX);
+        assert!(state.agent_terminals.len() <= TRACKED_TERMINALS_MAX);
+    }
+    for id in [
+        format!("a{TRACKED_TERMINALS_MAX}"),
+        format!("t{TRACKED_TERMINALS_MAX}"),
+    ] {
+        f.ctx
+            .events
+            .publish("terminal", "exited", json!({ "id": id, "exit_code": 0 }));
+    }
+    assert_eq!(
+        f.next().await.title,
+        format!("job {TRACKED_TERMINALS_MAX} finished")
+    );
+    f.settle().await;
+    assert_eq!(f.service.history().notifications.len(), 1);
+}

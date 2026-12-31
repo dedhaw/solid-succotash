@@ -24,11 +24,13 @@ and a remote one.
   their tabs are still open, only hidden.
 - A header over the code: the folders and the file name, a status word
   (**Saved**, **Edited**, **Saving…**, **Not saved**, **Updated from disk**)
-  and the language. With a lone editor tab the Environment tray shows beside
-  it.
+  and the language. The Environment tray is in the top bar's Environment
+  button while an editor is in front.
 - A CodeMirror editor with syntax highlighting chosen by extension (JS/TS/
   JSX/TSX, JSON, CSS, HTML/XML/SVG/Vue, Markdown, Python, Rust; anything else
   is plain text), in Geist Mono with the prototype's colours.
+- **Markdown** (`.md`, `.markdown`) opens rendered and is edited that way,
+  with a formatting bar over it: see "Markdown" below.
 - Lines that differ from the last commit carry a thin bar beside their number:
   green for added, amber for changed (from `/api/changes/diff`, refetched when
   the file is loaded, saved or picked up from disk; edits not saved yet are
@@ -84,6 +86,41 @@ Environment tray, so it still shows the older panel: a file tree for the
 active worktree beside inner file tabs (`EditorPanel.tsx`, `FileTree.tsx`),
 with its own "Show ignored files", refresh, and a tree/file switch on narrow
 screens. The two share the store, the API client and `CodeEditor`.
+
+## Markdown
+
+A `.md` or `.markdown` file is shown as what it means (headings, bold, lists,
+boxes to tick, quotes, code, tables, links) and typed in as it is. `.mdx` and
+untitled text stay in the code editor. All of it is in `markdown/`.
+
+- **The document is the markdown text.** The view is the same `CodeEditor`
+  with an `extension` (`preview.ts`) that hides marks and styles text. Nothing
+  is parsed into another model and written back, so opening a file changes
+  nothing and an edit changes only what was edited. Saving, conflicts, reload
+  from disk, undo and Go to line are the code editor's own.
+- **Marks.** Those at the start of a line (`#`, `-`, `>`) are never shown: the
+  bar changes them, and Backspace where the text starts takes one off. Marks
+  inside text (`**`, a link's address) show while the caret is in what they
+  mark. Until the first click or key none do.
+- **The bar** (`MarkdownBar.tsx`, commands in `commands.ts`): undo and redo,
+  text style, bold (Mod+B), italic (Mod+I), strikethrough (Mod+Shift+X), code
+  (Mod+E), link, bulleted and numbered lists, checklist, quote, code block,
+  table, divider. Buttons show what is on at the caret. While the rendered
+  text has the focus Mod+B is bold, not the sidebar.
+- **Lists.** Enter goes on with the next item and leaves the list from an
+  empty one; Tab and Shift+Tab nest and un-nest.
+- **Tables** (`tableWidget.ts`, `tables.ts`) are typed in cell by cell; each
+  key is written to that cell's place in the text. Tab goes to the next cell
+  (past the last, a new row), Enter and the arrows to the row below or above.
+  With the keyboard in a cell the bar adds and deletes rows and columns. A
+  table inside a list or a quote is shown as text.
+- **Links** open with Command/Control+click: a web address in a browser tab, a
+  file in an editor tab, `#heading` by going there.
+- **Rendered / Source** on the bar switches to the markdown itself, with line
+  numbers and change bars. The last choice holds for the next file
+  (`localStorage["editor.markdownMode"]`).
+- **Not there yet:** pictures show as their description (the daemon has no
+  route for a file's bytes), and the find bar does not mark matches in tables.
 
 ## The untitled tab
 
@@ -266,7 +303,9 @@ what the terminal and the agent's text bar call for a drop or a paste.
 - The file is kept at `data_dir/drops/<random>/<name>`, under the name sent
   (only its last component, made safe), so it never overwrites another.
 - At most 25 MB (`413 too_large`); an empty body is `400 invalid`.
-- A kept file is removed a week later, the next time something is dropped.
+- A kept file is removed a week later, the next time something is dropped. A
+  picture sent to an agent has been copied by then (docs/features/agents.md,
+  "Pictures").
 - This is not a way to add a file to a worktree: nothing is written there.
 
 ## Staying inside the root

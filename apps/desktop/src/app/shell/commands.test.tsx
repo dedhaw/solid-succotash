@@ -1,9 +1,19 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CommandLayer, formatShortcut, listCommands, shortcutsOf, useCommands } from "../commands";
+import { useDrawerStore } from "../../features/mobile/drawer";
+import {
+  CommandLayer,
+  formatShortcut,
+  listCommands,
+  openPalette,
+  shortcutsOf,
+  useCommandStore,
+  useCommands,
+} from "../commands";
 import { useShell } from "../store";
 import { focusedTab, type Tab } from "../workspace/model";
 import { resetWorkspace, useWorkspace } from "../workspace/store";
+import { useRepoPrompt } from "../workspace/sync";
 import { ShellCommands } from "./commands";
 import { stopRename, useRenaming } from "./rename";
 
@@ -358,21 +368,138 @@ describe("views", () => {
     expect(workspace().trayMenuOpen).toBe(false);
   });
 
-  it("brings the pane's agent tab to the front where a terminal has no tray", async () => {
+  it("drops the menu down over a terminal, which stays in front", async () => {
     render(<Window />);
     await show(AGENT, TERM);
     expect(await press({ key: "G", code: "KeyG", meta: true, shift: true })).toBe(true);
-    expect(front()?.id).toBe("a1");
+    expect(front()?.id).toBe("t1");
     expect(workspace().trayTab).toBe("changes");
+    expect(workspace().trayMenuOpen).toBe(true);
   });
 
-  it("has no tray to show with no agent or editor tab, or no repository", async () => {
+  it("has no tray to show with no repository", async () => {
     render(<Window />);
     await show(TERM, PAGE);
-    expect(command("shell.tray.files")).toBeUndefined();
-    expect(await press({ key: "E", code: "KeyE", meta: true, shift: true })).toBe(false);
+    expect(command("shell.tray.files")).toBeDefined();
     useWorkspace.setState({ ...onePane([AGENT]), repo: null });
     await settle();
     expect(command("shell.tray.changes")).toBeUndefined();
+  });
+});
+
+describe("the palette's keys", () => {
+  afterEach(() => act(() => useCommandStore.getState().setPaletteOpen(false)));
+
+  it("switch another mode to the commands, and close the palette from there", async () => {
+    render(<Window />);
+    const palette = () => useCommandStore.getState();
+    const keys = { key: "p", code: "KeyP", meta: true, shift: true };
+    act(() => openPalette(""));
+    await act(() => press(keys));
+    expect(palette()).toMatchObject({ paletteOpen: true, paletteText: ">" });
+    await act(() => press(keys));
+    expect(palette().paletteOpen).toBe(false);
+  });
+});
+
+describe("repositories and workspaces", () => {
+  const main = { branch: "main", dirty: false, detached: false, bare: false, locked: false };
+  const entry = (id: string, count = 1) => ({
+    repo: { id, name: id, path: `/code/${id}` },
+    error: null,
+    worktrees: Array.from({ length: count }, (_, at) => ({
+      ...main,
+      repo: id,
+      path: at === 0 ? `/code/${id}` : `/code/${id}-${at}`,
+      branch: at === 0 ? "main" : `feat/${at}`,
+      head: "abc1234",
+      prunable: false,
+      main: at === 0,
+    })),
+  });
+
+  it("offers every other repository by name, and opens the one chosen", async () => {
+    render(<Window />);
+    workspace().syncDaemon([entry("app"), entry("site")], []);
+    workspace().openRepo("app");
+    await settle();
+    expect(command("repo.open.app")).toBeUndefined();
+    await command("repo.open.site")?.run();
+    expect(workspace().repo?.id).toBe("site");
+    await settle();
+    expect(command("repo.open.app")?.title).toBe("Open repository: app");
+  });
+
+  it("asks for a repository on Mod+O", async () => {
+    useRepoPrompt.setState({ open: false });
+    render(<Window />);
+    expect(await press({ key: "o", code: "KeyO", meta: true })).toBe(true);
+    expect(useRepoPrompt.getState().open).toBe(true);
+  });
+
+  it("gives the first nine workspaces a number key; the rest are in the palette", async () => {
+    render(<Window />);
+    workspace().syncDaemon([entry("app", 11)], []);
+    workspace().openRepo("app");
+    await settle();
+    expect(keysOf("workspace.select.9")).toEqual(["Mod+9"]);
+    expect(keysOf("workspace.select.10")).toEqual([]);
+    await command("workspace.select.10")?.run();
+    expect(workspace().workspaceId).toBe("/code/app-9");
+  });
+
+  it("opens the drawer, not the column, with Mod+B on a narrow screen", async () => {
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width"),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      render(<Window />);
+      await show(AGENT);
+      const open = useDrawerStore.getState().open;
+      expect(await press({ key: "b", code: "KeyB", meta: true })).toBe(true);
+      expect(useDrawerStore.getState().open).toBe(!open);
+      expect(workspace().sidebarOpen).toBe(true);
+      await press({ key: "b", code: "KeyB", meta: true });
+      expect(useDrawerStore.getState().open).toBe(open);
+    } finally {
+      window.matchMedia = matchMedia;
+    }
+  });
+});
+
+describe("layouts and settings", () => {
+  it("applies a layout by name, and does not offer the one already there", async () => {
+    render(<Window />);
+    await show(AGENT, TERM);
+    expect(command("layout.single")).toBeUndefined();
+    await command("layout.grid")?.run();
+    await settle();
+    expect(workspace().panes).toHaveLength(4);
+    expect(command("layout.grid")).toBeUndefined();
+    // Nothing that was open is lost on the way back.
+    await command("layout.single")?.run();
+    expect(workspace().panes[0]?.tabs.map((tab) => tab.id)).toEqual(
+      expect.arrayContaining(["a1", "t1"]),
+    );
+  });
+
+  it("moves the tab in front to a new pane beside or below", async () => {
+    render(<Window />);
+    await show(AGENT, TERM, PAGE);
+    await command("layout.split.bottom")?.run();
+    expect(workspace().tree).toMatchObject({ type: "split", dir: "col" });
+    expect(refs()).toEqual([["agent", "term-1"], ["http://localhost:5173/"]]);
+  });
+
+  it("opens settings on Mod+comma, and each page of them by name", async () => {
+    render(<Window />);
+    expect(await press({ key: ",", code: "Comma", meta: true })).toBe(true);
+    expect(useShell.getState().settings).toBe("");
+    await command("settings.open.network")?.run();
+    expect(useShell.getState().settings).toBe("network");
+    useShell.getState().closeSettings();
   });
 });

@@ -18,7 +18,11 @@ The daemon is the product; windows are views of it.
   on another machine, which is what makes mobile and remote work.
 
 The daemon listens on loopback by default and refuses any other address
-without a token. Everything under `/api` requires the token.
+without a token. On loopback, a daemon started without one makes a token, keeps
+it in `<data dir>/daemon-token` (readable only by the user) and shows it when it
+starts in a terminal: any web page can send requests to loopback, so a daemon
+without a token would let every site run commands. Everything under `/api`
+requires the token.
 The token goes in `Authorization: Bearer <token>`, or in a `?token=` query
 parameter (percent-encoded) for WebSockets, where a browser cannot set headers.
 
@@ -159,6 +163,11 @@ on a real timer (a timeout, a reconnect backoff). Mark it:
 
 Every feature should keep at least one fast test of its main path, so a pull
 request still catches a broken feature.
+
+`make coverage` measures which lines the fast and slow tests reach
+(`make coverage-rust` or `make coverage-web` for one side; the Rust one needs
+`cargo-llvm-cov`). It is a way to find untested behaviour, not a check: CI does
+not run it and there is no minimum.
 
 ### Only the tests a change needs
 

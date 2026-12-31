@@ -57,8 +57,8 @@ Or over the API (this is all the panel does):
       -H 'Content-Type: application/json' \
       -d '{"relay_url": "https://relay.example.com", "secret_env": "WORKSPACE_RELAY_SECRET"}'
 
-The daemon must be running **with a token** (`WORKSPACE_TOKEN`; the daemon
-embedded in the desktop app always has one). Connecting a daemon that answers
+The daemon must be running **with a token** (`WORKSPACE_TOKEN`, or the
+one it made; the daemon embedded in the desktop app always has one too). Connecting a daemon that answers
 without a token is refused, because the relay would hand it to anyone who
 learned its URL.
 

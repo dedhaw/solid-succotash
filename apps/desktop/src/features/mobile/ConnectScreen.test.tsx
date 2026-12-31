@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
@@ -53,6 +53,41 @@ describe("connect screen", () => {
     // Another machine can still be entered, starting from an empty form.
     expect(screen.getByLabelText("Address")).toHaveValue("");
     expect(screen.getByRole("button", { name: "Keep waiting" })).toBeInTheDocument();
+  });
+
+  it("asks for the token when the daemon answers but refuses to go on without it", async () => {
+    vi.stubGlobal("fetch", fakeDaemon({ base: "http://127.0.0.1:7433" }));
+    useShell.setState({ daemonStatus: "online" });
+    const dialog = await renderScreen();
+    expect(dialog).toHaveAccessibleName("This daemon needs its token");
+    expect(dialog).toHaveTextContent("it only answers with its token");
+    expect(screen.queryByText(/Turn on your VPN/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Keep waiting" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Address")).toHaveValue("http://127.0.0.1:7433");
+
+    await userEvent.type(screen.getByLabelText("Token"), "secret");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(getDaemon()).toMatchObject({ url: "http://127.0.0.1:7433", token: "secret" });
+  });
+
+  it("says so when the saved token is no longer the daemon's", async () => {
+    vi.stubGlobal("fetch", fakeDaemon());
+    setDaemon({ url: DAEMON, token: "old" });
+    useShell.setState({ daemonStatus: "online" });
+    const dialog = await renderScreen();
+    expect(dialog).toHaveTextContent("it does not accept the token saved here");
+  });
+
+  it("stays away when the daemon takes the token", async () => {
+    const fetch = fakeDaemon();
+    vi.stubGlobal("fetch", fetch);
+    setDaemon({ url: DAEMON, token: "secret" });
+    useShell.setState({ daemonStatus: "online" });
+    render(<ConnectScreen />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("gives no VPN advice for a chosen daemon on this machine", async () => {

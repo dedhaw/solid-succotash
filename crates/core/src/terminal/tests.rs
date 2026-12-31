@@ -1480,3 +1480,212 @@ async fn a_folder_passed_through_is_not_reported() {
     fx.service.remove(&created.id).unwrap();
     fx.exit_code(&created.id).await;
 }
+
+// ---------------------------------------------------------------------------
+// Limits, and starts that fail.
+
+/// Writes a terminal as an earlier daemon saved it: one that had ended.
+fn save_ended(dir: &std::path::Path, id: &str, seq: u64) {
+    std::fs::create_dir_all(dir).unwrap();
+    let meta = serde_json::json!({
+        "id": id, "title": id, "cwd": "/", "shell": false, "seq": seq, "ended": true,
+        "exit_code": 0,
+    });
+    std::fs::write(dir.join(format!("{id}.json")), meta.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn at_the_limit_only_a_terminal_that_is_there_can_be_started() {
+    let mut rx = restartable();
+    let dir = rx.ctx.data_dir.join("terminal");
+    for seq in 0..MAX_TERMINALS as u64 + 1 {
+        save_ended(&dir, &format!("t{seq}"), seq);
+    }
+    rx.restart(true);
+    assert_eq!(rx.fx.service.list().len(), MAX_TERMINALS);
+
+    let refused = rx.fx.service.create(rx.fx.sh("exit 0"));
+    assert!(
+        matches!(&refused, Err(Error::Invalid(message)) if message.contains("too many terminals")),
+        "{refused:?}"
+    );
+    assert_eq!(rx.fx.service.list().len(), MAX_TERMINALS);
+
+    // Starting one of them again adds none.
+    let request = SpawnRequest {
+        cwd: rx.fx.dir.path().canonicalize().unwrap(),
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "exit 4".into()],
+        env: Vec::new(),
+        title: None,
+    };
+    Spawner::respawn(&rx.fx.service, "t3", request).unwrap();
+    assert_eq!(rx.fx.exit_code("t3").await, Some(4));
+
+    // Closing one makes room.
+    rx.fx.service.remove("t0").unwrap();
+    let created = rx.fx.service.create(rx.fx.sh("exit 0")).unwrap();
+    assert_eq!(rx.fx.exit_code(&created.id).await, Some(0));
+}
+
+#[tokio::test]
+async fn a_respawn_that_fails_leaves_the_terminal_as_it_was() {
+    let mut rx = restartable();
+    let ended = rx
+        .fx
+        .service
+        .create(rx.fx.sh("printf old; exit 3"))
+        .unwrap();
+    assert_eq!(rx.fx.exit_code(&ended.id).await, Some(3));
+    let before = rx.fx.service.list();
+
+    let request = SpawnRequest {
+        cwd: rx.fx.dir.path().canonicalize().unwrap(),
+        program: "workspace-no-such-program".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        title: Some("Another".into()),
+    };
+    let refused = Spawner::respawn(&rx.fx.service, &ended.id, request);
+    assert!(
+        matches!(&refused, Err(Error::Invalid(message)) if message.contains("workspace-no-such-program")),
+        "{refused:?}"
+    );
+    assert_eq!(rx.fx.service.list(), before);
+    let attachment = rx.fx.service.attach(&ended.id).unwrap();
+    assert_eq!(String::from_utf8_lossy(&attachment.scrollback), "old");
+}
+
+#[tokio::test]
+async fn a_shell_that_cannot_be_started_again_comes_back_ended_with_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let saved = ctx.data_dir.join("terminal");
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::write(
+        saved.join("shell.json"),
+        br#"{"id":"shell","title":"zsh","cwd":"/","shell":true,"seq":0}"#,
+    )
+    .unwrap();
+    std::fs::write(saved.join("shell.log"), "what it showed").unwrap();
+
+    let service = Service::with_options(
+        ctx,
+        Options {
+            save_debounce: None,
+            // Refused, so the start fails.
+            restored_shell_env: vec![("NOT=A NAME".into(), String::new())],
+            ..Options::default()
+        },
+    );
+    let info = service.get("shell").unwrap();
+    assert!(!info.running);
+    assert_eq!(info.title, "zsh");
+    let attachment = service.attach("shell").unwrap();
+    assert!(String::from_utf8_lossy(&attachment.scrollback).starts_with("what it showed"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_process_killed_from_outside_ends_with_a_null_exit_code() {
+    let mut fx = fixture();
+    let created = fx.service.create(fx.sh("kill -9 $$")).unwrap();
+    assert_eq!(fx.exit_code(&created.id).await, None);
+    let info = fx.service.get(&created.id).unwrap();
+    assert!(!info.running);
+    assert_eq!(info.exit_code, None);
+}
+
+#[tokio::test]
+async fn an_argument_with_a_nul_is_refused_and_no_folder_means_home() {
+    let mut fx = fixture();
+    let mut request = fx.sh("exit 0");
+    request.args.push("a\0b".into());
+    let refused = fx.service.create(request);
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    assert!(fx.service.list().is_empty());
+
+    let request = CreateTerminal {
+        cwd: None,
+        ..fx.sh("exit 0")
+    };
+    let created = fx.service.create(request).unwrap();
+    assert_eq!(created.cwd, dirs::home_dir().unwrap().to_string_lossy());
+    assert_eq!(fx.exit_code(&created.id).await, Some(0));
+}
+
+#[tokio::test]
+async fn a_terminal_whose_output_cannot_be_read_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    let saved = ctx.data_dir.join("terminal");
+    save_ended(&saved, "good", 0);
+    save_ended(&saved, "bad", 1);
+    std::fs::create_dir(saved.join("bad.log")).unwrap();
+    let service = Service::with_options(ctx, options(&dir));
+    let ids: Vec<_> = service.list().into_iter().map(|info| info.id).collect();
+    assert_eq!(ids, ["good"]);
+}
+
+/// The place in the list is read from a file, which may hold any number.
+#[tokio::test]
+async fn a_saved_place_in_the_list_that_is_too_large_never_stops_the_start() {
+    let mut rx = restartable();
+    let dir = rx.ctx.data_dir.join("terminal");
+    save_ended(&dir, "first", 0);
+    save_ended(&dir, "last", u64::MAX);
+    rx.restart(true);
+    let ids: Vec<_> = rx.fx.service.list().into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, ["first", "last"]);
+    let created = rx.fx.service.create(rx.fx.sh("exit 0")).unwrap();
+    assert_eq!(rx.fx.exit_code(&created.id).await, Some(0));
+}
+
+/// The daemon is going away: what is on disk is what it comes back to.
+#[tokio::test]
+async fn after_shutdown_nothing_on_disk_changes() {
+    let mut rx = restartable();
+    let ended = rx.fx.service.create(rx.fx.sh("printf bye")).unwrap();
+    assert_eq!(rx.fx.exit_code(&ended.id).await, Some(0));
+    let files = rx.saved_files();
+    assert_eq!(files.len(), 2);
+
+    rx.fx.service.shutdown();
+    rx.fx.service.shutdown();
+    let late = rx.fx.service.create(rx.fx.sh("printf late")).unwrap();
+    assert_eq!(rx.fx.exit_code(&late.id).await, Some(0));
+    rx.fx.service.flush();
+    rx.fx.service.remove(&ended.id).unwrap();
+    assert_eq!(rx.saved_files(), files);
+}
+
+/// Looking at what runs passes over a terminal that came back ended.
+#[tokio::test]
+async fn an_ended_terminal_does_not_keep_the_others_from_being_looked_at() {
+    if !can_tell() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&dir);
+    save_ended(&ctx.data_dir.join("terminal"), "ended", 0);
+    let mut fx = Fixture {
+        events: ctx.events.subscribe(),
+        service: Service::with_options(
+            ctx,
+            Options {
+                activity_poll: Some(Duration::from_millis(40)),
+                ..Options::default()
+            },
+        ),
+        dir,
+    };
+    let created = fx.service.create(fx.plain_shell()).unwrap();
+    fx.service.write(&created.id, b"sleep 30\n").unwrap();
+    fx.info_when(&created.id, |info| {
+        info.command.as_deref() == Some("sleep 30")
+    })
+    .await;
+    assert_eq!(fx.service.get("ended").unwrap().command, None);
+    fx.service.remove(&created.id).unwrap();
+    fx.exit_code(&created.id).await;
+}

@@ -791,10 +791,9 @@ async fn a_missing_key_variable_stops_before_any_request() {
 async fn an_unreachable_server_is_reported_with_its_url() {
     let tmp = tempfile::tempdir().unwrap();
     let service = service(tmp.path());
-    // Bind to learn a free port, then close it so nothing is listening.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-    drop(listener);
+    // Nothing listens on port 1. A port that was just freed is not safe: a
+    // program another test starts can hold a copy of the socket for a moment.
+    let base_url = "http://127.0.0.1:1/v1".to_string();
     service
         .set_config(selecting(http_backend(&base_url, None)))
         .await
@@ -814,5 +813,272 @@ async fn an_unreachable_server_is_reported_with_its_url() {
             "could not reach {base_url}/audio/transcriptions: "
         )),
         "{error}"
+    );
+}
+
+// --- what else goes wrong --------------------------------------------------
+
+#[tokio::test]
+async fn a_config_file_that_cannot_be_read_or_written_is_an_internal_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    // A directory where the file should be.
+    std::fs::create_dir_all(tmp.path().join("models/config.toml")).unwrap();
+    let service = service(tmp.path());
+    assert!(matches!(service.config().await, Err(Error::Io(_))));
+    let error = service.transcribe(b"x", "audio/wav", None).await;
+    assert_eq!(error.unwrap_err().code(), "internal");
+    let request = TestRequest {
+        task: Task::SpeechToText,
+        backend: None,
+    };
+    assert_eq!(service.test(request).await.unwrap_err().code(), "internal");
+    let config = selecting(script(tmp.path(), "whisper", "echo hi"));
+    assert!(matches!(
+        service.set_config(config).await,
+        Err(Error::Io(_))
+    ));
+}
+
+#[tokio::test]
+async fn audio_that_cannot_be_stored_is_an_internal_error_and_runs_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = service(tmp.path());
+    let marker = tmp.path().join("ran");
+    let body = format!("touch '{}'", marker.display());
+    service
+        .set_config(selecting(script(tmp.path(), "marker", &body)))
+        .await
+        .unwrap();
+    std::fs::write(tmp.path().join("models/tmp"), "in the way").unwrap();
+
+    let error = service.transcribe(b"x", "audio/wav", None).await;
+    assert_eq!(error.unwrap_err().code(), "internal");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn validation_limits_sizes_and_what_a_base_url_may_hold() {
+    let backend = |args: Vec<String>| Backend {
+        name: "whisper".into(),
+        timeout_secs: None,
+        kind: BackendKind::Command {
+            program: "whisper-cli".into(),
+            args,
+        },
+    };
+    let mut args = vec!["{input}".to_string(); MAX_ARGS];
+    validate(&selecting(backend(args.clone()))).unwrap();
+    args.push("one more".into());
+    assert!(message(validate(&selecting(backend(args)))).contains("at most 64 arguments"));
+
+    for bad in ["x".repeat(MAX_FIELD_CHARS + 1), "a\0b".to_string()] {
+        let config = selecting(backend(vec!["{input}".into(), bad]));
+        assert!(message(validate(&config)).contains("too long or contains a NUL"));
+    }
+
+    let mut config = ModelsConfig::default();
+    for number in 0..=MAX_BACKENDS {
+        let mut one = backend(vec!["{input}".into()]);
+        one.name = format!("whisper-{number}");
+        config.speech_to_text.backends.push(one);
+    }
+    assert!(message(validate(&config)).contains("at most 32 backends"));
+    config.speech_to_text.backends.pop();
+    validate(&config).unwrap();
+
+    // `/audio/transcriptions` is added to its end.
+    for url in ["http://127.0.0.1:1/v1?key=abc", "http://127.0.0.1:1/v1#x"] {
+        let error = message(validate(&selecting(http_backend(url, None))));
+        assert!(error.contains("must not contain ? or #"), "{error}");
+    }
+}
+
+/// Programs pick a decoder by the name of the file they are given.
+#[tokio::test]
+async fn the_audio_file_is_named_after_its_type() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = service(tmp.path());
+    service
+        .set_config(selecting(script(
+            tmp.path(),
+            "extension",
+            "printf '%s' \"${1##*.}\"",
+        )))
+        .await
+        .unwrap();
+    for (mime, extension) in [
+        ("audio/x-wav", "wav"),
+        ("audio/webm;codecs=opus", "webm"),
+        ("audio/ogg", "ogg"),
+        ("audio/mpeg", "mp3"),
+        ("audio/mp4", "m4a"),
+        ("video/mp4", "mp4"),
+        ("audio/flac", "flac"),
+        ("audio/aac", "aac"),
+        ("audio/something-new", "bin"),
+    ] {
+        let transcript = service.transcribe(b"x", mime, None).await.unwrap();
+        assert_eq!(transcript.text, extension, "{mime}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_that_cannot_be_started_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plain = tmp.path().join("whisper-cli");
+    std::fs::write(&plain, "not executable").unwrap();
+    let run = |program: PathBuf| async move {
+        command::run(
+            program.to_str().unwrap(),
+            &[],
+            Path::new("/unused"),
+            None,
+            std::ffi::OsStr::new("/usr/bin:/bin"),
+            Duration::from_secs(20),
+            1000,
+        )
+        .await
+        .unwrap_err()
+    };
+    let error = run(plain.clone()).await.to_string();
+    assert!(error.contains("permission denied"), "{error}");
+    let missing = tmp.path().join("missing");
+    assert!(matches!(
+        run(missing.clone()).await,
+        ModelError::ProgramNotFound(name) if name == missing.to_str().unwrap()
+    ));
+    // A path that leads through a file.
+    let error = run(plain.join("inner")).await;
+    assert_eq!(error.code(), "backend_failed");
+    assert!(
+        error.to_string().contains("could not be started"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_program_that_is_killed_is_reported_as_ended_by_a_signal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let service = service(tmp.path());
+    service
+        .set_config(selecting(script(
+            tmp.path(),
+            "crash",
+            "echo half a transcript; kill -9 $$",
+        )))
+        .await
+        .unwrap();
+    let error = service.transcribe(b"x", "audio/wav", None).await;
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        "the command ended with a signal"
+    );
+    assert!(leftover_audio(tmp.path()).is_empty());
+}
+
+/// Accepts one connection on loopback, sends `response` once the request has
+/// begun, and then either hangs up or keeps the connection open and silent.
+async fn serve_raw(response: Vec<u8>, hang_up: bool) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        // The end of the multipart body: the whole request is in.
+        while !data.ends_with(b"--\r\n") {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "connection closed before the request ended");
+            data.extend_from_slice(&buffer[..read]);
+        }
+        // The client may stop reading before all of it is sent.
+        let _ = socket.write_all(&response).await;
+        if hang_up {
+            let _ = socket.shutdown().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    });
+    (base_url, handle)
+}
+
+async fn ask_server(base_url: &str, timeout: Duration) -> Result<String, ModelError> {
+    let audio = http::Audio {
+        bytes: b"x",
+        mime: "audio/wav",
+        extension: "wav",
+        language: None,
+    };
+    http::transcribe(base_url, "whisper-small", None, audio, timeout).await
+}
+
+#[tokio::test]
+async fn a_server_that_goes_silent_times_out_before_and_inside_its_answer() {
+    let begun = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"text\":".to_vec();
+    for response in [Vec::new(), begun] {
+        let (base_url, server) = serve_raw(response, false).await;
+        let error = ask_server(&base_url, Duration::from_millis(200)).await;
+        assert_eq!(error.unwrap_err().code(), "timeout");
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn an_answer_cut_short_is_an_error_not_half_a_transcript() {
+    let cut = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nhalf a tran".to_vec();
+    let (base_url, server) = serve_raw(cut, true).await;
+    let error = ask_server(&base_url, Duration::from_secs(20)).await;
+    server.await.unwrap();
+    assert!(
+        matches!(&error, Err(ModelError::Unreachable { url, .. }) if url.starts_with(&base_url)),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_endless_answer_is_read_only_up_to_a_limit() {
+    let mut endless = b"HTTP/1.1 200 OK\r\ncontent-length: 1000000000\r\n\r\n".to_vec();
+    endless.resize(endless.len() + 3 * 1024 * 1024, b'a');
+    let (base_url, server) = serve_raw(endless, false).await;
+    // It never finishes sending, so an answer means reading stopped by itself.
+    let text = ask_server(&base_url, Duration::from_secs(20))
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(text.len(), 1024 * 1024);
+}
+
+#[tokio::test]
+async fn the_transcript_is_taken_from_the_json_shapes_servers_send() {
+    let (base_url, server) = serve_once("200 OK", "application/json", "\" just a string \"").await;
+    let text = ask_server(&base_url, Duration::from_secs(20))
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(text, "just a string");
+
+    for body in [r#"{"segments":[]}"#, r#"{"text":null}"#] {
+        let (base_url, server) = serve_once("200 OK", "application/json", body).await;
+        let error = ask_server(&base_url, Duration::from_secs(20)).await;
+        server.await.unwrap();
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "the server's answer has no \"text\" field"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_json_answer_past_the_limit_is_an_error_not_raw_json() {
+    let body = format!("{{\"text\":\"{}\"}}", "a".repeat(2 * 1024 * 1024));
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+    let (base_url, server) = serve_raw([head, body].concat().into_bytes(), true).await;
+    let error = ask_server(&base_url, Duration::from_secs(20)).await;
+    server.abort();
+    assert_eq!(
+        error.map(|text| text.len()).unwrap_err().to_string(),
+        "the server's answer is too long"
     );
 }

@@ -807,4 +807,39 @@ mod tests {
         std::fs::write(tmp.path().join(USER_PROVIDERS_FILE), "nope = [").unwrap();
         assert_eq!(load(tmp.path()).len(), 5);
     }
+
+    #[test]
+    fn a_providers_file_that_cannot_be_used_leaves_the_built_in_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join(USER_PROVIDERS_FILE);
+        let ids = || {
+            let all = load(tmp.path()).into_iter();
+            all.map(|provider| provider.id).collect::<Vec<_>>()
+        };
+        let builtins: Vec<String> = builtin().into_iter().map(|p| p.id).collect();
+        // Not a file at all: it cannot be read.
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(ids(), builtins);
+        std::fs::remove_dir(&file).unwrap();
+        // Not text, and text that is not valid.
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(ids(), builtins);
+        std::fs::write(&file, "[[provider]]\nname = \"A\"\nprogram = \" \"\n").unwrap();
+        assert_eq!(ids(), builtins);
+    }
+
+    #[test]
+    fn a_program_or_an_argument_with_a_nul_is_refused_by_name() {
+        for (field, what) in [
+            ("program = \"a\\u0000b\"", "program"),
+            ("program = \"a\"\nargs = [\"a\\u0000b\"]", "args"),
+        ] {
+            let text = format!("[[provider]]\nname = \"Mine\"\n{field}\n");
+            let error = parse_user_providers(&text).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("provider \"Mine\": {what} must not contain NUL")),
+                "{error}"
+            );
+        }
+    }
 }

@@ -237,6 +237,20 @@ describe("App shell", () => {
     expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
   });
 
+  it("brings the tab strip out to rename a lone agent, and puts it away again", async () => {
+    windowWidth(true);
+    render(<App />);
+    await screen.findByRole("button", { name: "Switch repository" });
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+    await act(async () => runCommand("shell.renameTab"));
+    const field = screen.getByRole("textbox", { name: /^Name for / });
+    expect(field).toHaveFocus();
+    await userEvent.type(field, "reviewer{Enter}");
+    expect(useWorkspace.getState().panes[0]?.tabs[0]?.name).toBe("reviewer");
+    expect(screen.queryByRole("textbox", { name: /^Name for / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+  });
+
   it("shows no dot for a daemon that is connected, and says so when it is not", async () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: "Switch repository" });
@@ -331,7 +345,7 @@ describe("App shell", () => {
     expect(container.querySelector(".shell")).toHaveAttribute("data-sidebar", "open");
   });
 
-  it("opens a second tab: the strip appears, the tool takes the pane and the tray hides", async () => {
+  it("opens a second tab: the strip appears, the tool takes the pane and the tray goes into its button", async () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: /^feat\/login/ });
     await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
@@ -346,6 +360,10 @@ describe("App shell", () => {
     expect(screen.queryByRole("tabpanel", { name: "Agent" })).not.toBeInTheDocument();
     expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "hidden");
     expect(useShell.getState().activeMain).toBe("terminal");
+    const button = screen.getByRole("button", { name: "Environment" });
+    await userEvent.click(button);
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "menu");
+    await userEvent.click(button);
 
     // The agent's view stayed mounted behind it, and comes back on a click.
     const agentView = container.querySelector('.st-view[data-kind="agent"]');
@@ -353,6 +371,7 @@ describe("App shell", () => {
     expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
     expect(agentView).toHaveClass("st-on");
     expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "shown");
+    expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Close Terminal tab" }));
     expect(useWorkspace.getState().panes[0]?.tabs).toHaveLength(1);
@@ -417,6 +436,46 @@ describe("App shell", () => {
 
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("moves between the pages of settings, and opens on the one asked for", async () => {
+    render(<App />);
+    // The person in the pill is this app's machines.
+    await userEvent.click(screen.getByRole("button", { name: "Account" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Settings" }));
+    expect(dialog.getByRole("button", { name: "Machines" })).toHaveClass("active");
+    await userEvent.click(dialog.getByRole("button", { name: "Keyboard shortcuts" }));
+    expect(dialog.getByRole("button", { name: "Keyboard shortcuts" })).toHaveClass("active");
+    expect(dialog.getByRole("button", { name: "Machines" })).not.toHaveClass("active");
+    expect(useShell.getState().settings).toBe("shortcuts");
+  });
+
+  it("keeps settings open while a menu over them takes Escape", async () => {
+    render(<App />);
+    act(() => useShell.getState().openSettings("shortcuts"));
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    try {
+      await userEvent.keyboard("{Escape}");
+      expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    } finally {
+      menu.remove();
+    }
+    await userEvent.keyboard("a{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("brings the open page's name to the middle of the strip on a narrow screen", async () => {
+    render(<App />);
+    vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(900);
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    act(() => useShell.getState().openSettings("shortcuts"));
+    const nav = document.querySelector(".settings-nav");
+    // 100px of room on each side of a 100px name in a 300px strip.
+    expect(nav?.scrollLeft).toBe(400);
   });
 
   it("goes back to the welcome screen when the repository is closed", async () => {
@@ -506,6 +565,13 @@ describe("App shell", () => {
     const { container } = render(<App />);
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(container.querySelector(".single.widget")).not.toBeNull();
+  });
+
+  it("shows the whole shell for a view it does not know", () => {
+    window.history.replaceState(null, "", "/?view=retired");
+    const { container } = render(<App />);
+    expect(container.querySelector(".single")).toBeNull();
+    expect(container.querySelector(".shell")).toBeInTheDocument();
   });
 });
 

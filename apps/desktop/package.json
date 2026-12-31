@@ -11,6 +11,7 @@
     "test:slow": "TEST_TIER=slow vitest run --passWithNoTests",
     "test:all": "TEST_TIER=all vitest run",
     "test:watch": "vitest",
+    "test:coverage": "TEST_TIER=all vitest run --coverage",
     "typecheck": "tsc --noEmit",
     "lint": "biome check src",
     "fmt": "biome check --write src"
@@ -56,6 +57,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "jsdom": "^31.3.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",

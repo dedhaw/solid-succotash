@@ -1,0 +1,1217 @@
+//! What goes wrong around a chat: agents that die, hang or cut their output
+//! short, providers that can do less than Claude Code, updates that make no
+//! sense, and a disk that cannot be read or written.
+//!
+//! The agents are small shell scripts. What only an odd agent would say is
+//! put to the chat directly, with [`Bench::tell`].
+
+use std::path::PathBuf;
+use std::sync::MutexGuard;
+
+use workspace_protocol::Event;
+
+use super::*;
+use crate::agents::testing::FakeRunner;
+
+/// Reads what it is told and says nothing, until its input is closed.
+const SILENT: &str = "while IFS= read -r line; do :; done";
+/// Answers every line with "Heard" and ends the turn.
+const ANSWERS: &str =
+    "while IFS= read -r line; do printf '%s\\n' 'session s-1' 'Heard' 'end'; done";
+
+/// A provider that is a shell script and can do nothing but talk, except for
+/// what is switched on here.
+#[derive(Clone, Copy)]
+struct Plain {
+    script: &'static str,
+    /// It can pick up an earlier conversation.
+    resumes: bool,
+    /// It speaks as Claude Code does, modes and all.
+    claude: bool,
+}
+
+/// `session <id>` names the conversation, `end` ends the turn, and any other
+/// line is something the agent said.
+struct PlainCodec(u64);
+
+impl ChatCodec for PlainCodec {
+    fn decode(&mut self, line: &str) -> Vec<Update> {
+        let line = line.trim_end();
+        if let Some(id) = line.strip_prefix("session ") {
+            return vec![Update::ProviderSession(id.into())];
+        }
+        if line == "end" {
+            return vec![turn_end(true)];
+        }
+        self.0 += 1;
+        vec![Update::TextEnd {
+            key: format!("line-{}", self.0),
+            text: Some(line.to_string()),
+        }]
+    }
+
+    fn user_message(&mut self, text: &str) -> String {
+        text.to_string()
+    }
+
+    fn interrupt(&mut self) -> Option<String> {
+        None
+    }
+
+    fn answer(
+        &mut self,
+        _request_id: &str,
+        _decision: PermissionDecision,
+        _message: Option<&str>,
+        _suggestion: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
+}
+
+impl ChatAdapter for Plain {
+    fn args(&self) -> Vec<String> {
+        vec!["-c".into(), self.script.into()]
+    }
+
+    fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
+        self.resumes.then(|| vec![session_id.to_string()])
+    }
+
+    fn default_mode(&self) -> Option<ChatMode> {
+        self.claude.then_some(ChatMode::Auto)
+    }
+
+    fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
+        match self.claude {
+            true => claude::ClaudeAdapter.codec(worktree),
+            false => Box::new(PlainCodec(0)),
+        }
+    }
+}
+
+fn plain(script: &'static str) -> Plain {
+    Plain {
+        script,
+        resumes: false,
+        claude: false,
+    }
+}
+
+fn resuming(script: &'static str) -> Plain {
+    Plain {
+        resumes: true,
+        ..plain(script)
+    }
+}
+
+fn like_claude(script: &'static str) -> Plain {
+    Plain {
+        claude: true,
+        ..resuming(script)
+    }
+}
+
+struct Bench {
+    chat: Service,
+    events: tokio::sync::broadcast::Receiver<Event>,
+    tmp: Arc<tempfile::TempDir>,
+}
+
+impl Bench {
+    fn new(adapter: Plain) -> Self {
+        Self::at(Arc::new(tempfile::tempdir().unwrap()), Some(adapter))
+    }
+
+    /// A service on the data directory `tmp`. Without an adapter the
+    /// provider cannot chat.
+    fn at(tmp: Arc<tempfile::TempDir>, adapter: Option<Plain>) -> Self {
+        Self::with_program(tmp, adapter, "/bin/sh")
+    }
+
+    fn with_program(tmp: Arc<tempfile::TempDir>, adapter: Option<Plain>, program: &str) -> Self {
+        let ctx = Context {
+            events: EventBus::new(),
+            data_dir: tmp.path().join("data"),
+        };
+        let events = ctx.events.subscribe();
+        let runner = FakeRunner::default().at("claude", program);
+        let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
+        if let Some(adapter) = adapter {
+            adapters.insert("claude".into(), Arc::new(adapter));
+        }
+        Self {
+            chat: Service::new(ctx, Arc::new(runner), adapters),
+            events,
+            tmp,
+        }
+    }
+
+    /// The daemon after a restart, with this adapter.
+    fn restarted(&self, adapter: Option<Plain>) -> Self {
+        Self::at(self.tmp.clone(), adapter)
+    }
+
+    /// A directory `name`, as the file system names it.
+    fn dir(&self, name: &str) -> PathBuf {
+        let path = self.tmp.path().canonicalize().unwrap().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    async fn try_start(&self, prompt: Option<&str>, make_worktree: bool) -> Result<ChatSession> {
+        let request = StartChat {
+            provider: "claude".into(),
+            worktree: self.dir("wt").to_str().unwrap().into(),
+            prompt: prompt.map(str::to_string),
+            title: None,
+            mode: None,
+            model: None,
+            make_worktree,
+            ..StartChat::default()
+        };
+        self.chat.start(request).await
+    }
+
+    async fn start(&self, prompt: Option<&str>) -> String {
+        self.try_start(prompt, false).await.unwrap().id
+    }
+
+    /// What the chat makes of `updates`, as if its agent had said them.
+    fn tell(&self, id: &str, updates: impl IntoIterator<Item = Update>) {
+        let entry = self.chat.entry(id).unwrap();
+        let mut state = entry.state.lock().unwrap();
+        for update in updates {
+            state.apply(update);
+        }
+        state.publish_session();
+    }
+
+    fn with_state<T>(&self, id: &str, look: impl FnOnce(MutexGuard<'_, State>) -> T) -> T {
+        look(self.chat.entry(id).unwrap().state.lock().unwrap())
+    }
+
+    fn transcript(&self, id: &str) -> ChatTranscript {
+        self.chat.transcript(id).unwrap()
+    }
+
+    fn session(&self, id: &str) -> ChatSession {
+        self.transcript(id).session
+    }
+
+    /// Polls until the chat looks like `wanted`. The limit only stops a test
+    /// that will never get there.
+    async fn until(&self, id: &str, wanted: impl Fn(&ChatTranscript) -> bool) -> ChatTranscript {
+        for _ in 0..12_000 {
+            let transcript = self.transcript(id);
+            if wanted(&transcript) {
+                return transcript;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the chat never got there: {:#?}", self.transcript(id));
+    }
+
+    async fn until_gone(&self, id: &str) -> ChatTranscript {
+        self.until(id, |transcript| !transcript.session.running)
+            .await
+    }
+
+    async fn until_done(&self, id: &str) -> ChatTranscript {
+        self.until(id, |it| it.session.status == ChatStatus::Done)
+            .await
+    }
+
+    /// The kinds of the chat events published since this was last asked.
+    fn told(&mut self) -> Vec<String> {
+        let mut kinds = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            if event.topic == TOPIC {
+                kinds.push(event.kind);
+            }
+        }
+        kinds
+    }
+
+    fn chats_dir(&self) -> PathBuf {
+        self.tmp.path().join("data/agents/chats")
+    }
+
+    fn saved(&self, id: &str) -> serde_json::Value {
+        let file = self.chats_dir().join(format!("{id}.json"));
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    }
+
+    fn edit_saved(&self, id: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+        let mut saved = self.saved(id);
+        edit(&mut saved);
+        let file = self.chats_dir().join(format!("{id}.json"));
+        std::fs::write(file, saved.to_string()).unwrap();
+    }
+}
+
+fn said(transcript: &ChatTranscript) -> Vec<&str> {
+    transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::Assistant { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_error(transcript: &ChatTranscript) -> &str {
+    match transcript.items.last().map(|item| &item.body) {
+        Some(ChatItemBody::Error { message }) => message,
+        other => panic!("the last item is not an error: {other:?}"),
+    }
+}
+
+/// The reason a request was refused as one that makes no sense.
+fn refusal<T: std::fmt::Debug>(result: Result<T>) -> String {
+    match result {
+        Err(Error::Invalid(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn turn_end(ok: bool) -> Update {
+    Update::TurnEnd {
+        ok,
+        error: None,
+        duration_ms: None,
+        cost_usd: None,
+        origin: None,
+        turn_cost_usd: None,
+        output_tokens: None,
+        num_turns: None,
+    }
+}
+
+fn call(tool: &str) -> ToolCall {
+    ToolCall {
+        tool: tool.into(),
+        kind: ToolKind::Command,
+        target: None,
+        description: None,
+        summary: None,
+    }
+}
+
+fn tool(key: &str) -> Update {
+    Update::Tool {
+        key: key.into(),
+        call: call("Bash"),
+        parent: None,
+    }
+}
+
+fn subagent(key: &str) -> Update {
+    Update::Subagent {
+        key: key.into(),
+        name: "Explore".into(),
+        description: None,
+        prompt: None,
+        parent: None,
+        background: false,
+    }
+}
+
+fn tool_end(key: &str, output: Option<&str>) -> Update {
+    Update::ToolEnd {
+        key: key.into(),
+        status: ToolStatus::Done,
+        added: None,
+        removed: None,
+        output: output.map(str::to_string),
+        diff: None,
+        diff_truncated: false,
+    }
+}
+
+fn permission(request_id: &str) -> Update {
+    Update::Permission {
+        request_id: request_id.into(),
+        call: call("Bash"),
+        description: None,
+        detail: None,
+        suggestions: Vec::new(),
+    }
+}
+
+fn question(request_id: &str) -> Update {
+    Update::Question {
+        request_id: request_id.into(),
+        questions: Vec::new(),
+    }
+}
+
+fn progress(key: &str, activity: &str) -> Update {
+    Update::SubagentProgress {
+        key: key.into(),
+        progress: SubagentProgress {
+            activity: Some(activity.into()),
+            ..SubagentProgress::default()
+        },
+    }
+}
+
+fn notice(text: &str) -> Update {
+    Update::Notice {
+        text: text.into(),
+        level: NoticeLevel::Info,
+        once: false,
+    }
+}
+
+// ---- Agents that die, hang or cut their output short ----
+
+#[tokio::test]
+async fn an_agent_killed_in_the_middle_of_a_turn_is_said_to_be_killed() {
+    let bench = Bench::new(plain("read -r line; printf 'Working on\\n'; kill -9 $$"));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until_gone(&id).await;
+    assert_eq!(transcript.session.status, ChatStatus::Failed);
+    assert_eq!(said(&transcript), vec!["Working on"]);
+    assert_eq!(
+        last_error(&transcript),
+        "Claude Code stopped unexpectedly (killed)."
+    );
+}
+
+#[tokio::test]
+async fn the_last_line_counts_even_without_its_line_end() {
+    let bench = Bench::new(plain("read -r line; printf 'First\\nLast words'; exit 3"));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until_gone(&id).await;
+    assert_eq!(said(&transcript), vec!["First", "Last words"]);
+    assert!(last_error(&transcript).contains("exit code 3"));
+}
+
+#[tokio::test]
+async fn a_message_cut_off_by_a_crash_is_skipped_and_the_crash_reported() {
+    // Bytes that are no text, a whole message, and half of one.
+    let bench = Bench::new(like_claude(
+        r#"while IFS= read -r line; do case "$line" in *'"type":"user"'*) break;; esac; done
+        printf '\377\376\n'
+        printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"Whole"}]}}'
+        printf '%s' '{"type":"assistant","message":{"content":[{"type":"text","te'
+        exit 2"#,
+    ));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until_gone(&id).await;
+    assert_eq!(said(&transcript), vec!["Whole"]);
+    assert!(last_error(&transcript).contains("exit code 2"));
+    assert_eq!(bench.with_state(&id, |state| state.malformed), 2);
+}
+
+#[tokio::test]
+async fn a_crash_is_explained_by_the_end_of_a_long_error_output() {
+    let bench = Bench::new(plain(
+        "read -r line; n=0
+        while [ $n -lt 400 ]; do printf 'an early complaint\\n' >&2; n=$((n + 1)); done
+        printf 'the actual reason\\n' >&2; exit 1",
+    ));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until_gone(&id).await;
+    let message = last_error(&transcript);
+    assert!(message.ends_with("the actual reason"), "{message}");
+    assert!(message.len() < STDERR_TAIL_BYTES + 200, "{}", message.len());
+}
+
+/// It closed its input but goes on: a message cannot reach it, which is
+/// noticed by its end and not by a chat that hangs.
+#[tokio::test]
+async fn an_agent_that_no_longer_listens_is_still_heard_out() {
+    let bench = Bench::new(plain(
+        "exec 0<&-; echo Deaf; until [ -e go ]; do /bin/sleep 0.01; done; echo Bye; exit 4",
+    ));
+    let id = bench.start(None).await;
+    bench.until(&id, |it| said(it) == ["Deaf"]).await;
+    bench.chat.send(&id, "anyone there?").await.unwrap();
+    std::fs::write(bench.dir("wt").join("go"), "").unwrap();
+    let transcript = bench.until_gone(&id).await;
+    assert_eq!(said(&transcript), vec!["Deaf", "Bye"]);
+    assert_eq!(transcript.session.status, ChatStatus::Failed);
+    assert!(last_error(&transcript).contains("exit code 4"));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn an_agent_that_will_not_leave_is_killed_after_its_grace() {
+    let bench = Bench::new(plain("echo Up; while :; do /bin/sleep 0.05; done"));
+    let id = bench.start(None).await;
+    bench.until(&id, |it| said(it) == ["Up"]).await;
+    let stopped = tokio::time::timeout(Duration::from_secs(30), bench.chat.stop(&id)).await;
+    stopped.expect("stopping never ended").unwrap();
+    let transcript = bench.transcript(&id);
+    assert!(!transcript.session.running);
+    // Killing it was our doing: not a crash.
+    assert_eq!(transcript.session.status, ChatStatus::Idle);
+    assert_eq!(transcript.items.len(), 1, "{:#?}", transcript.items);
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn what_an_agent_left_running_does_not_keep_the_chat_open() {
+    // The child holds the agent's output open long after the agent has gone.
+    let bench = Bench::new(plain(
+        "read -r line; /bin/sleep 60 2>/dev/null & echo $! > child; echo Bye; exit 5",
+    ));
+    let id = bench.start(Some("go")).await;
+    let ended = tokio::time::timeout(Duration::from_secs(30), bench.until_gone(&id)).await;
+    let child = std::fs::read_to_string(bench.dir("wt").join("child")).unwrap();
+    let _ = std::process::Command::new("/bin/kill")
+        .arg(child.trim())
+        .status();
+    let transcript = ended.expect("the chat waited for the child");
+    assert_eq!(said(&transcript), vec!["Bye"]);
+    assert!(last_error(&transcript).contains("exit code 5"));
+}
+
+#[tokio::test]
+async fn a_cli_that_cannot_be_started_leaves_no_chat_behind() {
+    let tmp = Arc::new(tempfile::tempdir().unwrap());
+    let program = tmp.path().join("claude");
+    std::fs::write(&program, "not a program").unwrap();
+    let mut bench =
+        Bench::with_program(tmp.clone(), Some(plain(SILENT)), program.to_str().unwrap());
+    let failed = bench.try_start(Some("go"), false).await.unwrap_err();
+    let message = failed.to_string();
+    assert!(message.contains("could not start Claude Code"), "{message}");
+    assert!(bench.chat.sessions().is_empty());
+    assert!(bench.told().is_empty());
+}
+
+#[tokio::test]
+async fn an_ended_chat_whose_cli_no_longer_starts_refuses_the_message() {
+    let bench = Bench::new(resuming(ANSWERS));
+    let id = bench.start(Some("go")).await;
+    bench.until_done(&id).await;
+    bench.chat.stop(&id).await.unwrap();
+    bench.chat.flush();
+
+    let program = bench.tmp.path().join("claude");
+    std::fs::write(&program, "not a program").unwrap();
+    let again = Bench::with_program(
+        bench.tmp.clone(),
+        Some(resuming(ANSWERS)),
+        program.to_str().unwrap(),
+    );
+    let before = again.transcript(&id).items;
+    let message = refusal(again.chat.send(&id, "hello?").await);
+    assert!(message.contains("could not start Claude Code"), "{message}");
+    let transcript = again.transcript(&id);
+    assert_eq!(
+        transcript.items, before,
+        "a refused message leaves no trace"
+    );
+    assert!(!transcript.session.running);
+}
+
+// ---- Requests that come at the wrong time or for the wrong chat ----
+
+#[tokio::test]
+async fn nothing_can_be_asked_of_a_chat_that_does_not_exist() {
+    let bench = Bench::new(plain(SILENT));
+    let allow = AnswerPermission {
+        decision: PermissionDecision::Allow,
+        message: None,
+        suggestion: None,
+    };
+    let dismiss = AnswerQuestion {
+        answers: BTreeMap::new(),
+        dismiss: true,
+    };
+    let chat = &bench.chat;
+    let results = [
+        ("send", chat.send("nope", "hi").await.map(drop)),
+        ("stop", chat.stop("nope").await),
+        ("remove", chat.remove("nope").await),
+        ("rename", chat.rename("nope", "x").map(drop)),
+        ("mode", chat.set_mode("nope", ChatMode::Ask).map(drop)),
+        ("model", chat.set_model("nope", None).map(drop)),
+        ("answer", chat.answer("nope", "r", allow)),
+        ("question", chat.answer_question("nope", "r", dismiss)),
+        ("transcript", chat.transcript("nope").map(drop)),
+        ("adopt", chat.adopt("nope", "/x").map(drop)),
+    ];
+    for (what, result) in results {
+        assert!(
+            matches!(&result, Err(Error::NotFound(message)) if message.contains("nope")),
+            "{what}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_chat_that_is_being_stopped_takes_no_change_of_mode_or_model() {
+    let bench = Bench::new(like_claude(SILENT));
+    let id = bench.start(None).await;
+    let entry = bench.chat.entry(&id).unwrap();
+    assert_eq!(entry.ask_to_leave(), Some(0));
+    // Asked twice, it still leaves once.
+    assert_eq!(entry.ask_to_leave(), Some(0));
+    let ended = "this chat has ended; start a new one";
+    assert_eq!(refusal(bench.chat.set_mode(&id, ChatMode::Plan)), ended);
+    assert_eq!(refusal(bench.chat.set_model(&id, None)), ended);
+    let transcript = bench.until_gone(&id).await;
+    assert_eq!(transcript.session.mode, Some(ChatMode::Auto));
+    assert_eq!(*entry.ended.borrow(), 1);
+    assert_eq!(entry.ask_to_leave(), None);
+}
+
+#[test]
+fn a_message_may_be_as_long_as_the_limit_and_no_longer() {
+    let longest = "a".repeat(MAX_MESSAGE_BYTES);
+    assert_eq!(validate_message(&longest).unwrap(), longest);
+    // White space around it does not count.
+    assert_eq!(validate_message(&format!(" {longest}\n")).unwrap(), longest);
+    let message = refusal(validate_message(&format!("{longest}a")));
+    assert!(message.contains("too long"), "{message}");
+    assert!(message.contains("262145 bytes"), "{message}");
+}
+
+// ---- Providers that can do less than Claude Code ----
+
+#[tokio::test]
+async fn a_provider_without_modes_models_or_interrupts_says_so() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(Some("go")).await;
+    let before = bench.session(&id);
+    assert_eq!(before.mode, None);
+
+    let message = refusal(bench.chat.interrupt(&id));
+    assert_eq!(
+        message,
+        "Claude Code cannot be interrupted; stop it instead"
+    );
+    let message = refusal(bench.chat.set_mode(&id, ChatMode::Plan));
+    assert_eq!(message, "Claude Code has no modes to choose from");
+    let message = refusal(bench.chat.set_model(&id, Some("other".into())));
+    assert!(
+        message.contains("cannot change its model while it runs"),
+        "{message}"
+    );
+    assert_eq!(bench.session(&id), before, "a refusal changes nothing");
+
+    // Stopping is the way out it was pointed to.
+    bench.chat.stop(&id).await.unwrap();
+    assert_eq!(bench.session(&id).status, ChatStatus::Idle);
+}
+
+/// The person's answer cannot be put in the provider's words: the request is
+/// left waiting, not marked as answered.
+#[tokio::test]
+async fn an_answer_the_provider_cannot_take_leaves_the_request_waiting() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(Some("go")).await;
+    bench.tell(&id, [permission("r1"), question("q1")]);
+    let allow = AnswerPermission {
+        decision: PermissionDecision::Allow,
+        message: None,
+        suggestion: None,
+    };
+    let answered = bench.chat.answer(&id, "r1", allow);
+    assert!(matches!(answered, Err(Error::NotFound(_))), "{answered:?}");
+    for dismiss in [true, false] {
+        let answers = BTreeMap::new();
+        let answered = bench
+            .chat
+            .answer_question(&id, "q1", AnswerQuestion { answers, dismiss });
+        assert!(matches!(answered, Err(Error::NotFound(_))), "{answered:?}");
+    }
+    let session = bench.session(&id);
+    assert_eq!(session.status, ChatStatus::Needs);
+    assert_eq!((session.pending.len(), session.questions.len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_provider_that_cannot_resume_ends_its_chats_for_good() {
+    let bench = Bench::new(plain(ANSWERS));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until_done(&id).await;
+    assert_eq!(said(&transcript), vec!["Heard"]);
+    bench.chat.flush();
+
+    // Not by the next daemon ...
+    let again = bench.restarted(Some(plain(ANSWERS)));
+    let transcript = again.until_gone(&id).await;
+    assert!(
+        last_error(&transcript).contains("Claude Code cannot pick up an earlier conversation"),
+        "{transcript:#?}"
+    );
+    // ... nor by a message.
+    let message = refusal(again.chat.send(&id, "hello?").await);
+    assert!(
+        message.contains("cannot pick up an earlier conversation"),
+        "{message}"
+    );
+    assert_eq!(again.transcript(&id).items, transcript.items);
+}
+
+#[tokio::test]
+async fn an_ended_chat_of_a_provider_without_modes_takes_no_mode() {
+    let bench = Bench::new(resuming(ANSWERS));
+    let id = bench.start(Some("go")).await;
+    bench.until_done(&id).await;
+    bench.chat.stop(&id).await.unwrap();
+    assert!(bench.session(&id).resumable);
+
+    let message = refusal(bench.chat.set_mode(&id, ChatMode::Plan));
+    assert_eq!(message, "Claude Code has no modes to choose from");
+    assert_eq!(bench.session(&id).mode, None);
+    // It is as ready for the next message as before.
+    bench.chat.send(&id, "again").await.unwrap();
+    let transcript = bench.until_done(&id).await;
+    assert_eq!(said(&transcript), vec!["Heard", "Heard"]);
+}
+
+// ---- Coming back after a restart ----
+
+#[tokio::test]
+async fn a_chat_whose_provider_can_no_longer_chat_is_there_to_be_read() {
+    let bench = Bench::new(resuming(ANSWERS));
+    let idle = bench.start(Some("go")).await;
+    let working = bench.start(Some("go")).await;
+    for id in [&idle, &working] {
+        bench.until_done(id).await;
+    }
+    bench.tell(&working, [Update::TurnStart]);
+    bench.chat.flush();
+    assert_eq!(bench.saved(&working)["session"]["status"], "working");
+
+    let again = bench.restarted(None);
+    // Asked before it was found out: refused, or kept with what is said next.
+    let message = refusal(again.chat.interrupt(&working));
+    assert!(message.contains("cannot be interrupted"), "{message}");
+    again.chat.send(&idle, "still there?").await.unwrap();
+    for id in [&idle, &working] {
+        let transcript = again.until_gone(id).await;
+        assert_eq!(said(&transcript), vec!["Heard"], "the transcript is kept");
+        assert_eq!(transcript.session.status, ChatStatus::Failed);
+        assert!(!transcript.session.resumable);
+        assert_eq!(
+            last_error(&transcript),
+            "This chat could not be continued after the app restarted: \
+             Claude Code cannot run as a chat any more."
+        );
+    }
+    assert!(again.transcript(&idle).items.iter().any(
+        |item| matches!(&item.body, ChatItemBody::User { text, .. } if text == "still there?")
+    ));
+}
+
+#[test]
+fn a_chat_restored_with_nothing_to_run_it_ends_and_says_so() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (tmp, id) = runtime.block_on(async {
+        let bench = Bench::new(resuming(ANSWERS));
+        let id = bench.start(Some("go")).await;
+        bench.until_done(&id).await;
+        bench.chat.shutdown();
+        (bench.tmp.clone(), id)
+    });
+    drop(runtime);
+
+    let again = Bench::at(tmp, Some(resuming(ANSWERS)));
+    let transcript = again.transcript(&id);
+    assert!(!transcript.session.running);
+    assert!(last_error(&transcript).ends_with("nothing is there to run it."));
+}
+
+#[tokio::test]
+async fn a_chat_saved_without_a_mode_comes_back_in_the_usual_one() {
+    let bench = Bench::new(like_claude(SILENT));
+    let id = bench.start(None).await;
+    bench.chat.flush();
+    assert_eq!(bench.saved(&id)["session"]["mode"], "auto");
+    bench.edit_saved(&id, |saved| {
+        saved["session"].as_object_mut().unwrap().remove("mode");
+    });
+
+    let again = bench.restarted(Some(like_claude(SILENT)));
+    let transcript = again.until(&id, |it| it.session.mode.is_some()).await;
+    assert_eq!(transcript.session.mode, Some(ChatMode::Auto));
+    assert!(transcript.session.running);
+}
+
+#[tokio::test]
+async fn a_chat_whose_home_went_while_the_daemon_was_down_is_back_where_it_started() {
+    let bench = Bench::new(resuming(SILENT));
+    let id = bench.start(None).await;
+    bench.chat.stop(&id).await.unwrap();
+    bench.chat.flush();
+    let gone = bench.tmp.path().join("gone");
+    bench.edit_saved(&id, |saved| {
+        saved["session"]["home"] = gone.to_str().unwrap().into();
+    });
+
+    let again = bench.restarted(Some(resuming(SILENT)));
+    let session = again.session(&id);
+    assert_eq!(session.home, session.worktree);
+    // What was put right is written down.
+    again.chat.flush();
+    assert_eq!(again.saved(&id)["session"]["home"], session.worktree);
+}
+
+// ---- Updates that make no sense, and chats that grow long ----
+
+#[tokio::test]
+async fn what_was_already_said_is_not_shown_twice() {
+    let mut bench = Bench::new(plain(SILENT));
+    let id = bench.start(None).await;
+    let once = || [tool("t1"), subagent("a1"), permission("r1"), question("q1")];
+    bench.tell(&id, once());
+    let first = bench.transcript(&id);
+    assert_eq!(first.items.len(), 4);
+    bench.told();
+
+    bench.tell(&id, once());
+    assert_eq!(bench.transcript(&id), first);
+    assert!(bench.told().is_empty());
+}
+
+#[tokio::test]
+async fn an_update_about_the_wrong_or_no_item_changes_nothing() {
+    let mut bench = Bench::new(plain(SILENT));
+    let id = bench.start(None).await;
+    let text = Update::TextEnd {
+        key: "text".into(),
+        text: Some("Said".into()),
+    };
+    bench.tell(&id, [tool("tool"), text]);
+    let before = bench.transcript(&id);
+    bench.told();
+
+    let says = |parent: &str| Update::SubagentText {
+        parent: parent.into(),
+        text: "lost".into(),
+    };
+    let delta = Update::TextDelta {
+        key: "tool".into(),
+        text: "lost".into(),
+    };
+    let end = Update::TextEnd {
+        key: "tool".into(),
+        text: Some("lost".into()),
+    };
+    let left_running = |key: &str| Update::ToolBackground { key: key.into() };
+    let withdrawn = Update::PermissionCancelled {
+        request_id: "nope".into(),
+    };
+    bench.tell(
+        &id,
+        [
+            delta,
+            end,
+            says("tool"),
+            says("nope"),
+            progress("tool", "lost"),
+            progress("nope", "lost"),
+            left_running("text"),
+            left_running("nope"),
+            tool_end("text", None),
+            tool_end("nope", None),
+            withdrawn,
+        ],
+    );
+    assert_eq!(bench.transcript(&id), before);
+    assert!(bench.told().is_empty());
+}
+
+#[tokio::test]
+async fn a_long_chat_drops_its_oldest_items_and_goes_on_without_them() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(None).await;
+    bench.tell(
+        &id,
+        [
+            subagent("a1"),
+            permission("r1"),
+            question("q1"),
+            tool("t1"),
+            tool_end("t1", Some("0123456789")),
+        ],
+    );
+    assert_eq!(bench.with_state(&id, |state| state.detail_bytes), 10);
+    bench.tell(&id, (0..MAX_ITEMS).map(|n| notice(&n.to_string())));
+
+    let transcript = bench.transcript(&id);
+    assert_eq!(transcript.items.len(), MAX_ITEMS);
+    // Items keep their ids: the first left is the one after the four gone.
+    assert_eq!(transcript.items[0].id, "i5");
+    assert_eq!(bench.with_state(&id, |state| state.detail_bytes), 0);
+    // What still waits for the person does so without its item.
+    assert_eq!(transcript.session.status, ChatStatus::Needs);
+
+    // News of what is no longer kept lands nowhere, but the session's own
+    // record of it is brought up to date.
+    let lost = Update::SubagentText {
+        parent: "a1".into(),
+        text: "lost".into(),
+    };
+    let withdrawn = |request_id: &str| Update::PermissionCancelled {
+        request_id: request_id.into(),
+    };
+    bench.tell(
+        &id,
+        [
+            lost,
+            progress("a1", "lost"),
+            tool_end("a1", None),
+            withdrawn("r1"),
+            withdrawn("q1"),
+        ],
+    );
+    let after = bench.transcript(&id);
+    assert_eq!(after.items, transcript.items);
+    assert_eq!(after.session.status, ChatStatus::Idle);
+    assert_eq!(after.session.subagents[0].status, ToolStatus::Done);
+
+    // It comes back from disk with the same numbers.
+    bench.chat.stop(&id).await.unwrap();
+    bench.chat.flush();
+    let again = bench.restarted(Some(plain(SILENT)));
+    again.tell(&id, [notice("one more")]);
+    let last = again.transcript(&id).items.pop().unwrap();
+    // One notice said that the agent left, then came this one.
+    assert_eq!(last.id, format!("i{}", MAX_ITEMS + 5));
+}
+
+#[test]
+fn every_kind_of_detail_counts_and_can_be_dropped() {
+    let hunk = DiffHunk {
+        old_start: 0,
+        new_start: 0,
+        lines: vec!["+12".into(), "-345".into()],
+    };
+    let (path, text, truncated) = (|| "a.txt".to_string(), || "1234567".to_string(), false);
+    let details = [
+        PermissionDetail::Diff {
+            path: path(),
+            hunks: vec![hunk],
+            truncated,
+        },
+        PermissionDetail::Content {
+            path: path(),
+            text: text(),
+            truncated,
+        },
+        PermissionDetail::Plan {
+            text: text(),
+            truncated,
+        },
+        PermissionDetail::Command {
+            text: text(),
+            truncated,
+        },
+        PermissionDetail::Json {
+            text: text(),
+            truncated,
+        },
+    ];
+    let asked = |detail| ChatItemBody::Permission {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        kind: ToolKind::Command,
+        target: Some("make".into()),
+        status: PermissionStatus::Allowed,
+        description: None,
+        detail,
+        suggestions: Vec::new(),
+    };
+    let reported = |result| ChatItemBody::Subagent {
+        name: "Explore".into(),
+        description: None,
+        prompt: None,
+        status: ToolStatus::Done,
+        background: false,
+        activity: None,
+        tool_uses: None,
+        tokens: None,
+        duration_ms: None,
+        result,
+        subagent: None,
+    };
+    let mut full: Vec<ChatItemBody> = details.into_iter().map(|it| asked(Some(it))).collect();
+    full.push(reported(Some(text())));
+    let mut items: Vec<ChatItem> = full
+        .into_iter()
+        .map(|body| ChatItem {
+            id: "i1".into(),
+            at_ms: 0,
+            body,
+        })
+        .collect();
+    for item in &items {
+        assert_eq!(detail_size(&item.body), 7, "{item:?}");
+    }
+
+    let mut total = 42;
+    make_room(&mut items, &mut total, 0);
+    assert_eq!(total, 0);
+    let bare: Vec<ChatItemBody> = items.into_iter().map(|item| item.body).collect();
+    let mut expected = vec![asked(None); 5];
+    expected.push(reported(None));
+    assert_eq!(bare, expected, "only the detail goes");
+}
+
+#[tokio::test]
+async fn a_failed_turn_takes_its_sub_agents_with_it() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(Some("go")).await;
+    let nested = Update::Tool {
+        key: "t1".into(),
+        call: call("Bash"),
+        parent: Some("a1".into()),
+    };
+    bench.tell(&id, [subagent("a1"), nested, turn_end(false)]);
+    let transcript = bench.transcript(&id);
+    assert_eq!(transcript.session.status, ChatStatus::Failed);
+    assert_eq!(transcript.session.subagents[0].status, ToolStatus::Failed);
+    let ended: Vec<ToolStatus> = transcript
+        .items
+        .iter()
+        .filter_map(|item| match item.body {
+            ChatItemBody::Subagent { status, .. } | ChatItemBody::Tool { status, .. } => {
+                Some(status)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, vec![ToolStatus::Failed; 2]);
+}
+
+#[tokio::test]
+async fn usage_limits_replace_the_one_of_the_same_window_and_do_not_pile_up() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(None).await;
+    let limit = |window: String, used: f64| RateLimit {
+        window,
+        utilization: Some(used),
+        resets_at_ms: None,
+        status: "allowed".into(),
+    };
+    let many = (0..MAX_LIMITS + 3).map(|n| limit(format!("w{n}"), 0.1));
+    bench.tell(&id, [Update::Limits(many.collect())]);
+    assert_eq!(bench.session(&id).limits.len(), MAX_LIMITS);
+
+    // Full: a new window has no room, a known one is brought up to date.
+    let news = vec![limit("new".into(), 0.5), limit("w1".into(), 0.9)];
+    bench.tell(&id, [Update::Limits(news)]);
+    let limits = bench.session(&id).limits;
+    assert_eq!(limits.len(), MAX_LIMITS);
+    assert_eq!(limits[1], limit("w1".into(), 0.9));
+    assert!(limits.iter().all(|limit| limit.window != "new"));
+}
+
+// ---- Worktrees ----
+
+fn makes_worktree(key: &str, names: Option<&str>) -> Update {
+    Update::MakesWorktree {
+        key: key.into(),
+        names: names.map(str::to_string),
+    }
+}
+
+/// A call whose end was never told ends with its turn: it does not count as
+/// under way, and so as evidence, for ever after.
+#[tokio::test]
+async fn a_worktree_call_without_an_end_ends_with_the_turn() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(Some("go")).await;
+    bench.tell(&id, [makes_worktree("t1", Some("git worktree add ../new"))]);
+    let long_ago = || bench.with_state(&id, |mut state| state.worktree_calls[0].at_ms = 0);
+    let evidence = || bench.chat.chats().running("/repos/new", None)[0].evidence;
+
+    long_ago();
+    assert_eq!(evidence(), Some(WorktreeEvidence::Named), "under way");
+    bench.tell(&id, [turn_end(true)]);
+    assert_eq!(evidence(), Some(WorktreeEvidence::Named), "just ended");
+    long_ago();
+    assert_eq!(evidence(), None);
+}
+
+#[tokio::test]
+async fn only_the_latest_worktree_calls_are_remembered() {
+    let bench = Bench::new(plain(SILENT));
+    let id = bench.start(Some("go")).await;
+    let calls = (0..=MAX_WORKTREE_CALLS).map(|n| {
+        makes_worktree(
+            &format!("t{n}"),
+            Some(&format!("git worktree add ../wt{n}")),
+        )
+    });
+    bench.tell(&id, calls);
+    let evidence = |name: &str| bench.chat.chats().running(name, None)[0].evidence;
+    assert_eq!(evidence("/repos/wt1"), Some(WorktreeEvidence::Named));
+    assert_eq!(
+        evidence(&format!("/repos/wt{MAX_WORKTREE_CALLS}")),
+        Some(WorktreeEvidence::Named)
+    );
+    // The oldest made way: another call may have made it, none names it.
+    assert_eq!(evidence("/repos/wt0"), Some(WorktreeEvidence::Made));
+}
+
+#[tokio::test]
+async fn chats_keep_only_the_worktrees_git_still_lists() {
+    let bench = Bench::new(plain(SILENT));
+    let path = |name: &str| bench.dir(name).to_str().unwrap().to_string();
+    let (wt, main, kept, gone) = (path("wt"), path("main"), path("kept"), path("gone"));
+    let id = bench.try_start(None, true).await.unwrap().id;
+    let chats = bench.chat.chats();
+    // The first worktree a chat like this gets is its home.
+    chats.add_spawned(&id, &gone, None);
+    chats.add_spawned(&id, &kept, None);
+    assert_eq!(bench.session(&id).home, gone);
+    assert_eq!(chats.homes(), vec![wt.clone(), gone.clone()]);
+
+    // Another repository's list says nothing about this chat.
+    let before = bench.session(&id);
+    assert!(chats.keep_listed(&[bench.dir("else")], &main).is_empty());
+    assert_eq!(bench.session(&id), before);
+
+    // Its home is not listed any more: back where it started.
+    let listed = [bench.dir("main"), bench.dir("wt"), bench.dir("kept")];
+    assert_eq!(chats.keep_listed(&listed, &main), vec![gone]);
+    let session = bench.session(&id);
+    assert_eq!(session.spawned, vec![kept.clone()]);
+    assert_eq!(session.home, wt);
+
+    // Where it started is not either: it is at home in the main worktree.
+    let listed = [bench.dir("main"), bench.dir("kept")];
+    assert!(chats.keep_listed(&listed, &main).is_empty());
+    assert_eq!(bench.session(&id).home, main);
+
+    // Without a list, what is not on disk goes.
+    std::fs::remove_dir(&kept).unwrap();
+    chats.drop_missing();
+    assert!(bench.session(&id).spawned.is_empty());
+}
+
+// ---- The chats on disk ----
+
+/// A store with one chat's worth of content to write under any id.
+fn store() -> (tempfile::TempDir, Store, impl Fn(&str) -> Saved) {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().join("chats"));
+    let saved = |id: &str| {
+        let session = serde_json::from_value(serde_json::json!({
+            "id": id, "provider": "claude", "worktree": "/wt", "title": "A chat",
+            "status": "idle", "running": false, "pending": [], "subagents": [],
+            "spawned": [], "started_at_ms": 1, "updated_at_ms": 1, "seq": 1,
+        }))
+        .unwrap();
+        let name = "Claude Code".to_string();
+        Saved::new(name, None, session, ChatStatus::Idle, 1, 1, Vec::new())
+    };
+    (tmp, store, saved)
+}
+
+fn listed(store: &Store) -> Vec<String> {
+    let chats = store.load_all().into_iter();
+    chats.map(|saved| saved.session.id).collect()
+}
+
+#[test]
+fn an_id_that_is_a_path_neither_writes_nor_deletes() {
+    let (tmp, store, saved) = store();
+    store.write(&saved("good")).unwrap();
+    let outside = tmp.path().join("outside.json");
+    std::fs::write(&outside, "someone else's").unwrap();
+    for id in ["../outside", "", "a/b", ".."] {
+        assert!(store.write(&saved(id)).is_err(), "{id:?}");
+        store.delete(id);
+    }
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "someone else's");
+    assert_eq!(listed(&store), vec!["good"]);
+}
+
+#[test]
+fn a_write_that_fails_leaves_the_chat_as_it_was_saved_before() {
+    let (tmp, store, saved) = store();
+    store.write(&saved("one")).unwrap();
+    // Something is in the way of the temporary file.
+    let blocked = tmp.path().join("chats/one.json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let mut changed = saved("one");
+    changed.session.title = "Changed".into();
+    assert!(store.write(&changed).is_err());
+    assert_eq!(store.load_all(), vec![saved("one")]);
+
+    // Nor does it stand in the way of deleting the chat.
+    store.delete("one");
+    assert!(listed(&store).is_empty());
+    assert!(!tmp.path().join("chats/one.json").exists());
+
+    std::fs::remove_dir(&blocked).unwrap();
+    store.write(&changed).unwrap();
+    assert_eq!(store.load_all(), vec![changed]);
+}
+
+#[test]
+fn a_write_cut_short_by_a_crash_is_not_taken_for_a_chat() {
+    let (tmp, store, saved) = store();
+    store.write(&saved("one")).unwrap();
+    let whole = std::fs::read(tmp.path().join("chats/one.json")).unwrap();
+    std::fs::write(tmp.path().join("chats/two.json.tmp"), whole).unwrap();
+    assert_eq!(listed(&store), vec!["one"]);
+}
+
+#[test]
+fn a_chats_directory_that_is_not_one_reads_as_no_chats() {
+    let (tmp, store, saved) = store();
+    assert!(listed(&store).is_empty(), "nothing was ever saved");
+    std::fs::write(tmp.path().join("chats"), "in the way").unwrap();
+    assert!(listed(&store).is_empty());
+    assert!(store.write(&saved("one")).is_err());
+}
+
+#[tokio::test]
+async fn a_chat_that_cannot_be_saved_goes_on_and_is_saved_once_it_can() {
+    let bench = Bench::new(plain(ANSWERS));
+    std::fs::create_dir_all(bench.tmp.path().join("data/agents")).unwrap();
+    std::fs::write(bench.chats_dir(), "in the way").unwrap();
+    let id = bench.start(Some("one")).await;
+    bench.until_done(&id).await;
+    bench.chat.flush();
+    assert!(bench.chats_dir().is_file());
+
+    std::fs::remove_file(bench.chats_dir()).unwrap();
+    bench.chat.send(&id, "two").await.unwrap();
+    let transcript = bench.until(&id, |it| said(it).len() == 2).await;
+    let transcript = match transcript.session.status {
+        ChatStatus::Done => transcript,
+        _ => bench.until_done(&id).await,
+    };
+    bench.chat.flush();
+    // All of it, not only what was new.
+    let saved = bench.saved(&id);
+    assert_eq!(
+        saved["items"],
+        serde_json::to_value(&transcript.items).unwrap()
+    );
+}
+
+/// The task that writes changed chats waits a moment before it does. The
+/// service going away ends that wait, and nothing is written after it.
+#[tokio::test]
+async fn the_writing_task_ends_with_the_service() {
+    let (tmp, store, _) = store();
+    let store = Arc::new(store);
+    let task = tokio::spawn(save_when_dirty(store.clone(), Arc::default()));
+    store.mark("one");
+    // Lets the task get to its wait.
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    store.close();
+    tokio::time::timeout(Duration::from_secs(30), task)
+        .await
+        .expect("the task goes on")
+        .unwrap();
+    assert!(!tmp.path().join("chats").exists());
+    assert!(store.take_dirty().contains("one"), "it was not written");
+}

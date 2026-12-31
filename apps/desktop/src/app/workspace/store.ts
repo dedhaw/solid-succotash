@@ -1874,11 +1874,11 @@ function followWorktree(path: string | null): void {
 export const selectSolo = (state: WorkspaceState): boolean => isSolo(state);
 
 /**
- * Where the Environment tray goes. Over the right side of a single pane whose
- * visible tab is an agent or an editor (the view keeps clear of it). In a
- * split layout the panes take the whole stage, so it is a menu: the top bar's
- * Environment button drops it down over them. Null: no tray, which is a
- * single pane showing anything else, or no repository.
+ * Where the Environment tray goes. Over the right side of a full agent view: a
+ * single pane with an agent in front (it keeps clear of the tray). Whenever
+ * something else has the stage or shares it (a terminal, an editor, split
+ * panes) it is a menu: the top bar's Environment button drops it down over
+ * them. Null: no tray, with no repository open.
  */
 export type TrayPlace = "over" | "menu";
 
@@ -1886,23 +1886,12 @@ export const selectTrayPlace = (state: WorkspaceState): TrayPlace | null => {
   const only = state.panes[0];
   if (state.repo === null || !only) return null;
   if (state.panes.length > 1) return "menu";
-  const kind = activeTab(only)?.kind;
-  return kind === "agent" || kind === "editor" ? "over" : null;
+  return activeTab(only)?.kind === "agent" ? "over" : "menu";
 };
 
 /** The layout has an Environment tray. Whether it is open is `useTray` (app/shell). */
 export const selectTrayVisible = (state: WorkspaceState): boolean =>
   selectTrayPlace(state) !== null;
-
-/**
- * The tab to bring to the front for the layout to have an Environment tray,
- * when it has none: the only pane's first agent or editor tab. Undefined when
- * there is a tray already, or no such tab, or no repository.
- */
-export const selectTrayHost = (state: WorkspaceState): Tab | undefined => {
-  if (state.repo === null || selectTrayPlace(state) !== null) return undefined;
-  return state.panes[0]?.tabs.find((tab) => tab.kind === "agent" || tab.kind === "editor");
-};
 
 /** A tab closed in the selected workspace can be brought back. */
 export const selectCanReopen = (state: WorkspaceState): boolean => {

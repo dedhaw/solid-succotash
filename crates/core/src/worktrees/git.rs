@@ -311,4 +311,27 @@ mod tests {
         let error = run(&tmp.path().join("gone"), ["status"]).await.unwrap_err();
         assert!(matches!(error, Error::Invalid(_)), "got {error:?}");
     }
+
+    #[tokio::test]
+    async fn a_command_that_fails_without_a_word_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Exits with 1 and prints nothing when the setting is not there.
+        let args = ["config", "--file", "/dev/null", "--get", "no.such"];
+        let error = run(tmp.path(), args).await.unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(message) if message == "git config failed"),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_git_is_told_from_one_that_cannot_be_started() {
+        let missing = spawn_error(std::io::ErrorKind::NotFound.into());
+        assert!(
+            missing.to_string().contains("git is not installed"),
+            "{missing}"
+        );
+        let denied = spawn_error(std::io::ErrorKind::PermissionDenied.into()).to_string();
+        assert!(denied.starts_with("could not run git: "), "{denied}");
+    }
 }

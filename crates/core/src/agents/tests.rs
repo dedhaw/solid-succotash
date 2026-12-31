@@ -2335,3 +2335,226 @@ async fn user_providers_list_models_from_a_command_or_a_fixed_list() {
     fx.service.start(request).await.unwrap();
     assert_eq!(fx.spawner.requests()[0].args, ["-m", "two", "go"]);
 }
+
+// ---------------------------------------------------------------------------
+// Files that cannot be used, news that cannot be read.
+
+/// Something in the way of both files: they can be neither read nor written.
+#[tokio::test]
+async fn agents_still_run_when_their_files_can_be_neither_read_nor_written() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.sessions_file()).unwrap();
+    std::fs::create_dir_all(fx.spawned_file()).unwrap();
+    let fx = fx.restart(all_installed());
+    assert!(fx.service.sessions().await.is_empty());
+    assert!(fx.remembered().is_empty());
+
+    let session = fx.start_active_in("claude", "wt-a").await;
+    assert_eq!(session.status, SessionStatus::Running);
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+    fx.exit(&session.terminal_id, Some(0));
+    next_agents_event(&mut events, "finished").await;
+    fx.service.forget(&session.id).await.unwrap();
+    assert!(fx.service.sessions().await.is_empty());
+    assert_eq!(fx.remembered().len(), 1);
+}
+
+#[tokio::test]
+async fn a_worktree_that_is_gone_is_dropped_even_when_the_record_cannot_be_rewritten() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+
+    std::fs::remove_dir(fx.root().join("wt-new")).unwrap();
+    // A directory where the new record would be written first.
+    std::fs::create_dir(fx.spawned_file().with_extension("json.tmp")).unwrap();
+    let fx = fx.restart(all_installed());
+    assert!(fx.remembered().is_empty());
+}
+
+#[tokio::test]
+async fn after_shutdown_no_worktree_is_added_to_the_record() {
+    let fx = Fixture::new(all_installed());
+    fx.start_active_in("claude", "wt-a").await;
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    let mut events = fx.events.subscribe();
+
+    fx.service.shutdown();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.remembered().len(), 1, "in memory it is known");
+
+    let fx = fx.restart(all_installed());
+    assert!(fx.remembered().is_empty());
+}
+
+#[tokio::test]
+async fn worktree_news_that_cannot_be_read_is_skipped_and_the_next_is_not() {
+    let fx = Fixture::new(all_installed());
+    fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    for kind in ["created", "removed", "listed"] {
+        for payload in [json!(null), json!({ "path": 7, "repo": [] })] {
+            fx.events.publish("worktrees", kind, payload);
+        }
+    }
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+/// With no worktrees feature to ask, only the disk can tell what is gone.
+#[tokio::test]
+async fn falling_behind_the_bus_with_no_lists_to_ask_drops_what_is_not_on_disk() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    for name in ["wt-kept", "wt-gone"] {
+        std::fs::create_dir_all(fx.root().join(name)).unwrap();
+        fx.spawner.active_now(&session.terminal_id);
+        fx.worktree_created(name);
+        next_agents_event(&mut events, "worktree_spawned").await;
+    }
+    assert_eq!(fx.remembered().len(), 2);
+
+    std::fs::remove_dir(fx.root().join("wt-gone")).unwrap();
+    for number in 0..1100 {
+        fx.events
+            .publish("agent_chat", "delta", json!({ "id": "c1", "n": number }));
+    }
+    settle(&fx.events).await;
+
+    let kept = fx.worktree("wt-kept");
+    assert_eq!(fx.spawned().await, [[kept.clone()]]);
+    assert_eq!(fx.remembered(), [(kept, "claude".to_string())]);
+    let gone = fx.worktree("wt-gone");
+    for file in [fx.sessions_file(), fx.spawned_file()] {
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(!text.contains(&gone), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn the_worktree_a_chat_starts_in_is_shown_as_a_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = Context {
+        events: EventBus::new(),
+        data_dir: tmp.path().join("data"),
+    };
+    let service = Service::with_chat_adapters(
+        ctx,
+        Arc::new(FakeSpawner::default()),
+        Arc::new(
+            FakeRunner::default()
+                .with("claude", Some("claude 1.0.0"), Some(0))
+                .at("claude", "/bin/sh"),
+        ),
+        testing::scripted_claude(),
+    );
+    let worktrees = Arc::new(testing::FakeWorktrees::default());
+    service.attach_worktrees(worktrees.clone());
+    let home = tmp.path().canonicalize().unwrap();
+    let home = home.to_str().unwrap();
+    let request = |provider: &str| workspace_protocol::agents::StartChat {
+        provider: provider.into(),
+        worktree: home.into(),
+        prompt: None,
+        title: None,
+        mode: None,
+        model: None,
+        make_worktree: false,
+        ..workspace_protocol::agents::StartChat::default()
+    };
+
+    // A chat that does not start is no reason to show anything.
+    let refused = service.start_chat(request("no-such-provider")).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(worktrees.shown(), Vec::<String>::new());
+
+    let session = service.start_chat(request("claude")).await.unwrap();
+    assert_eq!(session.home, home);
+    assert_eq!(worktrees.shown(), [home]);
+}
+
+/// Runs git for test setup, ignoring the user's and the system's git config.
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test"])
+        .args(["-c", "user.email=test@example.invalid"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The real worktrees feature, seen the way this service sees it.
+#[tokio::test]
+async fn the_worktrees_feature_lists_its_repositories_and_shows_a_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (repo, broken) = (root.join("repo"), root.join("broken"));
+    for dir in [&repo, &broken] {
+        std::fs::create_dir(dir).unwrap();
+        git(dir, &["init", "--quiet", "--initial-branch=main"]);
+        git(dir, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    }
+    let feature = crate::worktrees::Service::new(Context {
+        events: EventBus::new(),
+        data_dir: root.join("data"),
+    });
+    feature.add_repo(repo.to_str().unwrap()).await.unwrap();
+    feature.add_repo(broken.to_str().unwrap()).await.unwrap();
+    // Made by someone else, so it is not one of the user's workspaces yet.
+    let made = root.join("made");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/x",
+            made.to_str().unwrap(),
+        ],
+    );
+    // Listing this one fails, which must not read as "it has no worktrees".
+    std::fs::remove_dir_all(&broken).unwrap();
+
+    let worktrees: &dyn Worktrees = &feature;
+    let find = |listed: Vec<ListedRepo>| {
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].repo, repo.to_str().unwrap());
+        assert_eq!(listed[0].worktrees.len(), 2, "{listed:?}");
+        let mut all = listed[0].worktrees.iter();
+        all.find(|w| w.path == made.to_str().unwrap())
+            .cloned()
+            .unwrap()
+    };
+    let before = find(worktrees.repositories().await);
+    assert_eq!(before.branch.as_deref(), Some("feat/x"));
+    assert!(!before.shown);
+
+    // A path that is nobody's worktree changes nothing.
+    worktrees.show(root.to_str().unwrap()).await;
+    assert!(!find(worktrees.repositories().await).shown);
+    worktrees.show(made.to_str().unwrap()).await;
+    assert!(find(worktrees.repositories().await).shown);
+}

@@ -127,11 +127,11 @@ function Shell() {
   const drawer = useDrawer();
   const opening = useRepoOpening((state) => state.opening);
   const trayShown = tray.open && !welcome;
-  // "shown": over a single pane, whose view keeps clear of it. "menu": dropped
-  // down from the top bar's Environment button over split panes, which do not.
+  // "shown": over a full agent view, which keeps clear of it. "menu": dropped
+  // down from the top bar's Environment button over whatever else is there.
   const trayAttr = !trayShown ? "hidden" : tray.place === "menu" ? "menu" : "shown";
-  // The menu belongs to the split layout: leaving it closes the menu, so the
-  // next split starts with it closed.
+  // Back on a full agent view the menu is closed, so the next time the tray is
+  // a menu it starts closed.
   const setTrayMenuOpen = useWorkspace((state) => state.setTrayMenuOpen);
   useEffect(() => {
     if (tray.place !== "menu") setTrayMenuOpen(false);

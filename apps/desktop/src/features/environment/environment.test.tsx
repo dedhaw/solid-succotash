@@ -1,15 +1,16 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useOverlays } from "../../app/overlays";
 import { EnvTray } from "../../app/shell/EnvTray";
 import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatSession } from "../agents/chat";
 import { useSubagentView } from "../agents/subagent";
-import { diffLines } from "./ChangesTab";
+import { diffLines, PEEK_LINES } from "./ChangesTab";
 import type { Changes, FileChange } from "./changes";
-import { agentRows, busyCount, resetEnv } from "./data";
+import { agentRows, BUSY_POLL_MS, busyCount, QUIET_POLL_MS, resetEnv } from "./data";
 import { fileLook, openFile } from "./FilesTab";
 
 const handlers = new Set<(event: DaemonEvent) => void>();
@@ -255,6 +256,45 @@ describe("Files", () => {
     window.removeEventListener("workspace:open-file", onOpen);
   });
 
+  it("says why a folder could not be listed, and when it was not listed whole", async () => {
+    const list = routes["GET /api/fs/tree"] as (call: Call) => object;
+    routes["GET /api/fs/tree"] = (call) => {
+      if (call.query.path === "app") throw new Error("permission denied");
+      return { ...list(call), truncated: true };
+    };
+    render(<EnvTray shown />);
+    const files = page("files");
+    await userEvent.click(await files.findByRole("button", { name: "app" }));
+    expect(await files.findByRole("alert")).toHaveTextContent("permission denied");
+    expect(files.getByRole("button", { name: "README.md" })).toBeInTheDocument();
+    expect(files.getByText("More files not shown")).toBeInTheDocument();
+  });
+
+  it("tries a folder that could not be listed again when it is opened again", async () => {
+    const list = routes["GET /api/fs/tree"] as (call: Call) => object;
+    routes["GET /api/fs/tree"] = (call) => {
+      if (call.query.path === "app") throw new Error("permission denied");
+      return list(call);
+    };
+    render(<EnvTray shown />);
+    const files = page("files");
+    const folder = await files.findByRole("button", { name: "app" });
+    await userEvent.click(folder);
+    await files.findByRole("alert");
+
+    routes["GET /api/fs/tree"] = list;
+    await userEvent.click(folder);
+    await userEvent.click(folder);
+    expect(await files.findByRole("button", { name: "page.tsx" })).toBeInTheDocument();
+    expect(files.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says so when the workspace is empty", async () => {
+    routes["GET /api/fs/tree"] = () => ({ path: "", entries: [], truncated: false });
+    render(<EnvTray shown />);
+    expect(await page("files").findByText("No files")).toBeInTheDocument();
+  });
+
   it("opens a diagram as a drawing, not as its JSON", () => {
     act(() => openFile("/code/app", "diagrams/flow.excalidraw"));
     const tabs = () => useWorkspace.getState().panes.flatMap((pane) => pane.tabs);
@@ -337,6 +377,144 @@ describe("Changes", () => {
     expect(calls.find((call) => call.path === "/api/changes/diff")?.query).toMatchObject({
       worktree: "/code/app",
       path: "app/checkout/page.tsx",
+    });
+  });
+
+  describe("a diff with no lines to show", () => {
+    const answer = (more: Record<string, unknown>) => {
+      routes["GET /api/changes/diff"] = (call) => ({
+        path: call.query.path,
+        diff: "",
+        binary: false,
+        truncated: false,
+        ...more,
+      });
+    };
+    async function peek(name: RegExp) {
+      render(<EnvTray shown />);
+      const changes = page("changes");
+      await userEvent.click(await changes.findByRole("button", { name }));
+      return changes;
+    }
+
+    it("says the file is binary", async () => {
+      answer({ binary: true });
+      expect(await (await peek(/logo\.png/)).findByText("Binary file")).toBeInTheDocument();
+    });
+
+    it("says nothing in the text changed, as for a file whose mode did", async () => {
+      answer({});
+      expect(await (await peek(/page\.tsx/)).findByText("No text changes")).toBeInTheDocument();
+    });
+
+    it("says why the diff could not be read", async () => {
+      routes["GET /api/changes/diff"] = () => {
+        throw new Error("the daemon went away");
+      };
+      expect(await (await peek(/page\.tsx/)).findByText("the daemon went away")).toBeVisible();
+    });
+  });
+
+  it("says when a diff was cut, by the tray or by the daemon", async () => {
+    const lines = (count: number) =>
+      `@@ -0,0 +1,${count} @@\n${Array.from({ length: count }, (_, at) => `+line ${at}\n`).join("")}`;
+    routes["GET /api/changes/diff"] = (call) => ({
+      path: call.query.path,
+      diff: lines(call.query.path === "logo.png" ? 2 : PEEK_LINES + 9),
+      binary: false,
+      truncated: call.query.path === "logo.png",
+    });
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    await userEvent.click(await changes.findByRole("button", { name: /page\.tsx/ }));
+    // The hunk's header is one of the lines shown.
+    expect(await changes.findByText("10 more lines")).toBeInTheDocument();
+    await userEvent.click(changes.getByRole("button", { name: /logo\.png/ }));
+    expect(await changes.findByText("More not shown")).toBeInTheDocument();
+  });
+
+  it("names a moved file's old place, and says when there are more files than listed", async () => {
+    routes["GET /api/changes"] = () => ({
+      ...changesOf([file("app/cart.tsx", { status: "renamed", old_path: "app/basket.tsx" })]),
+      truncated: true,
+    });
+    render(<EnvTray shown />);
+    const changes = page("changes");
+    expect(await changes.findByRole("button", { name: /cart\.tsx/ })).toHaveAttribute(
+      "title",
+      "app/basket.tsx → app/cart.tsx",
+    );
+    expect(document.querySelector(".env-total")).toHaveTextContent("1+ file changed");
+  });
+
+  describe("asking on its own", () => {
+    const asked = () => calls.filter((call) => call.path === "/api/changes").length;
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("asks now and then, and more often while an agent works here", async () => {
+      const view = render(<EnvTray shown />);
+      await wait(0);
+      expect(asked()).toBe(1);
+      await wait(QUIET_POLL_MS - 1);
+      expect(asked()).toBe(1);
+      await wait(1);
+      expect(asked()).toBe(2);
+
+      emit("agent_chat", "session", chat({ status: "working", seq: 9 }));
+      await wait(1000);
+      expect(asked()).toBe(3);
+      await wait(BUSY_POLL_MS);
+      expect(asked()).toBe(4);
+
+      view.unmount();
+      await wait(QUIET_POLL_MS * 2);
+      expect(asked()).toBe(4);
+    });
+
+    it("keeps what it shows when the daemon cannot say, or says something else", async () => {
+      render(<EnvTray shown />);
+      await wait(0);
+      const changes = page("changes");
+      expect(changes.getByText("2 files changed")).toBeInTheDocument();
+      for (const reply of [
+        () => {
+          throw new Error("gone");
+        },
+        () => ({ hello: "from a proxy" }),
+      ]) {
+        const before = asked();
+        routes["GET /api/changes"] = reply;
+        emit("terminal", "exited", { id: "t1" });
+        await wait(1000);
+        expect(asked()).toBe(before + 1);
+        expect(changes.getByText("2 files changed")).toBeInTheDocument();
+      }
+    });
+
+    it("does not ask while the window is hidden, and does at once when it is back", async () => {
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      render(<EnvTray shown />);
+      await wait(0);
+      const before = asked();
+      await wait(QUIET_POLL_MS * 2);
+      window.dispatchEvent(new Event("focus"));
+      await wait(1000);
+      expect(asked()).toBe(before);
+
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      await wait(1000);
+      // Both arrive together: one question.
+      expect(asked()).toBe(before + 1);
     });
   });
 
@@ -540,6 +718,36 @@ describe("Agents", () => {
     await waitFor(() =>
       expect(calls.find((call) => call.method === "POST")?.body).toEqual({ decision: "deny" }),
     );
+  });
+
+  it("says so when an answer did not reach the agent, but not when it was answered elsewhere", async () => {
+    useOverlays.setState({ toasts: [] });
+    routes["GET /api/agents/chats"] = () => [
+      chat({
+        status: "needs",
+        pending: [
+          { request_id: "r3", item_id: "i9", tool: "Write", kind: "other", target: null, at_ms: 1 },
+        ],
+      }),
+    ];
+    const toasts = () => useOverlays.getState().toasts.map((toast) => toast.text);
+    const answers = () => calls.filter((call) => call.method === "POST").length;
+    render(<EnvTray shown />);
+    const allow = await page("agents").findByRole("button", { name: "Allow Claude Code: Write" });
+
+    // No route: the fake daemon answers not_found, as for a request that is gone.
+    await userEvent.click(allow);
+    await waitFor(() => expect(allow).toBeEnabled());
+    expect(answers()).toBe(1);
+    expect(toasts()).toEqual([]);
+
+    routes["POST /api/agents/chats/c1/permissions/r3"] = () => {
+      throw new Error("the daemon went away");
+    };
+    await userEvent.click(allow);
+    await waitFor(() => expect(toasts()).toEqual(["the daemon went away"]));
+    // It can be tried again.
+    expect(allow).toBeEnabled();
   });
 
   it("shows the agent's tab on a click", async () => {

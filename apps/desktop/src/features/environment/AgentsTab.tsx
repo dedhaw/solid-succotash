@@ -2,15 +2,18 @@
  * Environment > Agents: the agents of the selected workspace, the one that
  * created it included. Each chat with its status and its sub-agents beneath
  * it; one that waits for a person says so and can be answered here. Agents
- * run in a terminal are plain rows.
+ * run in a terminal are plain rows. "New agent" above them opens another
+ * agent tab. The sidebar lists agents only on a narrow screen, which has no tray.
  */
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
+import { formatShortcut } from "../../app/commands";
+import { PlusIcon } from "../../app/icons/ws";
 import { toast } from "../../app/overlays";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { answerPermission, type PermissionDecision } from "../agents/chat";
-import { showAgentTab } from "../agents/show";
+import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
 import { showSubagent, useSubagentView } from "../agents/subagent";
 import { type AgentRow, type AgentStatus, agentRows, busyCount, type SubRow, useEnv } from "./data";
 import { Fold, Tick, useLingering } from "./motion";
@@ -45,13 +48,24 @@ function useAgentRows(): { scope: string; rows: AgentRow[] } {
       .map((tab) => tab.ref)
       .join("\n"),
   );
-  const rows = useMemo(
-    () =>
-      workspace
-        ? agentRows({ chats, sessions, providers }, workspace, new Set(shownRefs.split("\n")))
-        : [],
-    [chats, sessions, providers, workspace, shownRefs],
+  // The names typed for those tabs, by what they show; one string for the same reason.
+  const typedNames = useWorkspace((state) =>
+    JSON.stringify(
+      state.panes
+        .flatMap((pane) => pane.tabs)
+        .filter((tab) => tab.kind === "agent" && tab.ref !== undefined && tab.name)
+        .map((tab) => [tab.ref, tab.name]),
+    ),
   );
+  const rows = useMemo(() => {
+    if (!workspace) return [];
+    const typed = new Map<string, string>(JSON.parse(typedNames));
+    const open = new Set(shownRefs.split("\n"));
+    return agentRows({ chats, sessions, providers }, workspace, open).map((row) => {
+      const name = typed.get(row.id);
+      return name ? { ...row, title: name } : row;
+    });
+  }, [chats, sessions, providers, workspace, shownRefs, typedNames]);
   return { scope: workspace?.id ?? "", rows };
 }
 
@@ -172,7 +186,33 @@ function Ask({ row }: { row: AgentRow }) {
   );
 }
 
+/** Opens another agent tab for the selected workspace. */
+function NewAgent() {
+  const hasRepo = useWorkspace((state) => state.repo !== null);
+  return (
+    <button
+      type="button"
+      className="env-new"
+      title={`New agent (${formatShortcut(NEW_AGENT_SHORTCUT[0] ?? "")})`}
+      disabled={!hasRepo}
+      onClick={() => newAgentTab()}
+    >
+      <PlusIcon size={14} />
+      New agent
+    </button>
+  );
+}
+
 export function AgentsTab() {
+  return (
+    <>
+      <NewAgent />
+      <AgentList />
+    </>
+  );
+}
+
+function AgentList() {
   const workspace = useSelectedWorkspace();
   const { scope, rows } = useAgentRows();
   const shown = useLingering(rows, rowKey, scope);

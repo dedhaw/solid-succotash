@@ -15,6 +15,7 @@ import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
+import { NARROW_QUERY } from "../mobile/drawer";
 import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktrees/api";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
@@ -102,6 +103,18 @@ afterEach(() => {
 
 const rows = (name: string) =>
   within(screen.getByRole("region", { name })).queryAllByRole("listitem");
+
+afterEach(() => vi.unstubAllGlobals());
+
+/** A narrow screen: no Environment tray, so the sidebar's drawer lists the agents. */
+function narrowScreen() {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === NARROW_QUERY,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+}
 
 describe("subtitle", () => {
   const workspace = (over: Partial<Workspace>): Workspace => ({
@@ -495,6 +508,48 @@ describe("Workspaces", () => {
     expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
   });
 
+  it("says so when a worktree could not be closed, and keeps its row", async () => {
+    daemon((url, init) =>
+      url.pathname === "/api/worktrees" && init?.method === "DELETE"
+        ? json({ code: "internal", message: "disk on fire" }, 500)
+        : undefined,
+    );
+    open();
+    store().selectWorkspace("/code/app-login");
+    render(
+      <>
+        <SidebarContents />
+        <Overlays />
+      </>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
+    expect(await screen.findByText("Could not close feat/login: disk on fire")).toBeInTheDocument();
+    // Not git saying no: nothing to force, and the workspace is still there.
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(rows("Workspaces")).toHaveLength(2);
+  });
+
+  it("keeps a row whose worktree came back, and collapses it in full if it goes again", async () => {
+    vi.useFakeTimers();
+    open();
+    render(<SidebarContents />);
+    act(() => store().syncDaemon(listing(MAIN), null));
+    expect(document.querySelector(".sb-leaving")).toHaveTextContent("feat/login");
+    act(() => store().syncDaemon(listing(MAIN, LOGIN), null));
+    expect(document.querySelector(".sb-leaving")).toBeNull();
+    expect(rows("Workspaces")).toHaveLength(2);
+
+    // Gone again at half time: it has its whole collapse, not what was left of the first.
+    act(() => vi.advanceTimersByTime(ROW_MS / 2));
+    act(() => store().syncDaemon(listing(MAIN), null));
+    act(() => vi.advanceTimersByTime(ROW_MS / 2 + 1));
+    expect(document.querySelector(".sb-leaving")).toHaveTextContent("feat/login");
+    act(() => vi.advanceTimersByTime(ROW_MS / 2));
+    expect(document.querySelector(".sb-leaving")).toBeNull();
+  });
+
   it("grows a new row in, and does not animate the rows it starts with", () => {
     open();
     render(<SidebarContents />);
@@ -536,6 +591,40 @@ describe("New workspace", () => {
     expect(calls).toContain("POST /api/worktrees");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(rows("Workspaces")).toHaveLength(3);
+  });
+
+  it("selects the workspace later when the daemon's list does not have it yet", async () => {
+    daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      return init?.method === "POST" ? json(CART) : json(listing(MAIN, LOGIN));
+    });
+    open();
+    render(<SidebarContents />);
+    act(() => void runCommand("workspace.new"));
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Branch name" }),
+      "fix/cart{Enter}",
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(store().workspaceId).toBe("/code/app");
+
+    act(() => store().syncDaemon(listing(MAIN, LOGIN, CART), null));
+    expect(store().workspaceId).toBe("/code/app-cart");
+    // Once: it does not hold on to the selection after that.
+    act(() => store().selectWorkspace("/code/app-login"));
+    act(() => store().syncDaemon(listing(MAIN, LOGIN, CART), null));
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+
+  it("closes on a press outside the field, not on one inside it", async () => {
+    open();
+    render(<SidebarContents />);
+    act(() => void runCommand("workspace.new"));
+    const field = await screen.findByRole("textbox", { name: "Branch name" });
+    fireEvent.pointerDown(field);
+    const dialog = screen.getByRole("dialog", { name: "New workspace" });
+    fireEvent.pointerDown(dialog.parentElement as HTMLElement);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows why it failed and closes on Escape", async () => {
@@ -705,6 +794,38 @@ describe("A workspace with no worktree yet", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("says so when the daemon never lists the worktree it made, and stays a draft", async () => {
+    vi.useFakeTimers();
+    daemon((url, init) => {
+      if (url.pathname !== "/api/worktrees") return undefined;
+      return init?.method === "POST" ? json(CART) : json(listing(MAIN, LOGIN));
+    });
+    open();
+    render(<SidebarContents />);
+    act(() => void store().newDraft());
+    const name = screen.getByRole("textbox", { name: "Workspace name" });
+    fireEvent.change(name, { target: { value: "fix/cart" } });
+    fireEvent.keyDown(name, { key: "Enter" });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "fix/cart was created at /code/app-cart, but the daemon does not list it yet.",
+    );
+    expect(store().workspaceId).toBe("draft:1");
+  });
+
+  it("does not take the Enter that picks a word for the end of the name", async () => {
+    const calls = daemon();
+    open();
+    render(<SidebarContents />);
+    act(() => void store().newDraft());
+    const name = screen.getByRole("textbox", { name: "Workspace name" });
+    fireEvent.change(name, { target: { value: "修正" } });
+    fireEvent.keyDown(name, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(name, { key: "Enter", keyCode: 229 });
+    expect(calls.filter((call) => call.startsWith("POST"))).toEqual([]);
+    expect(name).toHaveValue("修正");
+  });
+
   it("discarded: the row goes, nothing is deleted, and the workspace before it shows", async () => {
     const calls = daemon();
     open();
@@ -738,7 +859,9 @@ describe("A workspace with no worktree yet", () => {
   });
 });
 
-describe("Agents", () => {
+describe("Agents (on a narrow screen)", () => {
+  beforeEach(narrowScreen);
+
   const rowButtons = () =>
     rows("Agents").map((row) => (row as HTMLElement).querySelector("button.sb-row") as HTMLElement);
 
@@ -809,6 +932,19 @@ describe("Agents", () => {
   });
 });
 
+it("lists no agents in a wide window: they are in the Environment tray", () => {
+  open();
+  render(<SidebarContents />);
+  expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual([
+    "Workspaces",
+    "Terminals",
+    "Browsers",
+    "Editors",
+    "Drawings",
+  ]);
+  expect(screen.queryByRole("button", { name: "New agent" })).toBeNull();
+});
+
 describe("Terminals and Browsers", () => {
   it("list the open tabs, light the one in front, and focus a tab on click", async () => {
     open();
@@ -873,6 +1009,7 @@ describe("The open tabs belong to the selected workspace", () => {
       .find((tab) => tab.kind === kind);
 
   it("lists only what is open in the selected workspace, and finds it again on the way back", async () => {
+    narrowScreen();
     open();
     render(<SidebarContents />);
     act(() => store().openTab("term", { fresh: true }));
@@ -982,6 +1119,7 @@ describe("The open tabs belong to the selected workspace", () => {
   });
 
   it("a typed name wins over an agent's harness name, and leaving the field keeps it", async () => {
+    narrowScreen();
     open();
     render(<SidebarContents />);
     await userEvent.dblClick(rowOf("Agents") as HTMLElement);
@@ -993,6 +1131,7 @@ describe("The open tabs belong to the selected workspace", () => {
   });
 
   it("a renamed agent keeps its status dot, and its field offers the harness name", async () => {
+    narrowScreen();
     open();
     render(<SidebarContents />);
     act(() => store().renameTab(firstTab("agent")?.id ?? "", "reviewer"));

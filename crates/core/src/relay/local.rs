@@ -257,7 +257,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use tokio::net::TcpListener;
 
-    use super::*;
+    use super::{super::tests::NOTHING_LISTENS_HERE, *};
 
     const LIMIT: u64 = 1024;
 
@@ -424,10 +424,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_a_connect_failure() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        drop(listener);
-        let target = Target::parse(&url).unwrap();
+        let target = Target::parse(&format!("http://{NOTHING_LISTENS_HERE}/")).unwrap();
         assert_eq!(
             exchange(&target, "POST", &[], b"x", LIMIT).await,
             Err(Failure::Connect)

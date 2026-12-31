@@ -251,3 +251,176 @@ async fn a_client_that_fell_behind_is_told_that_it_missed_events() {
     assert_eq!(next_frame(&mut socket).await.kind, "burst");
     server.abort();
 }
+
+/// Every route under `/api`, with every method it takes.
+const ROUTES: &[(&str, &[&str])] = &[
+    ("/api/events", &["GET"]),
+    ("/api/worktrees", &["GET", "POST", "DELETE"]),
+    ("/api/worktrees/pulls", &["GET"]),
+    ("/api/worktrees/show", &["POST"]),
+    ("/api/worktrees/hide", &["POST"]),
+    ("/api/worktrees/repos", &["GET", "POST"]),
+    ("/api/worktrees/repos/x", &["DELETE"]),
+    ("/api/terminal", &["GET", "POST"]),
+    ("/api/terminal/x", &["DELETE"]),
+    ("/api/terminal/x/kill", &["POST"]),
+    ("/api/terminal/x/resize", &["POST"]),
+    ("/api/terminal/x/ws", &["GET"]),
+    ("/api/agents/providers", &["GET"]),
+    ("/api/agents/models", &["GET"]),
+    ("/api/agents/providers/x/login", &["POST"]),
+    ("/api/agents/providers/x/logout", &["POST"]),
+    ("/api/agents/sessions", &["GET", "POST"]),
+    ("/api/agents/sessions/x", &["DELETE"]),
+    ("/api/agents/spawned", &["GET"]),
+    ("/api/agents/commands", &["GET"]),
+    ("/api/agents/chats", &["GET", "POST"]),
+    ("/api/agents/chats/x", &["GET", "DELETE"]),
+    ("/api/agents/chats/x/messages", &["POST"]),
+    ("/api/agents/chats/x/interrupt", &["POST"]),
+    ("/api/agents/chats/x/stop", &["POST"]),
+    ("/api/agents/chats/x/mode", &["POST"]),
+    ("/api/agents/chats/x/worktrees", &["POST"]),
+    ("/api/agents/chats/x/model", &["POST"]),
+    ("/api/agents/chats/x/title", &["POST"]),
+    ("/api/agents/chats/x/permissions/y", &["POST"]),
+    ("/api/agents/chats/x/questions/y", &["POST"]),
+    ("/api/fs/tree", &["GET"]),
+    ("/api/fs/files", &["GET"]),
+    ("/api/fs/file", &["GET", "PUT", "DELETE"]),
+    ("/api/fs/image", &["GET"]),
+    ("/api/fs/create", &["POST"]),
+    ("/api/fs/rename", &["POST"]),
+    ("/api/fs/drop", &["POST"]),
+    ("/api/network/providers", &["GET"]),
+    ("/api/network/peers", &["GET"]),
+    ("/api/network/probe", &["POST"]),
+    ("/api/network/self", &["GET"]),
+    ("/api/notify", &["GET", "POST", "DELETE"]),
+    ("/api/notify/read", &["POST"]),
+    ("/api/notify/x/read", &["POST"]),
+    ("/api/notify/settings", &["GET", "PATCH"]),
+    ("/api/notify/test", &["POST"]),
+    ("/api/models/config", &["GET", "PUT"]),
+    ("/api/models/transcribe", &["POST"]),
+    ("/api/models/test", &["POST"]),
+    ("/api/relay/status", &["GET"]),
+    ("/api/relay/connect", &["POST"]),
+    ("/api/relay/disconnect", &["POST"]),
+    ("/api/search", &["GET"]),
+    ("/api/changes", &["GET"]),
+    ("/api/changes/diff", &["GET"]),
+    ("/api/statusline", &["POST"]),
+];
+
+#[tokio::test]
+async fn every_route_rejects_a_missing_or_wrong_token() {
+    let (core, _tmp) = core();
+    let app = workspace_daemon::app(core, Some("secret".into()));
+
+    for (path, methods) in ROUTES {
+        // The table is right about this route: a method no route has is
+        // answered with the ones it does have, and no handler runs.
+        let probe = Request::builder()
+            .method("NOSUCHMETHOD")
+            .uri(*path)
+            .header("authorization", "Bearer secret")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(probe).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{path} exists"
+        );
+        let mut allowed: Vec<_> = response.headers()["allow"]
+            .to_str()
+            .unwrap()
+            .split(',')
+            .filter(|method| *method != "HEAD")
+            .collect();
+        allowed.sort_unstable();
+        let mut listed = methods.to_vec();
+        listed.sort_unstable();
+        assert_eq!(allowed, listed, "the methods of {path}");
+
+        for method in *methods {
+            for (header, query) in [
+                (None, ""),
+                (None, "?token=nope"),
+                (None, "?token="),
+                (Some("Bearer nope"), ""),
+                (Some("Bearer "), ""),
+                // The right word in the wrong place.
+                (Some("secret"), ""),
+                (Some("Basic secret"), ""),
+            ] {
+                let mut request = Request::builder()
+                    .method(*method)
+                    .uri(format!("{path}{query}"));
+                if let Some(header) = header {
+                    request = request.header("authorization", header);
+                }
+                let request = request.body(Body::empty()).unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                let what = format!("{method} {path}{query} with {header:?}");
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{what}");
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                let error: ApiError = serde_json::from_slice(&body).unwrap();
+                assert_eq!(error.code, "unauthorized", "{what}");
+            }
+        }
+    }
+}
+
+/// A browser asks before it sends the token, and cannot put it in the asking.
+#[tokio::test]
+async fn a_browser_may_ask_first_without_the_token() {
+    let (core, _tmp) = core();
+    let app = workspace_daemon::app(core, Some("secret".into()));
+    let request = Request::options("/api/worktrees")
+        .header("origin", "http://localhost:1420")
+        .header("access-control-request-method", "DELETE")
+        .header("access-control-request-headers", "authorization")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert!(headers.contains_key("access-control-allow-origin"));
+    assert!(headers.contains_key("access-control-allow-headers"));
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(body.is_empty(), "nothing about the worktrees is given away");
+}
+
+/// The stream only goes one way. What a client says is ignored, and does not
+/// cost it the connection.
+#[tokio::test]
+async fn an_events_client_that_talks_still_gets_events() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (core, _tmp) = core();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(workspace_daemon::serve(core.clone(), listener, None));
+    let url = format!("ws://{addr}/api/events");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+
+    socket.send(Message::text("hello?")).await.unwrap();
+    socket
+        .send(Message::Binary(vec![1, 2].into()))
+        .await
+        .unwrap();
+    socket.send(Message::Ping("p".into())).await.unwrap();
+    // The answer to the ping: everything before it has been read.
+    let pong =
+        async { while !matches!(socket.next().await.unwrap().unwrap(), Message::Pong(_)) {} };
+    tokio::time::timeout(std::time::Duration::from_secs(10), pong)
+        .await
+        .expect("a pong within 10s");
+
+    core.ctx.events.publish("test", "after", ());
+    assert_eq!(next_frame(&mut socket).await.kind, "after");
+    server.abort();
+}

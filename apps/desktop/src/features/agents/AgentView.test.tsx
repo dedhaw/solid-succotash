@@ -1602,6 +1602,124 @@ describe("what a tab shows as the selection and the other tabs change", () => {
     expect(tabs()[0]).toMatchObject({ id: following.id, ref: "c1" });
   });
 
+  /** Makes the daemon hold its answer to a start back; the chat's event goes out at once, as it does. */
+  const slowStart = () => {
+    let answer: () => void = () => {};
+    let fail: (error: Error) => void = () => {};
+    const gate = new Promise<void>((resolve, reject) => {
+      answer = resolve;
+      fail = reject;
+    });
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      const result = route(path, options);
+      if (path === "/api/agents/chats" && options?.method === "POST") await gate;
+      return result;
+    });
+    return {
+      answer: () => act(async () => answer()),
+      fail: (e: Error) => act(async () => fail(e)),
+    };
+  };
+  /** A second agent tab, opened for the workspace, with its text bar. */
+  const second = async () => {
+    act(() => newAgentTab());
+    await settle();
+    const tab = tabs().find((other) => other.ws === WT);
+    const view = within(screen.getByTestId(`view-${tab?.id}`));
+    return { id: tab?.id, bar: view.getByRole("textbox", { name: "Message" }) };
+  };
+  const refOf = (id: string | undefined) => tabs().find((tab) => tab.id === id)?.ref;
+
+  it("does not take the chat another tab is starting, however late the answer comes", async () => {
+    const user = userEvent.setup();
+    await show();
+    const following = onlyTab().id;
+    const other = await second();
+    const start = slowStart();
+
+    await user.type(other.bar, "Hello{Enter}");
+    // The chat is announced before the answer to the request that started it.
+    emit("session", daemon.chats.get("new1")?.session);
+    await settle();
+    expect(refOf(following)).toBeUndefined();
+
+    await start.answer();
+    expect(refOf(other.id)).toBe("new1");
+    expect(refOf(following)).toBeUndefined();
+    // Nor later, with its next event.
+    emit("session", { ...daemon.chats.get("new1")?.session, seq: 5 });
+    await settle();
+    expect(refOf(following)).toBeUndefined();
+  });
+
+  it("does not take a chat being started before the list of chats is known", async () => {
+    const user = userEvent.setup();
+    let starting = true;
+    const serve = api.getMockImplementation() as typeof api;
+    api.mockImplementation(async (path: string, options?: { method?: string }) => {
+      if (starting && path === "/api/agents/chats" && !options?.method) {
+        throw new DaemonError(503, "internal", "starting");
+      }
+      return serve(path, options);
+    });
+    await show();
+    const following = onlyTab().id;
+    const other = await second();
+    const start = slowStart();
+    starting = false;
+
+    await user.type(other.bar, "Hello{Enter}");
+    emit("open", {}, "connection");
+    await waitFor(() => expect(useAgentData.getState().chats).toHaveLength(1));
+    expect(refOf(following)).toBeUndefined();
+    await start.answer();
+    expect(refOf(other.id)).toBe("new1");
+    expect(refOf(following)).toBeUndefined();
+  });
+
+  it("still takes up a chat started elsewhere, while another tab starts one too", async () => {
+    const user = userEvent.setup();
+    await show();
+    const following = onlyTab().id;
+    // From the phone, or another window: nobody here is starting anything.
+    hold({ session: chat({ id: "phone", worktree: WT2 }), items: [said("i1", "In login")] });
+    emit("session", daemon.chats.get("phone")?.session);
+    await settle();
+    expect(refOf(following)).toBeUndefined();
+
+    const other = await second();
+    const start = slowStart();
+    await user.type(other.bar, "Hello{Enter}");
+    emit("session", daemon.chats.get("new2")?.session);
+    // It cannot be told from the tab's own until the answer says which is which.
+    hold({ session: chat({ id: "phone2" }), items: [said("i1", "By phone")] });
+    emit("session", daemon.chats.get("phone2")?.session);
+    await settle();
+    expect(refOf(following)).toBeUndefined();
+
+    await start.answer();
+    expect(refOf(other.id)).toBe("new2");
+    expect(refOf(following)).toBe("phone2");
+  });
+
+  it("holds nothing back once a start has failed", async () => {
+    const user = userEvent.setup();
+    await show();
+    const following = onlyTab().id;
+    const other = await second();
+    const start = slowStart();
+    await user.type(other.bar, "Hello{Enter}");
+    daemon.chats.clear();
+    await start.fail(new DaemonError(500, "internal", "claude exited at once"));
+    expect(screen.getByRole("alert")).toHaveTextContent("claude exited at once");
+    expect(refOf(other.id)).toBeUndefined();
+
+    hold({ session: chat({ id: "phone" }), items: [said("i1", "By phone")] });
+    emit("session", daemon.chats.get("phone")?.session);
+    await settle();
+    expect(refOf(following)).toBe("phone");
+  });
+
   it("does not unbind the other tabs when a chat starts before the list of chats is known", async () => {
     const user = userEvent.setup();
     hold({ session: chat({ status: "idle" }), items: [said("u1", "Earlier")] });
@@ -1873,6 +1991,29 @@ describe("a terminal agent's tab", () => {
 
     await waitFor(() => expect(tabs().map((tab) => tab.ref)).toEqual(["s1", "s9"]));
     expect(screen.getAllByTestId("terminal").map((node) => node.textContent)).toEqual(["t1", "t9"]);
+  });
+
+  it("is not taken by the tab that follows the workspace while another tab starts it", async () => {
+    const user = userEvent.setup();
+    signedIn();
+    await show();
+    act(() => newAgentTab());
+    await settle();
+    await user.click(screen.getByRole("button", { name: "Change model" }));
+    await user.click(row("Codex", "Default"));
+    // Every binding any tab ever had, also one it loses again at once.
+    const bound: (string | undefined)[] = [];
+    const stop = useWorkspace.subscribe(() => bound.push(tabs()[0]?.ref));
+    // Both tabs offer it now: the harness picked last is every empty tab's.
+    const pinned = within(screen.getByTestId(`view-${tabs()[1]?.id}`));
+    await user.click(pinned.getByRole("button", { name: "Start Codex" }));
+
+    await waitFor(() => expect(tabs()[1]?.ref).toBe("s9"));
+    await settle();
+    stop();
+    expect(bound.filter((ref) => ref !== undefined)).toEqual([]);
+    expect(tabs()[0]?.ref).toBeUndefined();
+    expect(screen.getAllByTestId("terminal")).toHaveLength(1);
   });
 
   it("is left for an empty chat when another harness is picked", async () => {
@@ -2381,6 +2522,49 @@ describe("in a workspace with no worktree yet", () => {
     // It stays this draft's chat: the list of chats coming again does not take it away.
     emit("session", daemon.chats.get("new2")?.session);
     expect(onlyTab().ref).toBe("new2");
+  });
+
+  it("has no terminal agent: not the main worktree's, and none can be started until it has a name", async () => {
+    const user = userEvent.setup();
+    const usable = { ...codex, auth: "signed_in" } as Provider;
+    daemon.providers = [claude, usable];
+    daemon.models = [listed(claude, [FABLE, OPUS], "Opus 5.5"), listed(usable, [GPT])];
+    daemon.sessions = [
+      {
+        id: "s1",
+        provider: "codex",
+        worktree: WT,
+        terminal_id: "t1",
+        title: "Codex",
+        status: "running",
+        exit_code: null,
+        started_at_ms: 1,
+      },
+    ];
+    await show();
+    expect(await screen.findByTestId("terminal")).toHaveTextContent("t1");
+
+    act(() => void workspace().newDraft());
+    await waitFor(() => expect(screen.queryByTestId("terminal")).toBeNull());
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "Default"));
+    // It would run in the main worktree: nobody can ask it to make one, as a chat is asked.
+    expect(screen.getByRole("button", { name: "Start Codex" })).toBeDisabled();
+    expect(screen.getByText(/needs a worktree to run in. Name this workspace/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Start Codex" }));
+    expect(calls("POST", "/api/agents/sessions")).toEqual([]);
+
+    // Named: it has its worktree, and the agent starts there.
+    act(() => {
+      workspace().syncDaemon([withCart], []);
+      expect(workspace().resolveDraft("draft:1", CART)).toBe(true);
+    });
+    await user.click(screen.getByRole("button", { name: "Start Codex" }));
+    expect(calls("POST", "/api/agents/sessions")[0]?.[1]).toMatchObject({
+      body: { provider: "codex", worktree: CART },
+    });
+    await waitFor(() => expect(onlyTab().ref).toBe("s9"));
+    expect(screen.getByTestId("terminal")).toHaveTextContent("t9");
   });
 
   it("does not ask an agent in a real workspace to make a worktree", async () => {

@@ -30,5 +30,13 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     css: false,
     restoreMocks: true,
+    // Only with `--coverage` (`make coverage`). Lists untested files too, at 0%.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/**/*.testing.ts", "src/**/testing.ts"],
+      reporter: ["text", "html", "json-summary"],
+      reportsDirectory: "coverage",
+    },
   },
 });

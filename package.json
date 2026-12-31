@@ -9,6 +9,7 @@
     "test": "npm run test -w @workspace/desktop",
     "test:slow": "npm run test:slow -w @workspace/desktop",
     "test:all": "npm run test:all -w @workspace/desktop",
+    "test:coverage": "npm run test:coverage -w @workspace/desktop",
     "typecheck": "npm run typecheck -w @workspace/desktop",
     "lint": "npm run lint -w @workspace/desktop",
     "fmt": "npm run fmt -w @workspace/desktop"

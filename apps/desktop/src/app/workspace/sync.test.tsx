@@ -8,12 +8,21 @@ import { chatSession } from "../../features/attention/testing";
 import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { resetDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
+import * as native from "../../lib/native";
 import { useOverlays } from "../overlays";
 import { Overlays } from "../overlays/Overlays";
 import { useShell } from "../store";
 import { focusedTab, type Tab } from "./model";
 import { resetWorkspace, useWorkspace } from "./store";
-import { SPAWN_SETTLE_MS, useWorkspaceSync } from "./sync";
+import {
+  askForRepository,
+  offerWorktrees,
+  openRepoByPath,
+  SPAWN_SETTLE_MS,
+  useRepoOpening,
+  useRepoPrompt,
+  useWorkspaceSync,
+} from "./sync";
 
 const events = vi.hoisted(() => ({ handlers: new Set<(event: DaemonEvent) => void>() }));
 vi.mock("../../lib/events", () => ({
@@ -844,5 +853,169 @@ describe("the agent of a workspace with no worktree yet creating one", () => {
     expect(store().workspaceId).toBe("/code/app-login");
     // The draft stays what it became: only its first worktree is the draft's.
     expect(ids()).toEqual(["/code/app", "/code/app-login", "/code/app-cart", "/code/app-docs"]);
+  });
+});
+
+describe("the event stream coming back", () => {
+  it("asks for everything again: what happened meanwhile sent no event", async () => {
+    await openWindow();
+    listed = [app(MAIN, LOGIN, CART)];
+    sessions = [running("/code/app-cart")];
+    remembered = [{ path: "/code/app-login", provider: "codex", kind: "chat", at_ms: 4 }];
+    emit("connection", "open", {});
+    await waitFor(() => expect(ids()).toContain("/code/app-cart"));
+    await waitFor(() => expect(store().workspaces[2]).toMatchObject({ status: "working" }));
+    await waitFor(() => expect(store().workspaces[1]).toMatchObject({ opener: "codex" }));
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+});
+
+describe("an answer that is not a list of worktrees", () => {
+  it("changes nothing, read here or handed over by another part of the window", async () => {
+    await openWindow();
+    const before = count("/api/worktrees");
+    act(() => offerWorktrees({ error: "bad gateway" } as never));
+    expect(count("/api/worktrees")).toBe(before);
+    listed = { error: "bad gateway" } as never;
+    emit("worktrees", "created", {});
+    await waitFor(() => expect(count("/api/worktrees")).toBe(before + 1));
+    await act(async () => {});
+    expect(ids()).toEqual(["/code/app", "/code/app-login"]);
+    expect(store().workspaceId).toBe("/code/app-login");
+  });
+});
+
+describe("who is told of a new worktree", () => {
+  it("on the welcome screen nobody is watching: it is offered, not shown", async () => {
+    render(<Window />);
+    await waitFor(() => expect(store().repos).toHaveLength(1));
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", spawned("/code/app-cart", "fix/cart"));
+    expect(await screen.findByRole("button", { name: "Show" })).toBeInTheDocument();
+    expect(store().repo).toBeNull();
+  });
+
+  it("an event with no more than a path and a provider is still offered", async () => {
+    await openWindow();
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", { path: "/code/app-cart", agent: { provider: "claude" } });
+    expect(await screen.findByText("Claude Code opened app-cart")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+  });
+
+  it("follows a chat that made a worktree to work in itself, from where it was started", async () => {
+    await openWindow();
+    listed = [app(MAIN, LOGIN, CART)];
+    // The daemon already says the chat belongs to the worktree it made.
+    act(() =>
+      store().syncChats([chatSession({ worktree: "/code/app-login", home: "/code/app-cart" })]),
+    );
+    vi.useFakeTimers();
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
+    vi.useRealTimers();
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+  });
+
+  it("a window closed while it waits goes nowhere", async () => {
+    const { unmount } = render(<Window />);
+    await waitFor(() => expect(store().repos).toHaveLength(1));
+    act(() => {
+      store().openRepo("r1");
+      store().selectWorkspace("/code/app-login");
+    });
+    listed = [app(MAIN, LOGIN, CART)];
+    vi.useFakeTimers();
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app-login"));
+    unmount();
+    await vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS * 2);
+    expect(store().workspaceId).toBe("/code/app-login");
+    expect(useOverlays.getState().toasts).toEqual([]);
+  });
+});
+
+describe("asking for a repository to open", () => {
+  /** Answers the daemon's "register this path" as `add` does. */
+  function daemonAdds(add: (path: string) => Response | Promise<Response>) {
+    const answered = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      init?.method === "POST" ? add(JSON.parse(String(init.body)).path) : answered(input, init),
+    );
+  }
+  const said = () => useOverlays.getState().toasts.map((toast) => toast.text);
+
+  beforeEach(() => {
+    useRepoPrompt.setState({ open: false });
+    useRepoOpening.setState({ opening: null });
+  });
+
+  it("asks for a path to be typed where there is no folder dialog", async () => {
+    useShell.setState({ welcomeDismissed: true });
+    await askForRepository();
+    expect(useRepoPrompt.getState().open).toBe(true);
+    // The field is on the welcome screen, which has to come back for it.
+    expect(useShell.getState().welcomeDismissed).toBe(false);
+
+    // With a repository open the switcher has the field: the panes stay.
+    await openWindow();
+    act(() => useShell.setState({ welcomeDismissed: true }));
+    await act(() => askForRepository());
+    expect(useShell.getState().welcomeDismissed).toBe(true);
+  });
+
+  it("opens the folder that was picked, and nothing when the dialog is cancelled", async () => {
+    listed = [app(MAIN, LOGIN), SITE];
+    vi.spyOn(native, "canPickFolder").mockReturnValue(true);
+    const pick = vi.spyOn(native, "pickFolder").mockResolvedValue(null);
+    const added = vi.fn(() => new Response(JSON.stringify(SITE.repo), { status: 200 }));
+    daemonAdds(added);
+    await askForRepository();
+    expect(added).not.toHaveBeenCalled();
+    expect(store().repo).toBeNull();
+
+    pick.mockResolvedValue("/code/site");
+    await askForRepository();
+    expect(added).toHaveBeenCalledWith("/code/site");
+    expect(store().repo?.id).toBe("r2");
+    expect(useRepoPrompt.getState().open).toBe(false);
+  });
+
+  it("says why, when the dialog fails or the daemon refuses the folder", async () => {
+    vi.spyOn(native, "canPickFolder").mockReturnValue(true);
+    const pick = vi.spyOn(native, "pickFolder").mockRejectedValue("no dialog");
+    await askForRepository();
+    expect(said()).toEqual(["Could not open that repository."]);
+
+    pick.mockResolvedValue("/tmp");
+    daemonAdds(
+      () =>
+        new Response(
+          JSON.stringify({ code: "bad_request", message: "/tmp is not a git repository" }),
+          {
+            status: 400,
+          },
+        ),
+    );
+    await askForRepository();
+    expect(said()).toContain("/tmp is not a git repository");
+    expect(useRepoOpening.getState().opening).toBeNull();
+  });
+
+  it("an open that was overtaken leaves the newer one's loader up", async () => {
+    listed = [app(MAIN, LOGIN), SITE];
+    const answers = new Map<string, (response: Response) => void>();
+    daemonAdds((path) => new Promise((resolve) => answers.set(path, resolve)));
+    const first = openRepoByPath("/code/app");
+    const second = openRepoByPath("/code/site/");
+    await waitFor(() => expect(answers.size).toBe(2));
+    answers.get("/code/app")?.(new Response("{}", { status: 500 }));
+    await expect(first).rejects.toThrow();
+    expect(useRepoOpening.getState().opening).toEqual({ name: "site" });
+    answers.get("/code/site/")?.(new Response(JSON.stringify(SITE.repo), { status: 200 }));
+    await second;
+    expect(useRepoOpening.getState().opening).toBeNull();
+    expect(store().repo?.id).toBe("r2");
   });
 });
