@@ -5,7 +5,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use tokio::sync::broadcast::Receiver;
-use workspace_protocol::worktrees::{PullChecks, PullRequest, PullReview, PullState, RepoPulls};
+use workspace_protocol::worktrees::{
+    ChangeRepoSetup, PullChecks, PullRequest, PullReview, PullState, RepoPulls,
+};
 use workspace_protocol::Event;
 
 use super::*;
@@ -2945,4 +2947,128 @@ async fn an_agents_worktrees_join_its_home_and_from_main_start_one_workspace_per
             .unwrap(),
         format!("main:{}", repo.id)
     );
+}
+
+/// A repository that ignores `.env` and `deps`, has both, and asks for both.
+async fn with_ignored_files(fx: &Fixture) -> (PathBuf, Repo) {
+    let (dir, repo) = fx.registered("alpha").await;
+    std::fs::write(dir.join(".gitignore"), ".env\n/deps/\n").unwrap();
+    std::fs::write(dir.join(".worktreeinclude"), ".env\nREADME.md\n").unwrap();
+    std::fs::write(dir.join(".env"), "KEY=main").unwrap();
+    std::fs::create_dir(dir.join("deps")).unwrap();
+    std::fs::write(dir.join("deps/lib"), "lib").unwrap();
+    let change = ChangeRepoSetup {
+        copy: Some("deps/".into()),
+    };
+    fx.service.change_setup(&repo.id, change).await.unwrap();
+    (dir, repo)
+}
+
+async fn copied(events: &mut Receiver<Event>) -> serde_json::Value {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.topic == "worktrees" && event.kind == "copied" {
+                return event.payload;
+            }
+        }
+    })
+    .await
+    .expect("the copy is announced")
+}
+
+#[tokio::test]
+async fn a_worktree_made_in_the_app_has_its_ignored_files_when_it_is_returned() {
+    let fx = Fixture::new();
+    let (_, repo) = with_ignored_files(&fx).await;
+    let mut events = fx.ctx.events.subscribe();
+    let made = fx.service.create(create(&repo, "feature")).await.unwrap();
+    let made = Path::new(&made.path);
+    assert_eq!(
+        std::fs::read_to_string(made.join(".env")).unwrap(),
+        "KEY=main"
+    );
+    assert_eq!(
+        std::fs::read_to_string(made.join("deps/lib")).unwrap(),
+        "lib"
+    );
+    let payload = copied(&mut events).await;
+    assert_eq!(payload["copied"], 2);
+    assert_eq!(payload["repo_id"], repo.id);
+    assert_eq!(payload["path"], made.to_str().unwrap());
+}
+
+#[tokio::test]
+async fn only_worktrees_of_the_app_and_its_agents_are_set_up() {
+    let fx = Fixture::new();
+    let (dir, repo) = with_ignored_files(&fx).await;
+    let add = |name: &str| {
+        let path = fx.root.join(name);
+        git(
+            &dir,
+            &["worktree", "add", "-b", name, path.to_str().unwrap()],
+        );
+        path
+    };
+    let (theirs, agents) = (add("theirs"), add("agents"));
+    look_now(&fx, &repo).await;
+    let mut events = fx.ctx.events.subscribe();
+    // Showing one made by hand does not make it the app's.
+    fx.service.show(theirs.to_str().unwrap()).await.unwrap();
+    let main = dir.to_str().unwrap();
+    let agents_path = agents.to_str().unwrap();
+    fx.service
+        .show_joining(agents_path, main, "chat:c1")
+        .await
+        .unwrap();
+    assert_eq!(copied(&mut events).await["path"], agents_path);
+    assert!(agents.join(".env").is_file());
+    assert!(!theirs.join(".env").exists());
+
+    // Once: what the agent deleted stays deleted.
+    std::fs::remove_file(agents.join(".env")).unwrap();
+    fx.service
+        .show_joining(agents_path, main, "chat:c1")
+        .await
+        .unwrap();
+    fx.service.create(create(&repo, "later")).await.unwrap();
+    assert!(!agents.join(".env").exists());
+}
+
+#[tokio::test]
+async fn the_setup_of_a_repository_says_what_would_be_copied_and_what_is_wrong() {
+    let fx = Fixture::new();
+    let (dir, repo) = with_ignored_files(&fx).await;
+    let setup = fx.service.repo_setup(&repo.id).await.unwrap();
+    assert_eq!(setup.include.as_deref(), Some(".env\nREADME.md\n"));
+    assert_eq!(setup.copy, "deps/");
+    let paths: Vec<(&str, bool)> = setup
+        .matches
+        .iter()
+        .map(|found| (found.path.as_str(), found.dir))
+        .collect();
+    // README.md is tracked, so every worktree has it anyway.
+    assert_eq!(paths, [(".env", false), ("deps", true)]);
+    assert!(setup.problems.is_empty(), "{:?}", setup.problems);
+
+    // Kept across a restart, and gone with the repository.
+    let reloaded = Service::new(fx.ctx.clone());
+    assert_eq!(reloaded.repo_setup(&repo.id).await.unwrap(), setup);
+    drop(reloaded);
+    fx.service.remove_repo(&repo.id).unwrap();
+    let again = fx.service.add_repo(dir.to_str().unwrap()).await.unwrap();
+    assert_eq!(fx.service.repo_setup(&again.id).await.unwrap().copy, "");
+    let kept = std::fs::read_to_string(fx.root.join("data/worktrees/setup.json")).unwrap();
+    assert_eq!(kept, "{}");
+
+    // A link could name any file on the machine; its text is not shown.
+    std::fs::write(fx.root.join("secret"), "deps/").unwrap();
+    std::fs::remove_file(dir.join(".worktreeinclude")).unwrap();
+    std::os::unix::fs::symlink(fx.root.join("secret"), dir.join(".worktreeinclude")).unwrap();
+    let change = ChangeRepoSetup {
+        copy: Some("a{b".into()),
+    };
+    let setup = fx.service.change_setup(&again.id, change).await.unwrap();
+    assert_eq!((setup.include, setup.matches_total), (None, 0));
+    assert_eq!(setup.problems.len(), 2, "{:?}", setup.problems);
 }
