@@ -22,6 +22,7 @@ mod watch;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use serde_json::json;
@@ -31,6 +32,9 @@ use workspace_protocol::worktrees::{
 };
 
 use crate::{Context, Error, Result};
+
+/// How long `git status` gets to say whether a worktree has changes.
+const DIRTY_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct Service {
     inner: Arc<Inner>,
@@ -268,19 +272,31 @@ impl Service {
         } else {
             args.extend([path.as_os_str(), branch.as_ref()]);
         }
-        {
+        let failed = {
             let seen = self.inner.seen(&repo.id);
             let mut seen = seen.lock().await;
             self.inner.first_look(&repo, &mut seen).await;
-            git::run(root, args).await?;
+            let failed = match git::run(root, args).await {
+                Ok(_) => None,
+                Err(error) => {
+                    // Git can fail after it made the worktree (a
+                    // `post-checkout` hook that exits non-zero, say). The
+                    // worktree is then there to stay, so it is reported like
+                    // any other.
+                    if !made_anyway(root, &path, seen.as_deref()).await {
+                        return Err(error);
+                    }
+                    tracing::warn!(repo = %repo.path, path = %path.display(), %error, "worktrees: git failed after creating the worktree");
+                    Some(error)
+                }
+            };
             self.inner.report(&repo, &mut seen, Some(&path)).await;
-        }
+            failed
+        };
 
-        worktrees_of(&repo)
-            .await?
-            .into_iter()
-            .find(|worktree| same_path(&worktree.path, &path))
-            .ok_or_else(|| Error::other("git created the worktree but does not list it"))
+        // The worktree exists and was announced: nothing from here on may
+        // turn that into an error.
+        created(worktrees_of(&repo).await, &repo, &path, branch, failed)
     }
 
     /// Removes a linked worktree. The main worktree is never removed.
@@ -406,7 +422,13 @@ impl Inner {
 
     /// Drops what is remembered about repositories that are no longer
     /// registered.
-    fn forget_except(&self, repos: &[Repo]) {
+    ///
+    /// Checked against the list as it is now, with the list held (then
+    /// `seen`, the order `add_repo` takes them in): against a copy taken
+    /// earlier, a repository added since would lose what `add_repo` just
+    /// remembered, and its next worktree would not be announced.
+    fn forget_removed(&self) {
+        let repos = self.lock();
         self.lock_seen()
             .retain(|id, _| repos.iter().any(|repo| repo.id == *id));
     }
@@ -713,8 +735,69 @@ fn same_path(listed: &str, wanted: &Path) -> bool {
     }
 }
 
+/// Whether a `git worktree add` that failed left a worktree at `path` all the
+/// same: git lists one there now, and did not at the look before (`before`).
+async fn made_anyway(root: &Path, path: &Path, before: Option<&[Known]>) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    if before.iter().any(|known| same_path(&known.path, path)) {
+        return false;
+    }
+    list_entries(root).await.is_ok_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| !entry.initializing && !entry.prunable && same_path(&entry.path, path))
+    })
+}
+
+/// What `create` returns for the worktree git made at `path`: its entry in
+/// `listing`, the list read afterwards. When that list could not be read the
+/// worktree is described from the request instead, without a commit, since
+/// it exists and has been announced. `failed` is git's own error, if it
+/// reported one even though the worktree was made.
+fn created(
+    listing: Result<Vec<Worktree>>,
+    repo: &Repo,
+    path: &Path,
+    branch: &str,
+    failed: Option<Error>,
+) -> Result<Worktree> {
+    match listing {
+        Ok(worktrees) => worktrees
+            .into_iter()
+            .find(|worktree| same_path(&worktree.path, path))
+            .ok_or_else(|| {
+                failed.unwrap_or_else(|| {
+                    Error::other("git created the worktree but does not list it")
+                })
+            }),
+        Err(error) => {
+            tracing::warn!(repo = %repo.path, %error, "worktrees: could not list after creating a worktree");
+            Ok(Worktree {
+                repo: repo.id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                branch: Some(branch.to_string()),
+                head: None,
+                detached: false,
+                bare: false,
+                locked: false,
+                prunable: false,
+                main: false,
+                dirty: false,
+            })
+        }
+    }
+}
+
 async fn list_entries(dir: &Path) -> Result<Vec<porcelain::Entry>> {
     let text = git::run(dir, ["worktree", "list", "--porcelain", "-z"]).await?;
+    Ok(porcelain::parse(&text))
+}
+
+/// [`list_entries`] for a caller that must not wait long.
+async fn list_entries_within(dir: &Path, limit: Duration) -> Result<Vec<porcelain::Entry>> {
+    let text = git::run_within(dir, ["worktree", "list", "--porcelain", "-z"], limit).await?;
     Ok(porcelain::parse(&text))
 }
 
@@ -726,8 +809,9 @@ async fn worktrees_of(repo: &Repo) -> Result<Vec<Worktree>> {
             .enumerate()
             .map(|(index, entry)| async move {
                 // Nothing to inspect in a bare repository or a missing directory.
-                let dirty =
-                    !entry.bare && !entry.prunable && is_dirty(Path::new(&entry.path)).await;
+                let dirty = !entry.bare
+                    && !entry.prunable
+                    && is_dirty(Path::new(&entry.path), DIRTY_LIMIT).await;
                 Worktree {
                     repo: repo.id.clone(),
                     path: entry.path,
@@ -747,10 +831,17 @@ async fn worktrees_of(repo: &Repo) -> Result<Vec<Worktree>> {
 
 /// Uncommitted or untracked changes. A worktree that cannot be inspected
 /// counts as clean: the flag is a hint, not a guarantee.
-async fn is_dirty(path: &Path) -> bool {
-    match git::output(path, ["status", "--porcelain"]).await {
+///
+/// `limit` is how long git gets: every listing asks this of every worktree,
+/// so one where `git status` hangs (a dead network mount, a huge tree) must
+/// not hold up the list of every repository.
+async fn is_dirty(path: &Path, limit: Duration) -> bool {
+    match git::output_within(path, ["status", "--porcelain"], limit).await {
         Ok(output) => output.success && !output.stdout.trim().is_empty(),
-        Err(_) => false,
+        Err(error) => {
+            tracing::debug!(path = %path.display(), %error, "worktrees: could not tell whether it has changes");
+            false
+        }
     }
 }
 

@@ -71,9 +71,21 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    output_within(dir, args, TIMEOUT).await
+}
+
+/// Like [`output`], for a command that should be quick: git is stopped and
+/// the call fails once `limit` has passed. For reads a panel waits on, where
+/// one stuck worktree must not hold up the rest for two minutes.
+pub(crate) async fn output_within<I, S>(dir: &Path, args: I, limit: Duration) -> Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let child = command(dir, args).spawn().map_err(spawn_error)?;
 
-    let finished = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+    // Dropping the wait when the limit passes stops git (`kill_on_drop`).
+    let finished = tokio::time::timeout(limit, child.wait_with_output())
         .await
         .map_err(|_| Error::other("git did not finish in time"))??;
 
@@ -161,11 +173,20 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_within(dir, args, TIMEOUT).await
+}
+
+/// Like [`run`], with the limit of [`output_within`].
+pub(crate) async fn run_within<I, S>(dir: &Path, args: I, limit: Duration) -> Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let args: Vec<OsString> = args
         .into_iter()
         .map(|arg| arg.as_ref().to_os_string())
         .collect();
-    let result = output(dir, &args).await?;
+    let result = output_within(dir, &args, limit).await?;
     if result.success {
         return Ok(result.stdout);
     }
@@ -241,6 +262,25 @@ mod tests {
             ),
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_outlasts_its_limit_fails_instead_of_being_waited_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        // No time at all: git cannot have finished when the limit is checked.
+        let error = run_within(tmp.path(), ["version"], Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Other(message) if message == "git did not finish in time"),
+            "got {error:?}"
+        );
+        assert!(
+            output_within(tmp.path(), ["version"], TIMEOUT)
+                .await
+                .unwrap()
+                .success
+        );
     }
 
     #[tokio::test]
