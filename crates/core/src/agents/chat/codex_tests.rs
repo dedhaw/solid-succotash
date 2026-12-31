@@ -798,6 +798,32 @@ fn a_message_can_carry_pictures() {
     }
 }
 
+#[test]
+fn the_context_meter_shows_the_last_request() {
+    // Recorded with 0.179.0, without the other counts.
+    let usage = |window: Value| {
+        json!({ "turnId": "turn-1", "tokenUsage": { "total": { "totalTokens": 322731 },
+            "last": { "totalTokens": 12488 }, "modelContextWindow": window } })
+    };
+    let method = "thread/tokenUsage/updated";
+    let mut codec = working();
+    assert_eq!(
+        codec.decode(&said(method, usage(json!(258400)))),
+        [Update::Context(ContextUsage {
+            used_tokens: 12488,
+            max_tokens: 258400,
+            percent: 5,
+        })]
+    );
+    // A model whose window Codex does not know.
+    assert_eq!(codec.decode(&said(method, usage(Value::Null))), []);
+    // A sub-agent has a window of its own.
+    let mut other = usage(json!(258400));
+    other["threadId"] = json!("sub-a");
+    let line = json!({ "method": method, "params": other }).to_string();
+    assert_eq!(codec.decode(&line), []);
+}
+
 fn asks_to_choose(questions: Value) -> String {
     json!({ "method": "item/tool/requestUserInput", "id": 7, "params": { "threadId": THREAD,
         "turnId": "turn-1", "itemId": "call_4", "isBlocking": false, "autoResolutionMs": null,
