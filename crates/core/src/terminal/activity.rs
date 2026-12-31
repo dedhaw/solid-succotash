@@ -322,4 +322,29 @@ mod tests {
         let told = std::path::PathBuf::from(working_dir(pid).unwrap());
         assert_eq!(told.canonicalize().unwrap(), here);
     }
+
+    #[test]
+    fn nothing_is_said_after_an_argument_that_names_nothing() {
+        assert_eq!(line(&["ls", "/", "src"]).as_deref(), Some("ls"));
+    }
+
+    #[test]
+    fn a_process_that_cannot_exist_has_no_command_and_no_folder() {
+        for pid in [0, -1, i32::MAX] {
+            assert_eq!(command_line(pid), None, "{pid}");
+            assert_eq!(working_dir(pid), None, "{pid}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn procargs_that_make_no_sense_are_not_arguments() {
+        let with_count = |count: i32, rest: &[u8]| {
+            let mut bytes = count.to_ne_bytes().to_vec();
+            bytes.extend_from_slice(rest);
+            platform::parse_procargs(&bytes)
+        };
+        assert_eq!(with_count(-1, b"/bin/sleep\0sleep\0"), None);
+        assert_eq!(with_count(1, b"/bin/sleep"), None, "the path never ends");
+    }
 }

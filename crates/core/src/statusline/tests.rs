@@ -438,3 +438,68 @@ async fn endless_output_is_cut_and_the_command_stopped() {
     assert!(answer.raw.ends_with('\n'));
     assert_eq!(answer.lines[0].text, "a line of status");
 }
+
+#[tokio::test]
+async fn a_command_that_ends_badly_without_a_word_still_says_how_it_ended() {
+    let fixture = Fixture::new().await;
+    for (command, message) in [
+        ("exit 3", "the status line command exited with code 3"),
+        (
+            "kill -9 $$",
+            "the status line command was ended by a signal",
+        ),
+    ] {
+        fixture.user_command(command);
+        let answer = fixture.run().await;
+        assert_eq!(answer.reason, Some(Reason::Failed));
+        assert_eq!(answer.message.as_deref(), Some(message));
+    }
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_be_started_is_reported() {
+    let fixture = Fixture::new().await;
+    // Longer than any system takes as one argument.
+    fixture.user_command(&format!("echo {}", "x".repeat(8 * 1024 * 1024)));
+    let answer = fixture.run().await;
+    assert_eq!(answer.reason, Some(Reason::Failed));
+    assert_eq!(answer.source, Some(Source::User));
+    let message = answer.message.unwrap();
+    assert!(
+        message.starts_with("could not run the status line command: "),
+        "{message}"
+    );
+}
+
+/// A status line may leave a helper running. One that keeps the error output
+/// open must not hold up the answer.
+#[tokio::test]
+async fn a_helper_left_running_does_not_hold_up_the_answer() {
+    let fixture = Fixture::new().await;
+    let hold = fixture.root.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    // The helper runs until the file is gone, at the latest with the fixture.
+    fixture.user_command(&format!(
+        "(while [ -e '{}' ]; do sleep 0.05; done) >/dev/null & echo ready",
+        hold.display()
+    ));
+    let answer = stopped(fixture.run()).await;
+    assert!(hold.exists());
+    std::fs::remove_file(&hold).unwrap();
+    assert_eq!(answer.reason, None);
+    assert_eq!(answer.text, "ready");
+}
+
+#[tokio::test]
+async fn a_model_with_neither_id_nor_name_is_left_out_of_the_input() {
+    let fixture = Fixture::new().await;
+    fixture.user_command("cat");
+    let mut request = fixture.for_repo();
+    request.model = Some(Model {
+        id: None,
+        display_name: None,
+    });
+    let answer = fixture.request(request).await;
+    let input: serde_json::Value = serde_json::from_str(&answer.text).unwrap();
+    assert!(input.get("model").is_none(), "{input}");
+}
