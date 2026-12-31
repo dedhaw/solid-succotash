@@ -1297,7 +1297,9 @@ chat was last saved:
   from chats are over. An agent that is asked to leave ends
   its own commands, but it needs a moment for that: Claude Code 2.1.352 took
   0.1 to 0.2 s, and 1.6 s with a command that ignored the polite signals. One
-  that has not left after 2 s is killed, and what it was running with it.
+  that has not left after 2 s is killed, and what it was running with it: the
+  agent is held still (SIGSTOP) and looked at just before, so that its newest
+  command is known too.
   Gone at once, the daemon left the command running, and after the restart the
   agent, told to continue, ran it a second time beside the first. Without that call (a crash, `kill -9`) the last write decides, which
   says the same thing unless the daemon saw the

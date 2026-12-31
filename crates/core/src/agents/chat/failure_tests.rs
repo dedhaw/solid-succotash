@@ -738,6 +738,32 @@ async fn an_agent_that_will_not_leave_is_killed_after_its_grace() {
     assert_eq!(transcript.items.len(), 1, "{:#?}", transcript.items);
 }
 
+/// It starts commands until the moment it is killed, each in a group of its
+/// own as the real ones do.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "slow"]
+async fn also_the_newest_commands_of_an_agent_that_has_to_be_killed_are_ended() {
+    let bench = Bench::new(plain(
+        r#"echo Up; while read -r line; do :; done
+        set -m
+        while :; do /bin/sleep 60 >/dev/null 2>&1 & echo $! >> commands; /bin/sleep 0.02; done"#,
+    ));
+    let id = bench.start(None).await;
+    bench.until(&id, |it| said(it) == ["Up"]).await;
+    let stopped = tokio::time::timeout(Duration::from_secs(30), bench.chat.stop(&id)).await;
+    let commands = std::fs::read_to_string(bench.dir("wt").join("commands")).unwrap();
+    // `kill` succeeds for the ones that were still there.
+    let kill = |pid: &&str| {
+        let kill = std::process::Command::new("/bin/kill").arg(pid).output();
+        kill.unwrap().status.success()
+    };
+    let left = commands.lines().filter(kill).count();
+    stopped.expect("stopping never ended").unwrap();
+    assert!(commands.lines().count() > 10, "{commands}");
+    assert_eq!(left, 0, "of {}", commands.lines().count());
+}
+
 #[tokio::test]
 #[ignore = "slow"]
 async fn what_an_agent_left_running_does_not_keep_the_chat_open() {
