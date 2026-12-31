@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Canvas, type SaveState, SaveStatus, useTheme } from "./canvas";
+import { Canvas, useTheme } from "./canvas";
 import { parseDiagram } from "./format";
+import { Banner, Header, type SaveState, SaveStatus, useCanvasControl, ZoomStrip } from "./frame";
 
 export const SCRATCH_KEY = "workspace.diagrams.scratch";
 export const SCRATCH_SAVE_DELAY_MS = 500;
@@ -15,13 +16,18 @@ function storedScratch(): string {
   }
 }
 
-/** One diagram kept in this device's storage, for when no worktree is selected. */
-export function ScratchDiagram() {
+/**
+ * One diagram kept in this device's storage, for when no worktree is selected
+ * (no repository is open, or a pop-out window, which is not told the worktree).
+ * There are no files, so there is no list.
+ */
+export function ScratchDiagram({ visible = true }: { visible?: boolean }) {
   const theme = useTheme();
   const [initial] = useState(storedScratch);
   const [state, setState] = useState<SaveState>("saved");
   const pending = useRef<(() => string) | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const canvas = useCanvasControl();
 
   const flush = useCallback(() => {
     if (timer.current !== null) clearTimeout(timer.current);
@@ -52,34 +58,35 @@ export function ScratchDiagram() {
   useEffect(() => flush, [flush]);
 
   return (
-    <div className="diagrams diagrams-scratch">
-      <aside className="diagrams-files">
-        <div className="diagrams-bar">
-          <span className="diagrams-title">Diagrams</span>
-        </div>
-        <p className="diagrams-note">
-          No worktree is selected, so this is a scratch diagram kept on this device only.
-        </p>
-        <p className="diagrams-note">
-          Select a worktree to save diagrams as files in its <code>diagrams/</code> folder, where
-          git and your agents can see them.
-        </p>
-      </aside>
-      <section className="diagrams-main" aria-label="Scratch diagram">
-        <div className="diagrams-bar">
-          <span className="diagrams-name">Scratch diagram</span>
-          <SaveStatus state={state} savedLabel="Kept on this device" />
-        </div>
-        {state === "error" ? (
-          <div className="diagrams-notice danger" role="alert">
-            <span>
-              The scratch diagram could not be kept: this device's storage is full or unavailable.
-              Select a worktree to save diagrams as files.
-            </span>
+    <div className="dg-root dg-scratch" data-narrow="false" data-list="closed" data-empty="false">
+      <section className="dg-main" aria-label="Scratch diagram">
+        <Header
+          name="Scratch"
+          title="Kept on this device. Open a repository to save diagrams as files."
+          status={<SaveStatus state={state} savedLabel="On this device" />}
+          handle={canvas.handle}
+        />
+        <Banner open={state === "error"} tone="danger">
+          <span>This device's storage is full or unavailable.</span>
+          <div className="dg-banner-btns">
+            <button type="button" className="dg-btn" onClick={flush}>
+              Try again
+            </button>
           </div>
-        ) : null}
-        <div className="diagrams-stage">
-          <Canvas initialText={initial} name="scratch" theme={theme} onChange={onChange} />
+        </Banner>
+        <div className="dg-canvas" data-ready="true">
+          <div className="dg-stage">
+            <Canvas
+              initialText={initial}
+              name="scratch"
+              theme={theme}
+              visible={visible}
+              onChange={onChange}
+              onReady={canvas.onReady}
+              onZoom={canvas.onZoom}
+            />
+          </div>
+          <ZoomStrip handle={canvas.handle} zoom={canvas.zoom} />
         </div>
       </section>
     </div>

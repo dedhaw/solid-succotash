@@ -188,7 +188,7 @@ interface TabKindDef {
 | `agent` | `features/agents/tab.tsx` | agent / chat PR | Old Agents panel in a column (`.ag-placeholder`); `Label` shows status dot + provider id. |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | Whole `Browser` panel (its own inner tabs). |
-| `draw` | `features/diagrams/tab.tsx` | diagrams PR | Whole `DiagramsPanel`. |
+| `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses the selected workspace's diagrams (list, header, banner, zoom strip around Excalidraw). `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
 | `editor` | `features/editor/tab.tsx` | editor PR | **Real.** One tab per file; `ref` names the file (see "Editor tabs" below). No tree: that is the Files tab. |
 
 Facts a `View` can rely on:
@@ -457,7 +457,7 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 | `tools.*` (terminal) | `tl-` | `features/terminal/*` | View fades in; cursor blinks (xterm's own) | Lines fading in one by one and the typed-command replay: the prototype's fake output, not for a real terminal |
 | `tools.*` (browser) | `tl-` | `features/browser/tab.tsx` | — | All |
 | `editor.*` | `ed-` | `features/editor/*` (`EditorTab.tsx`, `theme.ts`, `editor.css`) | Header status word cross-fade; changed-on-disk banner folds in and shakes on a refused save; flash on lines written from disk; change bars in the gutter; dirty dot on the tab; tray / pill clearance | Gutter marks for unsaved edits (bars show the diff against HEAD as last saved); click a line number to select the line |
-| `diagrams.*` | `dg-` | `features/diagrams/tab.tsx` | — | All |
+| `diagrams.*` | `dg-` | `features/diagrams/*` (`diagrams.css`) | List rows (rise in, collapse out, rename shake, hover actions); narrow list slides over; save word fades between states; banner slides down; title and canvas fade on switching; menus pop | The stand-in canvas itself (shapes scaling in, `dg-in`'s scale): the canvas is Excalidraw, which only fades in |
 
 ## Commands and keys
 

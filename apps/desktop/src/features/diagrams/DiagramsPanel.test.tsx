@@ -1,24 +1,50 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useEffect } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
+import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { resetDaemon } from "../../lib/daemon";
-import type { DiagramCanvasProps } from "./DiagramCanvas";
+import type { CanvasHandle, DiagramCanvasProps } from "./DiagramCanvas";
 import { DiagramsPanel } from "./DiagramsPanel";
+import { openDiagram, refToFile } from "./ref";
 import { SCRATCH_KEY } from "./ScratchDiagram";
+import tabKind from "./tab";
+
+/** What the frame asked of the canvas: the zoom strip and Export go through this. */
+const handle = vi.hoisted(() => ({
+  zoomBy: vi.fn(),
+  fit: vi.fn(),
+  exportAs: vi.fn(),
+}));
 
 // Excalidraw needs a real canvas; the panel only relies on this small contract.
 vi.mock("./DiagramCanvas", () => ({
-  default: ({ initialText, name, onChange }: DiagramCanvasProps) => (
-    <textarea
-      aria-label={`Drawing ${name}`}
-      defaultValue={initialText}
-      onChange={(event) => {
-        const text = event.target.value;
-        onChange(() => text);
-      }}
-    />
-  ),
+  default: function FakeCanvas({
+    initialText,
+    name,
+    onChange,
+    onReady,
+    onZoom,
+  }: DiagramCanvasProps) {
+    // biome-ignore lint/correctness/useExhaustiveDependencies: as the real canvas, it reports once.
+    useEffect(() => {
+      onReady?.(handle as CanvasHandle);
+      onZoom?.(80);
+      return () => onReady?.(null);
+    }, []);
+    return (
+      <textarea
+        aria-label={`Drawing ${name}`}
+        defaultValue={initialText}
+        onChange={(event) => {
+          const text = event.target.value;
+          onChange(() => text);
+        }}
+      />
+    );
+  },
 }));
 
 interface Call {
@@ -84,6 +110,18 @@ function fakeDaemon(initial: Record<string, string> = {}) {
       files.set(name, { content: "", at: clock });
       return { json: { name, path: body?.path, kind: "file", size: 0, symlink: false } };
     },
+    "POST /api/fs/rename": ({ body }) => {
+      const from = nameOf(body?.from);
+      const to = nameOf(body?.to);
+      const file = files.get(from);
+      if (!file) return { status: 404, json: { code: "not_found", message: "no such file" } };
+      if (files.has(to)) {
+        return { status: 400, json: { code: "invalid", message: `${body?.to} already exists` } };
+      }
+      files.delete(from);
+      files.set(to, file);
+      return { json: {} };
+    },
     "DELETE /api/fs/file": ({ query }) => {
       files.delete(nameOf(query.path));
       return { status: 204 };
@@ -123,10 +161,22 @@ function fakeDaemon(initial: Record<string, string> = {}) {
 }
 
 const SAVE_WAIT = { timeout: 3000 };
+const CONFLICT = "This diagram changed on disk while you were editing.";
+
+const toasts = () => useOverlays.getState().toasts.map((toast) => toast.text);
+const status = () => screen.getByRole("status");
+const drawing = (name: string) => screen.findByRole("textbox", { name: `Drawing ${name}` });
 
 beforeEach(async () => {
   await resetDaemon();
+  resetWorkspace();
+  useOverlays.setState({ toasts: [], confirm: null });
+  for (const spy of Object.values(handle)) spy.mockReset();
   useShell.setState({ activeWorktree: ROOT, activeMain: "diagrams" });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("DiagramsPanel with a worktree", () => {
@@ -141,7 +191,7 @@ describe("DiagramsPanel with a worktree", () => {
     expect(await screen.findByRole("button", { name: "auth" })).toBeInTheDocument();
   });
 
-  it("lists the .excalidraw files of the worktree's diagrams folder", async () => {
+  it("lists the folder's .excalidraw files and opens the first", async () => {
     const daemon = fakeDaemon({
       "auth.excalidraw": scene("auth"),
       "billing.excalidraw": scene("b"),
@@ -156,17 +206,26 @@ describe("DiagramsPanel with a worktree", () => {
       root: ROOT,
       path: "diagrams",
     });
+
+    expect(await drawing("auth")).toHaveValue(scene("auth"));
+    expect(within(list).getByRole("button", { name: "auth" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(status()).toHaveTextContent("Saved");
   });
 
-  it("treats a missing diagrams folder as no diagrams", async () => {
+  it("with no diagrams offers only to make one", async () => {
     const daemon = fakeDaemon();
     daemon.overrides["GET /api/fs/tree"] = () => ({
       status: 404,
       json: { code: "not_found", message: "diagrams does not exist" },
     });
     render(<DiagramsPanel />);
-    expect(await screen.findByText(/No diagrams yet/)).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "New diagram" })).toHaveLength(2);
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "New diagram" })).toHaveLength(2),
+    );
+    expect(screen.queryByRole("button", { name: "Export" })).not.toBeInTheDocument();
   });
 
   it("says why the list could not be loaded", async () => {
@@ -181,57 +240,82 @@ describe("DiagramsPanel with a worktree", () => {
     );
   });
 
-  it("creates a named diagram and opens it", async () => {
+  it("makes an untitled diagram, opens it and asks for its name on the row", async () => {
     const user = userEvent.setup();
-    const daemon = fakeDaemon();
+    const daemon = fakeDaemon({ "untitled-1.excalidraw": scene("one") });
     render(<DiagramsPanel />);
-    await screen.findByText(/No diagrams yet/);
+    await drawing("untitled-1");
 
-    await user.click(screen.getAllByRole("button", { name: "New diagram" })[0] as HTMLElement);
-    const input = screen.getByRole("textbox", { name: "New diagram name" });
+    await user.click(screen.getByRole("button", { name: "New diagram" }));
+    const input = await screen.findByRole("textbox", { name: "New name for untitled-2" });
+    expect(daemon.sent("POST", "/api/fs/create")[0]?.body).toEqual({
+      root: ROOT,
+      path: "diagrams/untitled-2.excalidraw",
+      kind: "file",
+    });
+    const written = daemon.files.get("untitled-2.excalidraw")?.content ?? "";
+    expect(JSON.parse(written)).toMatchObject({ type: "excalidraw", version: 2, elements: [] });
+    expect(await drawing("untitled-2")).toBeInTheDocument();
+    expect(input).toHaveFocus();
 
+    // A name that would leave the folder is refused: the field shakes and stays.
+    await user.clear(input);
     await user.type(input, "../escape{Enter}");
-    expect(screen.getByRole("alert")).toHaveTextContent(/cannot contain/);
-    expect(daemon.sent("POST", "/api/fs/create")).toHaveLength(0);
+    await waitFor(() => expect(input).toHaveClass("dg-bad"));
+    expect(daemon.sent("POST", "/api/fs/rename")).toHaveLength(0);
 
     await user.clear(input);
     await user.type(input, "Checkout flow{Enter}");
-
-    expect(
-      await screen.findByRole("textbox", { name: "Drawing Checkout flow" }),
-    ).toBeInTheDocument();
-    expect(daemon.sent("POST", "/api/fs/create")[0]?.body).toEqual({
+    expect(await drawing("Checkout flow")).toBeInTheDocument();
+    expect(daemon.sent("POST", "/api/fs/rename")[0]?.body).toEqual({
       root: ROOT,
-      path: "diagrams/Checkout flow.excalidraw",
-      kind: "file",
+      from: "diagrams/untitled-2.excalidraw",
+      to: "diagrams/Checkout flow.excalidraw",
     });
-    const written = daemon.files.get("Checkout flow.excalidraw")?.content ?? "";
-    expect(JSON.parse(written)).toMatchObject({ type: "excalidraw", version: 2, elements: [] });
-    expect(screen.getByRole("button", { name: "Checkout flow" })).toHaveAttribute(
-      "aria-current",
-      "true",
-    );
+    const row = screen.getByRole("button", { name: "Checkout flow" });
+    expect(row).toHaveAttribute("aria-current", "true");
+    expect(row).toHaveFocus();
+    expect(screen.queryByRole("textbox", { name: /New name/ })).not.toBeInTheDocument();
   });
 
-  it("shows the daemon's reason when the name is taken", async () => {
+  it("renames from the row, refusing a name that is taken", async () => {
     const user = userEvent.setup();
-    fakeDaemon({ "auth.excalidraw": scene("auth") });
+    const daemon = fakeDaemon({
+      "auth.excalidraw": scene("auth"),
+      "billing.excalidraw": scene("b"),
+    });
     render(<DiagramsPanel />);
-    await screen.findByRole("button", { name: "auth" });
+    await drawing("auth");
 
-    await user.click(screen.getAllByRole("button", { name: "New diagram" })[0] as HTMLElement);
-    await user.type(screen.getByRole("textbox", { name: "New diagram name" }), "auth{Enter}");
-    expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
+    await user.click(screen.getByRole("button", { name: "Rename billing" }));
+    const input = screen.getByRole("textbox", { name: "New name for billing" });
+    await user.clear(input);
+    await user.type(input, "Auth{Enter}");
+    await waitFor(() => expect(input).toHaveClass("dg-bad"));
+    expect(daemon.sent("POST", "/api/fs/rename")).toHaveLength(0);
+
+    // Escape leaves the name as it was.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: /New name/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "billing" })).toHaveFocus();
+    expect(daemon.files.has("billing.excalidraw")).toBe(true);
+
+    // A double click on a row renames it too.
+    await user.dblClick(screen.getByRole("button", { name: "billing" }));
+    const again = screen.getByRole("textbox", { name: "New name for billing" });
+    await user.clear(again);
+    await user.type(again, "payments{Enter}");
+    expect(await screen.findByRole("button", { name: "payments" })).toBeInTheDocument();
+    expect(daemon.files.has("payments.excalidraw")).toBe(true);
+    // The double click opened it first, as in the prototype; the header follows the new name.
+    expect(await drawing("payments")).toHaveValue(scene("b"));
   });
 
   it("opens a diagram, and explains one that is not a diagram", async () => {
     const user = userEvent.setup();
     fakeDaemon({ "auth.excalidraw": scene("auth"), "broken.excalidraw": "{oops" });
     render(<DiagramsPanel />);
-
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    expect(await screen.findByRole("textbox", { name: "Drawing auth" })).toHaveValue(scene("auth"));
-    expect(screen.getByRole("status")).toHaveTextContent("Saved");
+    expect(await drawing("auth")).toHaveValue(scene("auth"));
 
     await user.click(screen.getByRole("button", { name: "broken" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -240,7 +324,6 @@ describe("DiagramsPanel with a worktree", () => {
   });
 
   it("refuses to open a file over the size cap, readably", async () => {
-    const user = userEvent.setup();
     const daemon = fakeDaemon({ "huge.excalidraw": scene("huge") });
     daemon.overrides["GET /api/fs/tree"] = () => ({
       json: {
@@ -251,7 +334,6 @@ describe("DiagramsPanel with a worktree", () => {
     });
     render(<DiagramsPanel />);
 
-    await user.click(await screen.findByRole("button", { name: "huge" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/7\.0 MB.*over 5\.0 MB/);
     expect(daemon.sent("GET", "/api/fs/file")).toHaveLength(0);
   });
@@ -260,15 +342,14 @@ describe("DiagramsPanel with a worktree", () => {
     const user = userEvent.setup();
     const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    const canvas = await screen.findByRole("textbox", { name: "Drawing auth" });
+    const canvas = await drawing("auth");
 
     await user.type(canvas, "abc");
-    expect(screen.getByRole("status")).toHaveTextContent("Edited");
+    await waitFor(() => expect(status()).toHaveTextContent("Edited"));
     expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
 
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"), SAVE_WAIT);
-    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(1);
+    await waitFor(() => expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(1), SAVE_WAIT);
+    await waitFor(() => expect(status()).toHaveTextContent("Saved"), SAVE_WAIT);
     expect(daemon.sent("PUT", "/api/fs/file")[0]?.body).toEqual({
       root: ROOT,
       path: "diagrams/auth.excalidraw",
@@ -289,11 +370,10 @@ describe("DiagramsPanel with a worktree", () => {
       "billing.excalidraw": scene("b"),
     });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    await user.type(await screen.findByRole("textbox", { name: "Drawing auth" }), "!");
+    await user.type(await drawing("auth"), "!");
 
     await user.click(screen.getByRole("button", { name: "billing" }));
-    expect(await screen.findByRole("textbox", { name: "Drawing billing" })).toBeInTheDocument();
+    expect(await drawing("billing")).toBeInTheDocument();
     expect(daemon.files.get("auth.excalidraw")?.content).toBe(`${scene("auth")}!`);
   });
 
@@ -301,8 +381,7 @@ describe("DiagramsPanel with a worktree", () => {
     const user = userEvent.setup();
     const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    await user.type(await screen.findByRole("textbox", { name: "Drawing auth" }), "!");
+    await user.type(await drawing("auth"), "!");
 
     act(() => useShell.getState().setActiveWorktree("/repo/other"));
     await waitFor(() => expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(1));
@@ -316,18 +395,20 @@ describe("DiagramsPanel with a worktree", () => {
     const user = userEvent.setup();
     const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    const canvas = await screen.findByRole("textbox", { name: "Drawing auth" });
+    const canvas = await drawing("auth");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     daemon.editOnDisk("auth.excalidraw", scene("agent"));
     await user.type(canvas, "!");
 
     const alert = await screen.findByRole("alert", {}, SAVE_WAIT);
-    expect(alert).toHaveTextContent(/auth changed on disk/);
+    expect(alert).toHaveTextContent(CONFLICT);
+    expect(alert.closest(".dg-banner-wrap")).toHaveAttribute("data-open", "true");
+    await waitFor(() => expect(status()).toHaveTextContent("Not saved"));
     expect(daemon.files.get("auth.excalidraw")?.content).toBe(scene("agent"));
 
     await user.click(within(alert).getByRole("button", { name: "Overwrite" }));
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+    await waitFor(() => expect(status()).toHaveTextContent("Saved"));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(daemon.files.get("auth.excalidraw")?.content).toBe(`${scene("auth")}!`);
     const puts = daemon.sent("PUT", "/api/fs/file");
@@ -338,27 +419,42 @@ describe("DiagramsPanel with a worktree", () => {
     const user = userEvent.setup();
     const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    const canvas = await screen.findByRole("textbox", { name: "Drawing auth" });
+    const canvas = await drawing("auth");
 
     daemon.editOnDisk("auth.excalidraw", scene("agent"));
     await user.type(canvas, "!");
     const alert = await screen.findByRole("alert", {}, SAVE_WAIT);
 
     await user.click(within(alert).getByRole("button", { name: "Reload from disk" }));
-    await waitFor(() =>
-      expect(screen.getByRole("textbox", { name: "Drawing auth" })).toHaveValue(scene("agent")),
-    );
+    await waitFor(async () => expect(await drawing("auth")).toHaveValue(scene("agent")));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(daemon.files.get("auth.excalidraw")?.content).toBe(scene("agent"));
+  });
+
+  it("asks at once when the file changes under edits that are not saved yet", async () => {
+    const user = userEvent.setup();
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    const canvas = await drawing("auth");
+
+    await user.type(canvas, "!");
+    daemon.editOnDisk("auth.excalidraw", scene("agent"));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(CONFLICT);
+    // Nothing was written over the agent's version, and nothing will be until the user chooses.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+    expect(canvas).toHaveValue(`${scene("auth")}!`);
   });
 
   it("shows a failed save and can try again", async () => {
     const user = userEvent.setup();
     const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    const canvas = await screen.findByRole("textbox", { name: "Drawing auth" });
+    const canvas = await drawing("auth");
 
     daemon.overrides["PUT /api/fs/file"] = () => ({
       status: 500,
@@ -366,87 +462,312 @@ describe("DiagramsPanel with a worktree", () => {
     });
     await user.type(canvas, "!");
     const alert = await screen.findByRole("alert", {}, SAVE_WAIT);
-    expect(alert).toHaveTextContent("Not saved: disk full");
+    expect(alert).toHaveTextContent("disk full");
+    await waitFor(() => expect(status()).toHaveTextContent("Not saved"));
 
     delete daemon.overrides["PUT /api/fs/file"];
     await user.click(within(alert).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
+    await waitFor(() => expect(status()).toHaveTextContent("Saved"));
     expect(daemon.files.get("auth.excalidraw")?.content).toBe(`${scene("auth")}!`);
   });
 
-  it("picks up a diagram an agent rewrote, when the window gets focus again", async () => {
-    const user = userEvent.setup();
+  it("shows what an agent rewrote, without asking, when nothing is unsaved", async () => {
     const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    await screen.findByRole("textbox", { name: "Drawing auth" });
+    await drawing("auth");
 
     daemon.editOnDisk("auth.excalidraw", scene("agent"));
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-    await waitFor(() =>
-      expect(screen.getByRole("textbox", { name: "Drawing auth" })).toHaveValue(scene("agent")),
-    );
+    await waitFor(async () => expect(await drawing("auth")).toHaveValue(scene("agent")));
+    await waitFor(() => expect(status()).toHaveTextContent("Updated from disk"));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+    // After a moment the header is back to "Saved".
+    await waitFor(() => expect(status()).toHaveTextContent("Saved"), SAVE_WAIT);
   });
 
-  it("deletes a diagram after asking", async () => {
-    const user = userEvent.setup();
+  it("notices a rewrite while the tab stays in front", async () => {
     const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
     render(<DiagramsPanel />);
-    await user.click(await screen.findByRole("button", { name: "auth" }));
-    await screen.findByRole("textbox", { name: "Drawing auth" });
+    await drawing("auth");
+
+    daemon.editOnDisk("auth.excalidraw", scene("agent"));
+    await waitFor(async () => expect(await drawing("auth")).toHaveValue(scene("agent")), {
+      timeout: 5000,
+    });
+  }, 8000);
+
+  it("deletes a diagram after asking on its row, and opens the next one", async () => {
+    const user = userEvent.setup();
+    const daemon = fakeDaemon({
+      "auth.excalidraw": scene("auth"),
+      "billing.excalidraw": scene("b"),
+    });
+    render(<DiagramsPanel />);
+    await drawing("auth");
 
     await user.click(screen.getByRole("button", { name: "Delete auth" }));
+    const question = screen.getByRole("group", { name: "Delete auth?" });
+    expect(within(question).getByRole("button", { name: "No" })).toHaveFocus();
     expect(daemon.sent("DELETE", "/api/fs/file")).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "Delete" }));
 
-    expect(await screen.findByText(/No diagrams yet/)).toBeInTheDocument();
+    await user.click(within(question).getByRole("button", { name: "No" }));
+    expect(screen.queryByRole("group", { name: "Delete auth?" })).not.toBeInTheDocument();
+    expect(daemon.files.has("auth.excalidraw")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Delete auth" }));
+    await user.click(screen.getByRole("button", { name: "Yes" }));
+
+    expect(await drawing("billing")).toBeInTheDocument();
     expect(daemon.sent("DELETE", "/api/fs/file")[0]?.query).toEqual({
       root: ROOT,
       path: "diagrams/auth.excalidraw",
     });
     expect(screen.queryByRole("textbox", { name: "Drawing auth" })).not.toBeInTheDocument();
+    // The row collapses, then goes.
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "auth" })).not.toBeInTheDocument(),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Delete billing" }));
+    await user.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "New diagram" })).toHaveLength(2),
+    );
+  });
+
+  it("zooms and fits the canvas from the zoom strip", async () => {
+    const user = userEvent.setup();
+    fakeDaemon({ "auth.excalidraw": scene("auth") });
+    render(<DiagramsPanel />);
+    await drawing("auth");
+
+    // The percentage is the canvas's own zoom, not a number kept here.
+    const fit = await screen.findByRole("button", { name: "Fit to view" });
+    expect(fit).toHaveTextContent("80%");
+
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(handle.zoomBy).toHaveBeenLastCalledWith(1.25);
+    await user.click(screen.getByRole("button", { name: "Zoom out" }));
+    expect(handle.zoomBy).toHaveBeenLastCalledWith(0.8);
+    await user.click(fit);
+    expect(handle.fit).toHaveBeenCalledTimes(1);
+  });
+
+  it("exports the drawing as an image from the header", async () => {
+    const user = userEvent.setup();
+    fakeDaemon({ "auth.excalidraw": scene("auth") });
+    const createObjectURL = vi.fn(() => "blob:diagram");
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
+    const saved: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      saved.push(this.download);
+    });
+    render(<DiagramsPanel />);
+    await drawing("auth");
+
+    const blob = new Blob(["png"], { type: "image/png" });
+    handle.exportAs.mockResolvedValueOnce(blob);
+    await user.click(screen.getByRole("button", { name: "Export" }));
+    expect(screen.getByRole("menuitem", { name: "Export as PNG" })).toHaveFocus();
+    await user.click(screen.getByRole("menuitem", { name: "Export as PNG" }));
+
+    await waitFor(() => expect(toasts()).toContain("Exported auth.png"));
+    expect(handle.exportAs).toHaveBeenCalledWith("png");
+    expect(createObjectURL).toHaveBeenCalledWith(blob);
+    expect(saved).toEqual(["auth.png"]);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    // An empty drawing has nothing to export.
+    handle.exportAs.mockResolvedValueOnce(null);
+    await user.click(screen.getByRole("button", { name: "Export" }));
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Export as SVG" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(toasts()).toContain("Nothing to export"));
+    expect(handle.exportAs).toHaveBeenLastCalledWith("svg");
+    expect(saved).toHaveLength(1);
+    click.mockRestore();
+  });
+
+  it("hides the list in a narrow pane and brings it back from the header", async () => {
+    const user = userEvent.setup();
+    fakeDaemon({ "auth.excalidraw": scene("auth"), "billing.excalidraw": scene("b") });
+    // The pane's own width decides, whatever the window's is.
+    const observed: { resize: (width: number) => void }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          if (!target.classList.contains("dg-root")) return;
+          observed.push({
+            resize: (width) =>
+              this.callback(
+                [{ contentRect: { width } } as ResizeObserverEntry],
+                this as unknown as ResizeObserver,
+              ),
+          });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const { container } = render(<DiagramsPanel />);
+    await drawing("auth");
+    const root = container.querySelector(".dg-root") as HTMLElement;
+    const list = screen.getByRole("complementary", { name: "Diagrams" });
+    expect(root).toHaveAttribute("data-narrow", "false");
+    expect(list).not.toHaveAttribute("inert");
+
+    act(() => observed.at(-1)?.resize(420));
+    expect(root).toHaveAttribute("data-narrow", "true");
+    expect(root).toHaveAttribute("data-list", "closed");
+    expect(list).toHaveAttribute("inert");
+
+    const toggle = screen.getByRole("button", { name: "Show diagrams" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(root).toHaveAttribute("data-list", "open");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(list).not.toHaveAttribute("inert");
+
+    // Picking a diagram puts the list away again.
+    await user.click(screen.getByRole("button", { name: "billing" }));
+    expect(await drawing("billing")).toBeInTheDocument();
+    expect(root).toHaveAttribute("data-list", "closed");
+
+    act(() => observed.at(-1)?.resize(900));
+    expect(root).toHaveAttribute("data-narrow", "false");
+    expect(list).not.toHaveAttribute("inert");
+  });
+});
+
+/** The tab's view, fed the tab from the store as the stage does. */
+function Tab() {
+  const View = tabKind.View;
+  const tab = useWorkspace((state) => state.panes[0]?.tabs[0]);
+  return tab ? <View tab={tab} paneId="p1" visible focused /> : null;
+}
+
+describe("the Diagrams tab", () => {
+  const tabOf = () => useWorkspace.getState().panes[0]?.tabs[0];
+
+  function openTab(ref?: string) {
+    const tab = { id: "t1", kind: "draw" as const, ...(ref ? { ref } : {}) };
+    useWorkspace.setState({
+      tree: { type: "pane", id: "p1" },
+      layout: "single",
+      panes: [{ id: "p1", tabs: [tab], active: "t1" }],
+      focusedPane: "p1",
+    });
+  }
+
+  it("is one tab for all of a workspace's diagrams", () => {
+    expect(tabKind).toMatchObject({ kind: "draw", feature: "diagrams", label: "Diagrams" });
+  });
+
+  it("opens the diagram its ref names, and keeps the ref on the one shown", async () => {
+    const user = userEvent.setup();
+    fakeDaemon({ "auth.excalidraw": scene("auth"), "billing.excalidraw": scene("b") });
+    openTab("diagrams/billing.excalidraw");
+    render(<Tab />);
+
+    expect(await drawing("billing")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "auth" }));
+    expect(await drawing("auth")).toBeInTheDocument();
+    expect(tabOf()?.ref).toBe("diagrams/auth.excalidraw");
+  });
+
+  it("records the first diagram when the tab had none, and a rename", async () => {
+    const user = userEvent.setup();
+    fakeDaemon({ "auth.excalidraw": scene("auth") });
+    openTab();
+    render(<Tab />);
+
+    await drawing("auth");
+    expect(tabOf()?.ref).toBe("diagrams/auth.excalidraw");
+
+    await user.click(screen.getByRole("button", { name: "Rename auth" }));
+    const input = screen.getByRole("textbox", { name: "New name for auth" });
+    await user.clear(input);
+    await user.type(input, "login{Enter}");
+    expect(await drawing("login")).toBeInTheDocument();
+    expect(tabOf()?.ref).toBe("diagrams/login.excalidraw");
+  });
+
+  it("falls back to the first diagram when the ref's file is not in this workspace", async () => {
+    fakeDaemon({ "auth.excalidraw": scene("auth") });
+    openTab("diagrams/elsewhere.excalidraw");
+    render(<Tab />);
+    await drawing("auth");
+    expect(tabOf()?.ref).toBe("diagrams/auth.excalidraw");
+  });
+
+  it("shows another diagram when it is pointed at one from outside", async () => {
+    fakeDaemon({ "auth.excalidraw": scene("auth"), "billing.excalidraw": scene("b") });
+    openTab();
+    render(<Tab />);
+    await drawing("auth");
+
+    // What a file list or an agent's "Wrote diagrams/…" calls.
+    act(() => openDiagram(`${ROOT}/diagrams/billing.excalidraw`));
+    expect(await drawing("billing")).toBeInTheDocument();
+    expect(useWorkspace.getState().panes).toHaveLength(1);
+    expect(useWorkspace.getState().panes[0]?.tabs).toHaveLength(1);
+  });
+
+  it("reads a ref as a file name inside diagrams/ and nothing else", () => {
+    expect(refToFile("diagrams/auth.excalidraw")).toBe("auth.excalidraw");
+    expect(refToFile("auth.excalidraw")).toBe("auth.excalidraw");
+    expect(refToFile("src/main.rs")).toBeNull();
+    expect(refToFile("diagrams/.excalidraw")).toBeNull();
+    expect(refToFile(undefined)).toBeNull();
   });
 });
 
 describe("DiagramsPanel without a worktree", () => {
   beforeEach(() => useShell.setState({ activeWorktree: null }));
 
-  it("keeps a scratch diagram on this device and says how to get files", async () => {
+  it("keeps a scratch diagram on this device, with no list", async () => {
     const user = userEvent.setup();
     const daemon = fakeDaemon();
     const { unmount } = render(<DiagramsPanel />);
 
-    expect(screen.getByText(/No worktree is selected/)).toBeInTheDocument();
-    expect(screen.getByText(/Select a worktree to save diagrams as files/)).toBeInTheDocument();
-    const canvas = await screen.findByRole("textbox", { name: "Drawing scratch" });
+    expect(screen.queryByRole("complementary", { name: "Diagrams" })).not.toBeInTheDocument();
+    expect(screen.getByText("Scratch")).toBeInTheDocument();
+    expect(status()).toHaveTextContent("On this device");
+    const canvas = await drawing("scratch");
     expect(canvas).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Export" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Zoom in" })).toBeInTheDocument();
 
     await user.type(canvas, scene("scratch").replace(/[{[]/g, "$&$&"));
     await waitFor(
       () => expect(localStorage.getItem(SCRATCH_KEY)).toBe(scene("scratch")),
       SAVE_WAIT,
     );
-    expect(screen.getByRole("status")).toHaveTextContent("Kept on this device");
+    await waitFor(() => expect(status()).toHaveTextContent("On this device"));
     expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+    expect(daemon.sent("GET", "/api/fs/tree")).toHaveLength(0);
 
     unmount();
     render(<DiagramsPanel />);
-    expect(await screen.findByRole("textbox", { name: "Drawing scratch" })).toHaveValue(
-      scene("scratch"),
-    );
+    expect(await drawing("scratch")).toHaveValue(scene("scratch"));
   });
 
   it("writes the last scratch edit when a worktree is selected", async () => {
     const user = userEvent.setup();
     fakeDaemon();
     render(<DiagramsPanel />);
-    await user.type(await screen.findByRole("textbox", { name: "Drawing scratch" }), "x");
+    await user.type(await drawing("scratch"), "x");
 
     act(() => useShell.getState().setActiveWorktree(ROOT));
     expect(localStorage.getItem(SCRATCH_KEY)).toBe("x");
-    expect(await screen.findByText(/No diagrams yet/)).toBeInTheDocument();
+    expect(await screen.findByRole("list", { name: "Diagram files" })).toBeInTheDocument();
   });
 });
