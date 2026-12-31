@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonEvent } from "../../lib/events";
 import type { ChatItem, ChatSession, ChatTranscript } from "./chat";
 import type { Provider } from "./types";
@@ -204,6 +204,106 @@ describe("watchChat", () => {
     await settle();
     expect(onError).toHaveBeenCalledWith(failure);
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("watchChat, when a fetch fails", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  /** Lets settled fetches run their callbacks, without moving the clock. */
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+
+  it("fetches again, waiting longer each time, until it works", async () => {
+    api.mockRejectedValueOnce(new Error("offline"));
+    api.mockRejectedValueOnce(new Error("offline"));
+    api.mockResolvedValueOnce(transcript({ seq: 3 }, [user, answer]));
+    const seen: (ChatTranscript | null)[] = [];
+    const onError = vi.fn();
+    const stop = chat.watchChat("c1", (next) => seen.push(next), onError);
+    await flush();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // What arrives meanwhile is kept for the fetch that works.
+    deliver(deltaEvent(4, "king"));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(api).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api).toHaveBeenCalledTimes(2);
+    // The second wait is twice the first.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(api).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.items[1]).toMatchObject({ text: "Looking" });
+
+    // It worked: nothing more is fetched.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it("does not ask again for a chat the daemon does not have", async () => {
+    api.mockRejectedValueOnce(Object.assign(new Error("no such chat"), { code: "not_found" }));
+    const onError = vi.fn();
+    chat.watchChat("nope", vi.fn(), onError);
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops trying once it is stopped, the chat is removed, or a newer fetch starts", async () => {
+    api.mockRejectedValue(new Error("offline"));
+    const stop = chat.watchChat("c1", vi.fn());
+    await flush();
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(1);
+
+    api.mockClear();
+    const seen: (ChatTranscript | null)[] = [];
+    chat.watchChat("c1", (next) => seen.push(next));
+    await flush();
+    deliver(event("removed", { id: "c1" }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([null]);
+
+    // A reconnect starts a new fetch: the old one's retry is not also run.
+    api.mockClear();
+    const stopThird = chat.watchChat("c1", vi.fn());
+    await flush();
+    api.mockResolvedValue(transcript());
+    deliver({ topic: "connection", kind: "open", payload: {}, ts_ms: 0 });
+    await flush();
+    expect(api).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api).toHaveBeenCalledTimes(2);
+    stopThird();
+  });
+
+  it("keeps a bounded number of events while it waits, and fetches again over the gap", async () => {
+    let resolve: (value: ChatTranscript) => void = () => {};
+    api.mockReturnValueOnce(new Promise<ChatTranscript>((r) => (resolve = r)));
+    const seen: (ChatTranscript | null)[] = [];
+    const stop = chat.watchChat("c1", (next) => seen.push(next));
+    // Other chats' events are not kept at all.
+    for (let seq = 1; seq <= 5000; seq += 1) deliver(itemEvent(seq, answer, "other"));
+    for (let seq = 3; seq <= 2503; seq += 1) deliver(deltaEvent(seq, "."));
+    // The oldest were dropped, so the snapshot does not join up with the rest.
+    api.mockResolvedValueOnce(transcript({ seq: 2503 }, [user, answer]));
+    resolve(transcript({ seq: 2 }, [user, answer]));
+    await flush();
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.session.seq).toBe(2503);
+    stop();
   });
 });
 

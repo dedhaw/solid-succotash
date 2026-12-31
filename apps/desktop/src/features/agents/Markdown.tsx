@@ -52,7 +52,12 @@ export type Block =
   /** A whole HTML page written straight into the text. */
   | { type: "page"; text: string; closed: boolean };
 
-const FENCE = /^\s{0,3}(```+|~~~+)\s*([^\s`]*)\s*$/;
+/**
+ * The line that opens a fence. The first word after the marks is the
+ * language; the rest of the line (```` ```ts title="a.ts" ````) is allowed
+ * and not used.
+ */
+const FENCE = /^\s{0,3}(```+|~~~+)[ \t]*([^\s`]*)(?:[ \t]+[^`]*)?$/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*)$/;
 const BULLET = /^(\s*)[-*+](\s+)(.*)$/;
 const NUMBER = /^(\s*)(\d{1,9})[.)](\s+)(.*)$/;
@@ -220,16 +225,19 @@ export function parseBlocks(source: string, nesting = 0): Block[] {
     }
     if (line.trimStart().startsWith("<!--")) {
       // A comment is for whoever reads the source, not for the reader here.
-      flush();
-      for (; index < lines.length; index += 1) {
-        if ((lines[index] ?? "").includes("-->")) break;
+      let end = index;
+      while (end < lines.length && !(lines[end] ?? "").includes("-->")) end += 1;
+      // One that is never closed is not a comment: it is text like any other.
+      if (end < lines.length) {
+        flush();
+        index = end;
+        const after = (lines[index] ?? "").split("-->").slice(1).join("-->");
+        if (after.trim()) {
+          lines[index] = after;
+          index -= 1;
+        }
+        continue;
       }
-      const after = (lines[index] ?? "").split("-->").slice(1).join("-->");
-      if (after.trim()) {
-        lines[index] = after;
-        index -= 1;
-      }
-      continue;
     }
     if (PAGE.test(line)) {
       flush();
@@ -365,10 +373,15 @@ const INLINE = [
   /(?<tick>`+)(?<code>[^`]|[^`][\s\S]*?[^`])\k<tick>(?!`)/,
   /!\[(?<alt>[^\]]*)\]\((?<src>[^)\s]+)(?:\s+"[^"]*")?\)/,
   /\[(?<label>(?:!\[[^\]]*\]\([^)]*\)|[^\]])+)\]\((?<href>[^)\s]+)(?:\s+"[^"]*")?\)/,
+  /\*\*\*(?<both>[^*\s](?:[^*]*?[^*\s])?)\*\*\*(?!\*)/,
   /\*\*(?<bold>(?:[^*]|\*(?!\*))+?)\*\*/,
   /\*(?<em>[^*\s][^*]*?)\*/,
+  // Underscores mark emphasis only around whole words: `snake_case_name` and
+  // `pkg/__init__.py` are names, not emphasis.
+  /(?<![\w/.\\-])__(?<ubold>[^_\s](?:(?:[^_]|_(?!_))*?[^_\s])?)__(?![\w/]|[.-]\w)/,
+  /(?<![\w/.\\-])_(?<uem>[^_\s](?:[^_]*?[^_\s])?)_(?![\w/]|[.-]\w)/,
   /~~(?<strike>[^~]+?)~~/,
-  /(?<comment><!--[\s\S]*?(?:-->|$))/,
+  /(?<comment><!--[\s\S]*?-->)/,
   /<(?<auto>https?:\/\/[^\s<>]+)>/,
   /(?<url>\bhttps?:\/\/[^\s<>`"']+)/,
   /<(?<close>\/)?(?<tag>[a-zA-Z][a-zA-Z0-9]*)(?<attrs>(?:\s[^<>]*)?)>/,
@@ -482,10 +495,16 @@ function inline(text: string, keyBase: string, context: RichContext, depth = 0):
       } else {
         out.push(match[0]);
       }
-    } else if (groups.bold !== undefined) {
-      out.push(<strong key={key}>{nested(groups.bold, key)}</strong>);
-    } else if (groups.em !== undefined) {
-      out.push(<em key={key}>{nested(groups.em, key)}</em>);
+    } else if (groups.both !== undefined) {
+      out.push(
+        <strong key={key}>
+          <em>{nested(groups.both, key)}</em>
+        </strong>,
+      );
+    } else if (groups.bold !== undefined || groups.ubold !== undefined) {
+      out.push(<strong key={key}>{nested(groups.bold ?? groups.ubold ?? "", key)}</strong>);
+    } else if (groups.em !== undefined || groups.uem !== undefined) {
+      out.push(<em key={key}>{nested(groups.em ?? groups.uem ?? "", key)}</em>);
     } else if (groups.strike !== undefined) {
       out.push(<del key={key}>{nested(groups.strike, key)}</del>);
     } else if (groups.comment !== undefined) {
@@ -544,8 +563,13 @@ function inline(text: string, keyBase: string, context: RichContext, depth = 0):
   return out;
 }
 
-/** While text streams in, half a tag at its end (`<a href="htt`) is not shown yet. */
+/**
+ * While text streams in, half a tag at its end (`<a href="htt`) is not shown
+ * yet, and neither is a comment that is still being written.
+ */
 function withoutOpenTag(text: string): string {
+  const comment = text.lastIndexOf("<!--");
+  if (comment >= 0 && !text.includes("-->", comment)) return text.slice(0, comment);
   const open = /<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^<>]*)?$/.exec(text);
   return open && INLINE_TAGS.has((open[1] ?? "").toLowerCase()) ? text.slice(0, open.index) : text;
 }

@@ -795,12 +795,18 @@
   font-weight: 600;
 }
 
+/* What is asked for, all of it: a long command wraps, and a very long one scrolls. */
 .ag-approval-cmd {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: block;
+  max-height: 132px;
+  overflow-x: hidden;
+  overflow-y: auto;
   color: var(--accent);
-  font: 12px var(--font-mono);
+  font: 12px / 1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
 .ag-approval-btns {
