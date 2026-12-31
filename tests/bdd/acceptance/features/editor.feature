@@ -34,10 +34,6 @@ Feature: Editor
     When Sam adds "seen on the phone" to the file "notes.txt" and saves it without a keyboard
     Then Sam still sees "seen on the phone" in the file "notes.txt" of "repo-26" after reloading Workspace
 
-  # FINDING (issue 235, since tabs belong to their workspace): the workspace
-  # goes with its worktree, and every tab in it is dropped, the one with unsaved
-  # text too. Nothing is said and the text is lost.
-  @finding
   Scenario: Dana keeps her unsaved text when its worktree is removed
     Given Dana has the repository "repo-27" in Workspace
     And Dana has a "drafts" worktree of "repo-27" for editor drafts
