@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { setDaemon } from "../../lib/daemon";
+import { subscribe } from "../../lib/events";
 import { TOUCH_QUERY } from "../../lib/touch";
 import { TerminalView } from "./TerminalView";
 import type { XtermHandle, XtermProps } from "./Xterm";
@@ -299,6 +300,34 @@ describe("TerminalView", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     // The replay replaces what was on screen rather than repeating it.
     expect(xterm.calls).toEqual(["reset", "write:before", "reset", "write:before"]);
+  });
+
+  it("leaves a connection that went silent for a new one, without a word to the user", () => {
+    vi.useFakeTimers();
+    const onDisconnect = vi.fn();
+    const stop = subscribe(() => {});
+    render(<TerminalView id="t1" title="zsh" active={false} onDisconnect={onDisconnect} />);
+    const events = () => FakeSocket.instances.filter((one) => one.url.includes("/api/events"));
+    const terminals = () => FakeSocket.instances.filter((one) => one.url.includes("/terminal/"));
+    events()[0]?.accept();
+    events()[0]?.message({ topic: "heartbeat", kind: "beat", payload: {}, ts_ms: 1 });
+    terminals()[0]?.accept();
+    xterm.calls = [];
+
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(terminals()).toHaveLength(2);
+    expect(terminals()[0]?.readyState).toBe(3);
+    // Its end is not a dropped connection, so nothing dials a third time.
+    act(() => vi.advanceTimersByTime(4000));
+    expect(terminals()).toHaveLength(2);
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    terminals()[1]?.accept();
+    terminals()[1]?.output("$ ");
+    expect(xterm.calls).toEqual(["reset", "write:$ "]);
+    act(() => xterm.props?.onInput(new Uint8Array([97])));
+    expect(terminals()[1]?.sent.at(-1)).toEqual(new Uint8Array([97]));
+    stop();
   });
 
   it("closes its connection and stops reconnecting when removed", () => {
