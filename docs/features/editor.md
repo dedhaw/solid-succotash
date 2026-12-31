@@ -265,6 +265,7 @@ a `path` relative to it, `/`-separated. Errors are the usual
 | `DELETE /api/fs/file` | query `root`, `path` | `204` |
 | `POST /api/fs/create` | body `{ root, path, kind: "file"\|"dir" }` | the new entry |
 | `POST /api/fs/rename` | body `{ root, from, to }` | the moved entry |
+| `POST /api/fs/add` | query `root`, `path` (the name included), `replace` (default false); the body is the file's raw bytes, up to 25 MB | `{ path, size, modified_ms }` |
 | `POST /api/fs/drop?name=` | raw bytes of a dropped or pasted file | `{ path, name, size }`: where the daemon kept it |
 
 Status codes:
@@ -276,6 +277,9 @@ Status codes:
 - `409 conflict` (write only): `expected_modified_ms` was sent and the file on
   disk has a different modification time, or is gone. Nothing was written.
   Send the write again without `expected_modified_ms` to overwrite.
+- `409 exists` (add only): the name is taken and `replace` was not set. Nothing
+  was written.
+- `413 too_large` (add and drop only): the body is over 25 MB.
 
 Details worth knowing:
 
@@ -296,9 +300,28 @@ Details worth knowing:
   a temporary file beside the target and renames it into place, and keeps the
   permissions of the file it replaces. Saving through a symlink that stays
   inside the root updates the file it points at.
+- **Add** takes any bytes, text or not, an empty file included. The folder must
+  exist. A folder with that name is never replaced (`400 invalid`), nor is
+  anything in `.git`. With `replace` it follows the same rules as a write.
 - **Delete** removes a folder with everything in it. Deleting a symlink removes
   the link, not its target. `.git` cannot be deleted or renamed, and neither
   can the root.
+
+## Adding files
+
+Drop files on a file tree (the Environment tray's Files tab, or the one beside
+an untitled buffer) to copy them into the worktree. `fileDrop.ts` does it for
+both.
+
+- A drop on a folder goes into it, a drop on a file goes beside it, and a drop
+  anywhere else goes to the top folder. The folder is lit while the files are
+  over it; for the top folder the whole tree is outlined.
+- **Nothing is overwritten without asking.** Files whose names are free are
+  added; for the others one question names them, and Cancel leaves them as
+  they are. The daemon is what refuses, so a file that appeared a moment ago
+  is safe as well.
+- Files of any kind, up to 25 MB each. A dropped folder is not taken, and a
+  message says so. One file that fails does not stop the others.
 
 ## Dropped and pasted files
 
@@ -313,7 +336,7 @@ what the terminal and the agent's text bar call for a drop or a paste.
 - A kept file is removed a week later, the next time something is dropped. A
   picture sent to an agent has been copied by then (docs/features/agents.md,
   "Pictures").
-- This is not a way to add a file to a worktree: nothing is written there.
+- This does not add a file to a worktree; for that see "Adding files".
 
 ## Staying inside the root
 

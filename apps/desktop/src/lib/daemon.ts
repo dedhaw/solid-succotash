@@ -139,7 +139,7 @@ export function onDaemonChange(listener: (target: DaemonTarget) => void): () => 
 
 export interface ApiOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  /** Serialised as JSON. */
+  /** Serialised as JSON. A `Blob` (a `File`) is sent as its bytes. */
   body?: unknown;
   /** Appended as a query string; undefined and null values are skipped. */
   query?: Record<string, string | number | boolean | null | undefined>;
@@ -178,12 +178,14 @@ export async function api<T = unknown>(path: string, options: ApiOptions = {}): 
   if (!resolved) await daemonReady();
   const headers: Record<string, string> = {};
   if (target.token) headers.Authorization = `Bearer ${target.token}`;
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const raw = options.body instanceof Blob ? options.body : undefined;
+  if (raw) headers["Content-Type"] = "application/octet-stream";
+  else if (options.body !== undefined) headers["Content-Type"] = "application/json";
 
   const response = await request(`${target.url}${path}${queryString(options.query)}`, {
     method: options.method ?? "GET",
     headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: raw ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
     signal: options.signal,
   });
 
