@@ -1,7 +1,9 @@
 /**
- * Environment > Files: the selected workspace's files. A folder is listed the
- * first time it is opened; a dot marks what is uncommitted (a folder shows it
- * while closed); a click opens the file in an editor tab.
+ * Environment > Files: the files of the worktree the focused tab works in
+ * (`useTrayWorktree`), else of the selected workspace's current one. A
+ * folder is listed the first time it is opened; a dot marks what is
+ * uncommitted (a folder shows it while closed); a click opens the file in an
+ * editor tab, in that worktree.
  */
 import { Braces, ChevronRight, Code, File, FileText, Folder, Shapes } from "lucide-react";
 import {
@@ -14,12 +16,12 @@ import {
 } from "react";
 import { Loader } from "../../app/ui/Loader";
 import { activeTab } from "../../app/workspace/model";
-import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
+import { useWorkspace } from "../../app/workspace/store";
 import { DIAGRAMS_DIR, isDiagramFile } from "../diagrams/names";
 import { openDiagram } from "../diagrams/ref";
 import { type Entry, listDir } from "../editor/api";
 import { type ChangeStatus, changeMarks, type FileChange } from "./changes";
-import { useEnv } from "./data";
+import { useEnv, useTrayWorktree } from "./data";
 import { Fold } from "./motion";
 
 interface Dir {
@@ -85,7 +87,8 @@ export function openFile(worktree: string, path: string): void {
     openDiagram(path);
     return;
   }
-  state.openTab("editor", { ref: path });
+  // In that worktree: a workspace of several opens it there, not in its current one.
+  state.openTab("editor", { ref: path, wt: worktree });
   const absolute = `${worktree.replace(/\/+$/, "")}/${path}`;
   // After the tab's view has mounted and is listening.
   setTimeout(() => {
@@ -108,8 +111,7 @@ function shapeOf(files: FileChange[] | undefined): string {
 const NO_FILES: FileChange[] = [];
 
 export function FilesTab({ active }: { active: boolean }) {
-  const workspace = useSelectedWorkspace();
-  const root = workspace?.path ?? null;
+  const root = useTrayWorktree();
   const files = useEnv((state) => (root ? state.changes[root]?.files : undefined));
   const marks = changeMarks(files ?? NO_FILES);
   const shape = shapeOf(files);
