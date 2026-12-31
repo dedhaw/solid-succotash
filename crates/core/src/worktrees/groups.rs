@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,10 @@ struct Member {
     /// What [`super::identity`] said of it when it joined.
     #[serde(default)]
     id: Option<String>,
+    /// The store's count ([`Store::moment`]) when it joined; 0 once read from
+    /// disk. A listing from before that says nothing about it.
+    #[serde(skip)]
+    joined: u64,
 }
 
 impl Member {
@@ -159,6 +164,8 @@ pub(super) struct Assigned {
 pub(super) struct Store {
     file: PathBuf,
     state: Mutex<File>,
+    /// Goes up with every worktree that joins a group.
+    joins: AtomicU64,
 }
 
 impl Store {
@@ -180,6 +187,23 @@ impl Store {
         Self {
             file,
             state: Mutex::new(state),
+            joins: AtomicU64::new(0),
+        }
+    }
+
+    /// Where the store is now. Taken before git is asked for a listing, it
+    /// tells [`Store::assign`] which worktrees joined while git and the
+    /// checks after it ran.
+    pub fn moment(&self) -> u64 {
+        self.joins.load(Ordering::SeqCst)
+    }
+
+    /// A member that joins now. Called with the state locked.
+    fn member(&self, path: &str, id: Option<String>) -> Member {
+        Member {
+            path: path.to_string(),
+            id,
+            joined: self.joins.fetch_add(1, Ordering::SeqCst) + 1,
         }
     }
 
@@ -187,32 +211,39 @@ impl Store {
     /// worktrees (`listed`, the main one left out), and returns them.
     ///
     /// A member that is not listed and shown any more leaves its group; a
-    /// shown worktree in no group gets one of its own.
-    pub fn assign(&self, repo: &str, main_path: &str, listed: &[Listed<'_>]) -> Assigned {
+    /// shown worktree in no group gets one of its own. `asof` is the
+    /// [`Store::moment`] from before the listing began: a worktree that
+    /// joined since may be missing from it, or be another one than it says,
+    /// so it stays as it is.
+    pub fn assign(
+        &self,
+        repo: &str,
+        main_path: &str,
+        listed: &[Listed<'_>],
+        asof: u64,
+    ) -> Assigned {
         let mut state = self.lock();
         let before = state.clone();
         for group in state.groups.iter_mut().filter(|group| group.repo == repo) {
             group.members.retain(|member| {
-                listed
-                    .iter()
-                    .any(|worktree| worktree.shown && member.is(worktree.path, worktree.id))
+                member.joined > asof
+                    || listed
+                        .iter()
+                        .any(|worktree| worktree.shown && member.is(worktree.path, worktree.id))
             });
         }
         state.groups.retain(|group| !group.members.is_empty());
         for worktree in listed.iter().filter(|worktree| worktree.shown) {
-            let grouped = state
-                .groups
-                .iter()
-                .any(|group| group.repo == repo && group.holds(worktree.path, worktree.id));
+            let grouped = state.groups.iter().any(|group| {
+                group.repo == repo
+                    && group.members.iter().any(|member| {
+                        member.is(worktree.path, worktree.id)
+                            || (member.path == worktree.path && member.joined > asof)
+                    })
+            });
             if !grouped {
-                state.new_group(
-                    repo,
-                    Member {
-                        path: worktree.path.to_string(),
-                        id: worktree.id.map(str::to_string),
-                    },
-                    None,
-                );
+                let member = self.member(worktree.path, worktree.id.map(str::to_string));
+                state.new_group(repo, member, None);
             }
         }
         let changed = *state != before;
@@ -256,10 +287,7 @@ impl Store {
             self.joinable(repo, into)?;
         }
         let mut state = self.lock();
-        let member = Member {
-            path: path.to_string(),
-            id,
-        };
+        let member = self.member(path, id);
         let (group, changed) = match into {
             Some(into) => {
                 let changed = state.put(into, member);
@@ -290,10 +318,7 @@ impl Store {
         agent: &str,
     ) -> (WorkspaceGroup, bool) {
         let mut state = self.lock();
-        let member = Member {
-            path: path.to_string(),
-            id,
-        };
+        let member = self.member(path, id);
         let home = home
             .filter(|home| !home.starts_with("main:"))
             .filter(|home| {
@@ -502,6 +527,9 @@ fn write(file: &Path, state: &File) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A listing nothing joined during.
+    const NOW: u64 = u64::MAX;
+
     fn listed<'a>(paths: &[&'a str]) -> Vec<Listed<'a>> {
         paths
             .iter()
@@ -528,7 +556,7 @@ mod tests {
             id: None,
             shown: false,
         });
-        let assigned = store.assign("r1", "/r", &worktrees);
+        let assigned = store.assign("r1", "/r", &worktrees, NOW);
         assert!(assigned.changed);
         let ids: Vec<_> = assigned
             .workspaces
@@ -547,12 +575,12 @@ mod tests {
         assert!(assigned.workspaces[1].id.starts_with("ws_"));
 
         // Nothing new the second time, and the same after a restart.
-        let again = store.assign("r1", "/r", &worktrees);
+        let again = store.assign("r1", "/r", &worktrees, NOW);
         assert!(!again.changed);
         assert_eq!(again.workspaces, assigned.workspaces);
         let reloaded = Store::load(tmp.path().join("workspaces.json"));
         assert_eq!(
-            reloaded.assign("r1", "/r", &worktrees).workspaces,
+            reloaded.assign("r1", "/r", &worktrees, NOW).workspaces,
             assigned.workspaces
         );
     }
@@ -560,27 +588,58 @@ mod tests {
     #[test]
     fn a_worktree_that_leaves_takes_an_empty_workspace_with_it() {
         let (_tmp, store) = store();
-        let assigned = store.assign("r1", "/r", &listed(&["/r-a", "/r-b"]));
+        let assigned = store.assign("r1", "/r", &listed(&["/r-a", "/r-b"]), NOW);
         let a = assigned.workspaces[1].id.clone();
         store.put("r1", "/r-b", None, Some(&a)).unwrap();
         let groups = store
-            .assign("r1", "/r", &listed(&["/r-a", "/r-b"]))
+            .assign("r1", "/r", &listed(&["/r-a", "/r-b"]), NOW)
             .workspaces;
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[1].worktrees, ["/r-a", "/r-b"]);
 
         assert!(store.leave("/r-a"));
-        let groups = store.assign("r1", "/r", &listed(&["/r-b"])).workspaces;
+        let groups = store.assign("r1", "/r", &listed(&["/r-b"]), NOW).workspaces;
         assert_eq!(groups[1].worktrees, ["/r-b"]);
         assert_eq!(groups[1].id, a);
 
         // Gone from the listing: it leaves, and the empty group goes.
-        let groups = store.assign("r1", "/r", &[]).workspaces;
+        let groups = store.assign("r1", "/r", &[], NOW).workspaces;
         assert_eq!(groups.len(), 1);
         assert!(matches!(
             store.put("r1", "/r-c", None, Some(&a)),
             Err(Error::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_listing_from_before_a_worktree_joined_does_not_take_it_out() {
+        let (_tmp, store) = store();
+        let assigned = store.assign("r1", "/r", &listed(&["/r-a"]), NOW);
+        let a = assigned.workspaces[1].id.clone();
+
+        // A client asks for the list, and while git runs /r-b is made in /r-a's.
+        let before = store.moment();
+        store.put("r1", "/r-b", Some("2".into()), Some(&a)).unwrap();
+        let late = store.assign("r1", "/r", &listed(&["/r-a"]), before);
+        assert_eq!(late.workspaces[1].worktrees, ["/r-a", "/r-b"]);
+        assert!(!late.changed);
+
+        // Nor does one that still lists what was at its path before.
+        let old = [Listed {
+            path: "/r-b",
+            id: Some("1"),
+            shown: true,
+        }];
+        let mut worktrees = listed(&["/r-a"]);
+        worktrees.extend(old);
+        let late = store.assign("r1", "/r", &worktrees, before);
+        assert_eq!(late.workspaces.len(), 2);
+
+        // A listing that began after it joined is believed.
+        let groups = store
+            .assign("r1", "/r", &listed(&["/r-a"]), store.moment())
+            .workspaces;
+        assert_eq!(groups[1].worktrees, ["/r-a"]);
     }
 
     #[test]
@@ -591,14 +650,14 @@ mod tests {
             id: Some("1"),
             shown: true,
         }];
-        let a = store.assign("r1", "/r", &first).workspaces[1].clone();
+        let a = store.assign("r1", "/r", &first, NOW).workspaces[1].clone();
         store.rename("r1", "/r", &a.id, Some("Auth")).unwrap();
         let second = [Listed {
             path: "/r-a",
             id: Some("2"),
             shown: true,
         }];
-        let groups = store.assign("r1", "/r", &second).workspaces;
+        let groups = store.assign("r1", "/r", &second, NOW).workspaces;
         assert_eq!(groups.len(), 2);
         assert_ne!(groups[1].id, a.id);
         assert_eq!(groups[1].name, None);
@@ -607,10 +666,10 @@ mod tests {
     #[test]
     fn nothing_joins_main_or_a_workspace_of_another_repository() {
         let (_tmp, store) = store();
-        let other = store.assign("r2", "/q", &listed(&["/q-a"])).workspaces[1]
+        let other = store.assign("r2", "/q", &listed(&["/q-a"]), NOW).workspaces[1]
             .id
             .clone();
-        store.assign("r1", "/r", &listed(&["/r-a"]));
+        store.assign("r1", "/r", &listed(&["/r-a"]), NOW);
         assert!(matches!(
             store.put("r1", "/r-a", None, Some("main:r1")),
             Err(Error::Invalid(_))
@@ -625,7 +684,7 @@ mod tests {
     fn splitting_out_makes_a_new_workspace_unless_it_is_alone_already() {
         let (_tmp, store) = store();
         let groups = store
-            .assign("r1", "/r", &listed(&["/r-a", "/r-b"]))
+            .assign("r1", "/r", &listed(&["/r-a", "/r-b"]), NOW)
             .workspaces;
         let (a, b) = (groups[1].id.clone(), groups[2].id.clone());
         let (alone, changed) = store.put("r1", "/r-a", None, None).unwrap();

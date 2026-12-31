@@ -71,6 +71,11 @@ impl Modes {
         }
     }
 
+    /// Whether the alternate screen, a full-screen program's, is shown.
+    pub(super) fn alternate(&self) -> bool {
+        self.alternate.is_some()
+    }
+
     /// What brings a fresh terminal to where the bytes read so far left one:
     /// its modes, then the start of a sequence that is not finished yet, so
     /// that the bytes that follow complete it. Empty for a plain terminal.

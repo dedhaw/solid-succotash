@@ -17,7 +17,9 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
 - **Clients** (`apps/desktop`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`
   (`subscribe()`). A client behaves the same whether the daemon is embedded or
-  on another machine, which is what makes mobile and remote work.
+  on another machine, which is what makes mobile and remote work. A request
+  that gets no answer fails with "Can't reach the daemon" (`unanswered`), not
+  with the browser's own words.
 
 The daemon listens on loopback by default and refuses any other address
 without a token. On loopback, a daemon started without one makes a token, keeps
@@ -141,6 +143,7 @@ unchanged.
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `connection` | `lagged` | `{ missed }`. Sent by the daemon to one client, in place of the `missed` events that client was too slow to receive (the bus keeps 1024): read again whatever is shown |
 | `notify` | `history` | `{ unread }` (marked read, cleared, or recorded without announcing) |
+| `heartbeat` | `beat` | `{}`. Sent by the daemon to every client when it connects and each 5 seconds after. `lib/events.ts` keeps it to itself |
 
 A feature that adds an event adds a row here.
 
@@ -148,6 +151,13 @@ A feature that adds an event adds a row here.
 first connect, each reconnect, and after switching daemons. Events published
 while the socket was down are not replayed, so a panel that mirrors daemon
 state subscribes to topic `connection` and refetches.
+
+A connection can die without being closed: the machine slept, the network
+changed, a tunnel dropped. It then looks open for many minutes. `lib/events.ts`
+takes a stream on which nothing came for three checks (15 seconds), not even a
+heartbeat, for dead, and dials again. A feature with a WebSocket of its own
+does the same when `onConnectionLost()` calls. A daemon too old to send
+heartbeats is never taken for dead.
 
 ## Tests
 
@@ -195,7 +205,9 @@ at the files changed and picks:
 
 | You changed | Tests that run |
 |---|---|
-| Files in one feature's Rust slot (`crates/protocol/src/<f>.rs`, `crates/core/src/<f>/`, `crates/daemon/src/routes/<f>.rs`, `crates/daemon/tests/<f>.rs`, `crates/relay/` for relay) | That feature's Rust tests |
+| Files in one feature's Rust slot (`crates/protocol/src/<f>.rs`, `crates/core/src/<f>/`, `crates/daemon/src/routes/<f>.rs`, `crates/daemon/tests/<f>.rs`, `crates/relay/` for relay) | That feature's Rust tests, and for its protocol and core files those of the features whose code uses it |
+| A route file (`crates/daemon/src/routes/`) | Also the daemon's `api` tests: every route wants the token, listed in a test or not |
+| Agents or worktrees; the terminal | Also the daemon's `attach` tests; its `binary` tests |
 | Shared Rust code (`lib.rs`, events, errors, auth, the route table), any `Cargo.toml`, `Cargo.lock` | Every Rust test |
 | UI source under `apps/desktop/src/` | The UI tests that import the changed files |
 | UI config, dependencies or test setup | Every UI test |
@@ -208,7 +220,9 @@ A push to `main` runs the whole fast suite, which catches the rare case where
 a change breaks a feature it does not touch. `make test-changed` does the same
 selection locally; `make test` still runs everything fast.
 
-The rules are tested by `scripts/affected.test.sh`, which CI runs first. A new
+The rules are tested by `scripts/affected.test.sh`, which CI runs first. It
+also fails for a test file of the daemon that no path leads to. Not covered before a merge: the desktop shell, whose tests
+also read `apps/desktop/src/features/windows/Background.tsx`. A new
 feature slot must be added to `FEATURES` in `scripts/affected.sh`; until it
 is, changes to it run every Rust test.
 

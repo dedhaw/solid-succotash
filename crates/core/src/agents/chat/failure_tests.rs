@@ -419,6 +419,35 @@ async fn the_command_of_an_agent_that_crashes_ends_with_it() {
     assert!(!child_runs(&bench, "child"), "it outlived its agent");
 }
 
+/// Told to leave, this agent needs a moment to end its command, as Claude Code
+/// and Codex do. The daemon must not be gone before that.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn the_daemon_ends_after_its_agents_have_ended_their_commands() {
+    let mut bench = Bench::new(resuming(
+        "set -m; read -r line; /bin/sleep 600 >/dev/null 2>&1 & echo $! > child; echo Running; \
+         while read -r line; do :; done; /bin/sleep 0.3; kill $!; wait; exit 0",
+    ));
+    let id = bench.start(Some("go")).await;
+    bench.until(&id, |it| said(it) == ["Running"]).await;
+    bench.told();
+
+    bench.chat.shutdown();
+    assert!(child_runs(&bench, "child"));
+    bench.chat.gone().await;
+    assert!(!child_runs(&bench, "child"), "it outlived the daemon");
+
+    // A client that heard of the turn's end would send what it has waiting.
+    assert_eq!(bench.told(), Vec::<String>::new());
+    let sent = bench.chat.send(&id, "next").await.unwrap_err();
+    assert_eq!(sent.to_string(), "the app is closing");
+    let started = bench.try_start(Some("another"), false).await.unwrap_err();
+    assert_eq!(started.to_string(), "the app is closing");
+    // Cut off, not ended: the next daemon goes on with it.
+    assert_eq!(bench.saved(&id)["session"]["status"], "working");
+    assert_eq!(bench.saved(&id)["session"]["running"], true);
+}
+
 #[tokio::test]
 async fn the_last_line_counts_even_without_its_line_end() {
     let bench = Bench::new(plain("read -r line; printf 'First\\nLast words'; exit 3"));
@@ -443,6 +472,72 @@ async fn a_message_cut_off_by_a_crash_is_skipped_and_the_crash_reported() {
     assert_eq!(said(&transcript), vec!["Whole"]);
     assert!(last_error(&transcript).contains("exit code 2"));
     assert_eq!(bench.with_state(&id, |state| state.malformed), 2);
+}
+
+/// What [`Lines`] makes of `text` with a limit of 5 bytes, read `step` bytes
+/// at a time.
+async fn split(text: &str, step: usize) -> Vec<String> {
+    let (mut write, read) = tokio::io::duplex(step);
+    let text = text.to_string();
+    tokio::spawn(async move { write.write_all(text.as_bytes()).await });
+    let mut lines = Lines::new(read, 5);
+    let mut found = Vec::new();
+    while let Some(line) = lines.next().await {
+        found.push(match line {
+            Line::Whole(line) => String::from_utf8(line.to_vec()).unwrap(),
+            Line::TooLong => "TOO LONG".into(),
+        });
+        assert!(lines.line.capacity() <= KEPT_LINE_BYTES);
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_line_over_the_limit_is_skipped_and_the_ones_around_it_are_not() {
+    for step in [1, 3, 64] {
+        assert_eq!(split("one\ntwo", step).await, ["one\n", "two"]);
+        assert_eq!(
+            split("1234\n12345\nend\n", step).await,
+            ["1234\n", "TOO LONG", "end\n"]
+        );
+        assert_eq!(
+            split("\n123456789\n\nend", step).await,
+            ["\n", "TOO LONG", "\n", "end"]
+        );
+        // The last one never ends: said once, and nothing is kept of it.
+        assert_eq!(
+            split("one\n123456789123456789", step).await,
+            ["one\n", "TOO LONG"]
+        );
+        assert_eq!(split("", step).await, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn a_chat_goes_on_after_a_line_too_long_to_read_and_says_so() {
+    // More than the limit of 64 MB, twice.
+    let bench = Bench::new(plain(
+        "long() { /usr/bin/head -c 70000000 /dev/zero | /usr/bin/tr '\\0' x; echo; }; \
+         read -r line; echo Before; long; long; echo After; read -r line",
+    ));
+    let id = bench.start(Some("go")).await;
+    let transcript = bench.until(&id, |it| said(it).len() == 2).await;
+    assert_eq!(said(&transcript), ["Before", "After"]);
+    let notices: Vec<_> = transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::Notice { text, level } => Some((text.as_str(), *level)),
+            _ => None,
+        })
+        .collect();
+    let [(text, NoticeLevel::Warning)] = notices[..] else {
+        panic!("{notices:?}");
+    };
+    assert!(
+        text.contains("more than 64 MB, which was skipped"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -1298,6 +1393,30 @@ fn a_write_that_fails_leaves_the_chat_as_it_was_saved_before() {
     std::fs::remove_dir(&blocked).unwrap();
     store.write(&changed).unwrap();
     assert_eq!(store.load_all(), (vec![changed], true));
+}
+
+#[test]
+fn many_chats_come_back_whole_oldest_first_without_the_one_that_is_damaged() {
+    let (tmp, store, saved) = store();
+    // More than there are threads to read them, written newest first.
+    let expected: Vec<Saved> = (0..40u64)
+        .map(|n| {
+            let mut chat = saved(&format!("chat-{n:02}"));
+            chat.session.started_at_ms = n;
+            chat
+        })
+        .collect();
+    for chat in expected.iter().rev() {
+        store.write(chat).unwrap();
+    }
+    assert_eq!(store.load_all(), (expected.clone(), true));
+
+    std::fs::write(tmp.path().join("chats/chat-17.json"), "{ half a cha").unwrap();
+    let (chats, complete) = store.load_all();
+    assert!(!complete);
+    let mut left = expected;
+    left.remove(17);
+    assert_eq!(chats, left);
 }
 
 #[test]

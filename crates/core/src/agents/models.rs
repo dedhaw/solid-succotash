@@ -163,21 +163,25 @@ fn claude_effort_levels(entry: &Value) -> Vec<String> {
     if entry["supportsEffort"] != true {
         return Vec::new();
     }
+    let levels = entry["supportedEffortLevels"].as_array();
+    effort_levels(levels.into_iter().flatten())
+}
+
+/// The effort levels of one entry of Codex's list, in its order.
+fn codex_effort_levels(entry: &Value) -> Vec<String> {
+    let levels = entry["supported_reasoning_levels"].as_array();
+    effort_levels(levels.into_iter().flatten().map(|level| &level["effort"]))
+}
+
+/// The words among `listed` that name a level, each once.
+fn effort_levels<'a>(listed: impl Iterator<Item = &'a Value>) -> Vec<String> {
     let mut levels: Vec<String> = Vec::new();
-    for level in entry["supportedEffortLevels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        match level.as_str() {
-            Some(level)
-                if levels.len() < MAX_EFFORT_LEVELS
-                    && is_effort_level(level)
-                    && !levels.iter().any(|known| known == level) =>
-            {
-                levels.push(level.to_string());
-            }
-            _ => {}
+    for level in listed.filter_map(Value::as_str) {
+        if levels.len() < MAX_EFFORT_LEVELS
+            && is_effort_level(level)
+            && !levels.iter().any(|known| known == level)
+        {
+            levels.push(level.to_string());
         }
     }
     levels
@@ -221,12 +225,16 @@ pub(super) fn parse_codex(output: &[u8]) -> Option<Vec<AgentModel>> {
         let Some(slug) = entry["slug"].as_str() else {
             continue;
         };
+        let before = models.len();
         add(
             &mut models,
             slug,
             entry["display_name"].as_str(),
             entry["description"].as_str(),
         );
+        if let Some(model) = models.get_mut(before) {
+            model.effort_levels = codex_effort_levels(entry);
+        }
     }
     Some(models)
 }
@@ -567,7 +575,11 @@ mod tests {
                   "description": "Hidden.", "visibility": "hide" },
                 { "slug": "gpt-6-luna", "display_name": "GPT-6-Luna",
                   "description": "Fast and affordable model for easier tasks.",
-                  "visibility": "list", "base_instructions": "a very long text" },
+                  "visibility": "list", "base_instructions": "a very long text",
+                  "default_reasoning_level": "medium",
+                  "supported_reasoning_levels": [
+                      { "effort": "low", "description": "Fast" }, { "effort": "xhigh" },
+                      { "effort": "low" }, { "effort": "not a level" }, {}, "max"] },
                 { "slug": "gpt-plain", "visibility": "list" },
                 { "slug": "no-visibility", "display_name": "Nope" },
                 { "display_name": "No slug", "visibility": "list" },
@@ -582,7 +594,7 @@ mod tests {
                     id: "gpt-6-luna".into(),
                     name: "GPT-6-Luna".into(),
                     description: Some("Fast and affordable model for easier tasks.".into()),
-                    effort_levels: Vec::new(),
+                    effort_levels: vec!["low".into(), "xhigh".into()],
                 },
                 AgentModel {
                     id: "gpt-plain".into(),

@@ -307,10 +307,12 @@ describe("a strip with more tabs than fit", () => {
     return { ...view, row };
   }
 
-  it("scrolls to the tab that is shown, clear of the + beside it", () => {
+  it("scrolls to the tab that is shown, with the + beside the row", () => {
     const { row } = crowded();
-    // The last tab ends at 400; 8px of the 250 are kept for the button.
-    expect(row.scrollLeft).toBe(158);
+    // Beside it, not in what scrolls: there it would lie over a tab.
+    expect(row).not.toContainElement(screen.getByRole("button", { name: "New tab" }));
+    // The last tab ends at 400; 10px of the 250 are for the highlight's corner.
+    expect(row.scrollLeft).toBe(160);
     fireEvent.click(screen.getByRole("tab", { name: /Claude Code/ }));
     expect(row.scrollLeft).toBe(0);
     // Already in view: nothing moves.
@@ -326,9 +328,35 @@ describe("a strip with more tabs than fit", () => {
     expect(row.scrollLeft).toBe(20);
     room = 150;
     act(() => FakeResizeObserver.resize(row));
-    expect(row.scrollLeft).toBe(258);
+    expect(row.scrollLeft).toBe(260);
     unmount();
     expect(FakeResizeObserver.watches(row)).toBe(false);
+  });
+
+  it("keeps the tab in front in full view when it grows, unless a person scrolled it away", () => {
+    const { row } = crowded();
+    const last = tabElement(/Diagrams/);
+    const grow = (width: number) => {
+      vi.spyOn(last, "offsetWidth", "get").mockReturnValue(width);
+      act(() => FakeResizeObserver.resize(last));
+    };
+    // A longer model name, say: its close button stays in reach.
+    grow(140);
+    expect(row.scrollLeft).toBe(200);
+    row.scrollLeft = 20;
+    grow(160);
+    expect(row.scrollLeft).toBe(20);
+  });
+
+  it("stays where a person scrolled it when the tab in front, out of view at the left, grows", () => {
+    const { row } = crowded();
+    const second = screen.getByRole("tab", { name: "Terminal" });
+    fireEvent.click(second);
+    row.scrollLeft = 150;
+    const tab = tabElement(/Terminal/);
+    vi.spyOn(tab, "offsetWidth", "get").mockReturnValue(140);
+    act(() => FakeResizeObserver.resize(tab));
+    expect(row.scrollLeft).toBe(150);
   });
 
   it("turns a mouse wheel's up and down into sideways, and leaves a sideways swipe alone", () => {
@@ -339,6 +367,14 @@ describe("a strip with more tabs than fit", () => {
     fireEvent.wheel(row, { deltaY: 2, deltaX: 30 });
     expect(row.scrollLeft).toBe(80);
   });
+});
+
+it("says a tab's name in full when pointed at, in a workspace of one worktree too", () => {
+  render(<Stage shown />);
+  for (const kind of ["term", "browser", "draw"] as const) act(() => state().openTab(kind));
+  for (const name of ["Terminal", "Browser", "Diagrams"]) {
+    expect(screen.getByRole("tab", { name })).toHaveAttribute("title", name);
+  }
 });
 
 describe("renaming a tab in the strip", () => {
@@ -711,7 +747,7 @@ describe("dragging a tab", () => {
     const agent = tabElement(/Claude Code/);
     const strip = agent.closest<HTMLElement>(".st-tabs");
     expect(agent.style.transform).toBe("translateX(18px)");
-    expect(strip?.querySelector<HTMLElement>(".st-add")?.style.transform).toBe("translateX(18px)");
+    expect(strip).toHaveAttribute("data-gap");
     expect(strip?.querySelector(".st-mark")).toHaveAttribute("data-on");
     expect(strip?.querySelector<HTMLElement>(".st-mark")?.style.left).toBe("8px");
     // The highlight stays under the shifted tab.
@@ -728,7 +764,7 @@ describe("dragging a tab", () => {
     expect(container.querySelector("[data-src]")).toBeNull();
     expect(container.querySelector("[data-shift]")).toBeNull();
     expect(container.querySelector(".st-mark[data-on]")).toBeNull();
-    expect(strip?.querySelector<HTMLElement>(".st-add")?.style.transform).toBe("");
+    expect(strip).not.toHaveAttribute("data-gap");
   });
 
   it("carries a kind's own label in the ghost, without its controls becoming reachable", () => {

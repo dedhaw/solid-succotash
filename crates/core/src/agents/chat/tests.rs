@@ -1214,6 +1214,7 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     h.agents.start(terminal).await.unwrap();
     h.drain();
@@ -1595,6 +1596,26 @@ async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_clos
             text: CONTINUE_MESSAGE.into(),
             images: Vec::new(),
         }));
+}
+
+/// The rule holds only as long as the CLI's process: each one is told.
+#[tokio::test]
+async fn a_chat_is_told_to_ask_before_it_leaves_the_sandbox_also_after_a_restart() {
+    let h = Harness::new();
+    let session = h.start(Some("would you leave the sandbox")).await;
+    let first = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&first), vec!["I would ask"]);
+    h.agents.chat.flush();
+
+    let again = h.restarted();
+    let chat = &again.agents.chat;
+    chat.send(&session.id, "would you leave the sandbox now")
+        .await
+        .unwrap();
+    let second = again
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(texts(&second), vec!["I would ask", "I would ask"]);
 }
 
 #[tokio::test]
@@ -2947,6 +2968,7 @@ async fn an_idle_chat_in_the_repository_does_not_stop_a_terminal_agent_being_cre
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -2970,6 +2992,7 @@ async fn a_chat_in_a_turn_in_the_repository_leaves_a_terminal_agents_worktree_to
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -3191,6 +3214,7 @@ async fn a_worktree_one_agent_made_cannot_be_handed_to_another() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.agents.chat.stop(&maker.id).await.unwrap();
@@ -4275,6 +4299,9 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
 mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
+
+#[path = "awake_tests.rs"]
+mod awake;
 
 #[path = "seen_tests.rs"]
 mod seen;

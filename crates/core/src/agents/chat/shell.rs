@@ -284,6 +284,18 @@ impl Entry {
         }
     }
 
+    /// Waits until the command that runs, or is being started, is over.
+    pub(super) async fn command_gone(&self) {
+        let running = {
+            let state = self.state.lock().unwrap();
+            state.shell.running.as_ref().map(|it| it.over.clone())
+        };
+        if let Some(mut over) = running {
+            // Nothing is ever sent: it ends when the sender is dropped.
+            let _ = over.changed().await;
+        }
+    }
+
     /// The daemon is going away: the command goes with it, without the grace
     /// there is no time for.
     pub(super) fn kill_shell(&self) {

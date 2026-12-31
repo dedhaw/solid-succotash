@@ -6,6 +6,16 @@ import { createElement } from "react";
 import { vi } from "vitest";
 import { MarkdownEditor } from "./MarkdownEditor";
 
+/**
+ * A machine too busy to finish a parse in the time the editor gives it: each
+ * look at the clock finds it 30 ms on, so a parse stops after one block and
+ * the rest is left for the background.
+ */
+export function slowParsing(): void {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => (now += 30));
+}
+
 /** What the editor needs that jsdom lacks. Call it before each test. */
 export function patchDom(): void {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;

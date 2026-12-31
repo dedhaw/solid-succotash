@@ -1,6 +1,7 @@
-import { act, render } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useOptionKey } from "./optionKey";
 import { keyOverride, Xterm, type XtermHandle } from "./Xterm";
 
 /**
@@ -21,6 +22,7 @@ const fake = vi.hoisted(() => ({
   /** The newest terminal, for what xterm itself would do with it. */
   term: null as null | {
     options: {
+      macOptionIsMeta?: boolean;
       theme?: { background?: string };
       fontFamily?: string;
       linkHandler?: { activate: (event: unknown, url: string) => void };
@@ -408,6 +410,33 @@ describe("Xterm", () => {
     expect(onInput).not.toHaveBeenCalled();
   });
 
+  it("asks for a clear with Command+K on a Mac, and leaves Control+K to the shell", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const onClear = vi.fn();
+    const onInput = vi.fn();
+    const draw = () =>
+      render(<Xterm label="t" onInput={onInput} onResize={() => {}} onClear={onClear} />);
+    const press = (type: string, init: KeyboardEventInit) =>
+      fake.keys?.(new KeyboardEvent(type, { key: "k", code: "KeyK", ...init }));
+
+    const { unmount } = draw();
+    // The palette, which has the key elsewhere, leaves it alone here.
+    expect(screen.getByRole("group")).toHaveAttribute("data-own-keys", "Mod+K");
+    expect(press("keydown", { metaKey: true })).toBe(false);
+    expect(press("keydown", { metaKey: true, repeat: true })).toBe(false);
+    expect(press("keyup", { metaKey: true })).toBe(false);
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(press("keydown", { ctrlKey: true })).toBe(true);
+    unmount();
+
+    platform.mockReturnValue("Linux x86_64");
+    draw();
+    expect(screen.getByRole("group")).not.toHaveAttribute("data-own-keys");
+    expect(press("keydown", { ctrlKey: true })).toBe(true);
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(onInput).not.toHaveBeenCalled();
+  });
+
   describe("Shift+Enter", () => {
     function press(type: string, init: KeyboardEventInit) {
       const event = new KeyboardEvent(type, { key: "Enter", cancelable: true, ...init });
@@ -454,6 +483,18 @@ describe("Xterm", () => {
       altKey: !!held.alt,
       ctrlKey: !!held.ctrl,
       metaKey: !!held.meta,
+    });
+
+    it("lets Option type characters unless it is set to be Meta, also while it is open", () => {
+      render(<Xterm label="t" onInput={vi.fn()} onResize={vi.fn()} />);
+      expect(fake.term?.options.macOptionIsMeta).toBe(false);
+      act(() => useOptionKey.getState().setMeta(true));
+      expect(fake.term?.options.macOptionIsMeta).toBe(true);
+      expect(localStorage.getItem("terminal.optionIsMeta")).toBe("true");
+      // Turned off in another window.
+      localStorage.setItem("terminal.optionIsMeta", "false");
+      window.dispatchEvent(new StorageEvent("storage", { key: "terminal.optionIsMeta" }));
+      expect(fake.term?.options.macOptionIsMeta).toBe(false);
     });
 
     it("moves through a line with Command and Option on a Mac", () => {

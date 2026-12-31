@@ -459,13 +459,12 @@ export function Transcript({
   const toEnd = (smooth: boolean) => {
     const node = scroller.current;
     if (!node) return;
-    if (smooth && !reducedMotion() && typeof node.scrollTo === "function") {
-      node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
-    } else {
-      node.scrollTop = node.scrollHeight;
-      // Known at once, so the next scroll is compared with where this put it.
-      lastTop.current = node.scrollTop;
-    }
+    const glide = smooth && !reducedMotion() && typeof node.scrollTo === "function";
+    if (!glide) node.scrollTop = node.scrollHeight;
+    // Known at once, so the next scroll is compared with where this put it, or
+    // with where the glide starts.
+    lastTop.current = node.scrollTop;
+    if (glide) node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
   };
 
   // What makes the transcript taller: more rows, more text in the last one, the dots.
@@ -480,12 +479,15 @@ export function Transcript({
   // Where "Retry" goes: a shell command run since is not what failed.
   const lastOfTurn = lastOfAgent(items);
   const counted = useRef(count);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tail, thinking and error are what changes the height
+  // Any other change to a row counts too: to fold an answered card it is laid
+  // out small for a moment, and the browser moves the view up to fit. That is
+  // not the reader leaving the end.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: arranged, tail, thinking and error are what changes the height
   useLayoutEffect(() => {
     const added = count > counted.current;
     counted.current = count;
     if (stick.current) toEnd(added && wasLoaded.current);
-  }, [count, tail, thinking, error]);
+  }, [arranged, count, tail, thinking, error]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `sent` is the trigger
   useLayoutEffect(() => {
@@ -502,6 +504,14 @@ export function Transcript({
     const node = scroller.current;
     if (!node || typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(() => {
+      // Taller (a phone's keyboard closed), the view can show the end without
+      // having scrolled. Without a height it is not on screen.
+      const below = node.scrollHeight - node.scrollTop - node.clientHeight;
+      if (!stick.current && node.clientHeight > 0 && below < STICK_PX) {
+        stick.current = true;
+        setAway(false);
+        setAsking(false);
+      }
       if (stick.current) toEnd(false);
     });
     observer.observe(node);
