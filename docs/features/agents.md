@@ -2382,26 +2382,43 @@ Wherever the app names an agent it draws a mark before the name: agent tabs,
 the sidebar's rows, the model menu's headings, the selector on the text bar,
 the Environment's Agents tab, "needs you", the notification history, a tab's
 chat history, Settings > Agent accounts and Terminal agents. `AgentLogo`
-(`features/agents/AgentLogo.tsx`) draws it from the agent's name: two letters
-on a small tile, in the theme's text colours. It is decoration (`aria-hidden`);
-the name is always said beside it. A provider of your own gets one too.
+(`features/agents/AgentLogo.tsx`) draws it, in the desktop app and on the
+phone alike. It is decoration (`aria-hidden`); the name is always said beside
+it.
 
-It is the app's own neutral mark for every agent, not the makers' logos. This
-repository is public, and none of the terms below were found to allow the logo
-in this place, small and beside a name and a model. Read on 31 December 2026:
+Claude Code, Codex and Antigravity get their maker's own mark on the maker's
+own background. The agent is matched by its name or id (`brandOf`):
 
-| Agent | Official mark | What the terms say |
+| Agent | Mark | Background | File, and where it is from |
+|---|---|---|---|
+| Claude Code | The Claude icon: ivory spark (`#FAF9F5`) | Clay (`#D97757`, with the icon's own gradient) | `logos/claude.svg`: `ClaudeIcon-Rounded.svg`, unchanged, from Anthropic's [press kit](https://www.anthropic.com/press-kit) |
+| Codex | The OpenAI Blossom of the Codex logo | Black under a light theme with a white Blossom; white under a dark theme with a black one. These are the two colours of the logo pack | The path in `AgentLogo.tsx`: the symbol of `OAI_Codex_Lockup_Black.svg`, without the wordmark, from `Codex-logos.zip` on OpenAI's [brand page](https://openai.com/brand/) |
+| Antigravity | The full-colour symbol | White, as on Antigravity's own app icon; a hairline around it under a light theme | `logos/antigravity.svg`: `antigravity-symbol-full-color.svg`, unchanged, from the [press kit](https://antigravity.google/press) |
+
+Every other agent, a provider of your own included, gets the app's neutral
+mark: two letters of its name on a small tile, in the theme's text colours.
+To add a maker's mark, add its file to `logos/`, a case to `brandOf` and to
+`AgentLogo`, and a row here.
+
+### What the makers' terms say
+
+The marks are used to name the makers' own products, next to the product's
+name. This repository is public, and none of the terms below was found to
+grant that use outright. Dev chose to use the marks on 31 December 2026 to
+make the app look better; no permission was asked for. The terms, read the
+same day:
+
+| Agent | Terms | What they say |
 |---|---|---|
 | Claude Code | [Trademark guidelines](https://www.anthropic.com/legal/trademark-guidelines) | Trademarks only "as specifically permitted by us and only in materials we approve beforehand" |
-| Codex | [Brand guidelines](https://openai.com/brand/) | Product logos only within the usage terms ("solely for the purposes expressly authorized by OpenAI") or "with separate permission" |
+| Codex | [Brand guidelines](https://openai.com/brand/) | Product logos only within the usage terms ("solely for the purposes expressly authorized by OpenAI") or "with separate permission". The guidelines show the Blossom with the wordmark; here the name stands beside it as text |
 | opencode | [Brand guidelines](https://opencode.ai/brand) | The most open: tools that work with it may say so. But at least 16 by 20 pixels, clear space of half the logo's width, no recolouring, and "Do not put other words next to the logo" |
 | Antigravity | [Press assets](https://antigravity.google/press) | Files to download, no terms for them; Google's [general terms](https://partnermarketinghub.withgoogle.com/brands/google/trademarks-and-terms/terms-and-conditions/) ask for an approved request |
 | Gemini CLI | the same general terms | as above |
 
 Icon collections (Simple Icons, Lobe Icons) license their own files, not the
-trademark, so they do not settle it. To use an official mark once its owner
-allows it, return its drawing from `AgentLogo` for that agent and record the
-permission here.
+trademark, so they are not used. If a maker asks for its mark to go, remove
+its case from `brandOf`: the agent falls back to the neutral mark.
 
 ## Your own providers
 
