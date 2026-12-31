@@ -1,0 +1,109 @@
+# Architecture Decision Records (ADR)
+
+Decisions that shape this codebase, one per file, in the format proposed by
+Michael Nygard. The other docs say how things work now. An ADR says what was
+decided, why, and what enforces it.
+
+## All decisions
+
+| ADR | Title | Status | Date |
+|---|---|---|---|
+| [001](001-daemon-owns-everything-with-a-lifetime.md) | The daemon owns everything with a lifetime; windows are views | Accepted | 2026-12-30 |
+| [002](002-token-on-every-api-request.md) | Every API request needs a token, on loopback too | Accepted | 2026-12-31 |
+| [003](003-one-feature-one-slot-per-layer.md) | A feature is one slot in each layer | Accepted | 2026-12-30 |
+
+ADRs 001 to 003 were written on 2026-12-31, after the code. They were taken
+from the docs, the code and merged pull requests, and their dates are when the
+decision landed.
+
+## When to read one
+
+Before you change how parts of the system talk to each other, where state is
+kept, who may call what, or what CI runs. Find the row above and read its
+**Rules** and **Enforced by** sections.
+
+If your change breaks a rule, don't work around it. Write an ADR that
+supersedes the old one, or ask.
+
+## When to write one
+
+Write an ADR when a decision does at least one of these:
+
+- changes how parts of the system communicate, or where data lives
+- is hard or costly to undo
+- picks one side of a real trade-off
+- will make someone ask "why is it like this?"
+
+Don't write one for routine implementation detail, for a choice that is easy to
+reverse, or for something a feature doc already covers.
+
+The ADR goes in the same pull request as the change it describes.
+
+## How to write one
+
+1. Search this folder first. If an ADR already covers the subject, amend it or
+   supersede it.
+2. Take the next free number from the table above on `origin/main`, and check
+   open pull requests for one that has already taken it. Never reuse a number.
+3. Name the file `NNN-short-title.md`, copy the template below, and add a row
+   to the table.
+4. Record only what you can point to. If the reason for a decision isn't
+   written down anywhere, say "The reason is not recorded". Don't guess.
+5. This repository is public. Leave out private links, names and paths.
+
+## Status
+
+| Status | Meaning |
+|---|---|
+| Proposed | Written down, not agreed yet |
+| Accepted | In force |
+| Rejected | Considered and turned down; kept so it isn't argued again |
+| Superseded by [NNN] | Replaced; kept for the history |
+
+An accepted ADR keeps its decision. To correct or extend it, add an
+`## Amendment (YYYY-MM-DD)` section at the end. To reverse it, write a new ADR,
+then change the old one's status and its row in the table.
+
+## Template
+
+```markdown
+# ADR-NNN: Title
+
+**Status:** Proposed | Accepted | Rejected | Superseded by [ADR-NNN](NNN-title.md)
+**Date:** YYYY-MM-DD
+**Decision makers:** Who decided
+**Related:** Links to related ADRs, or "none"
+
+## Context
+
+What problem or constraint led to this decision?
+
+## Decision
+
+What was decided?
+
+## Consequences
+
+### Positive
+- What this makes easier
+
+### Negative
+- What this costs
+
+### Rules
+- What code MUST or MUST NOT do because of this
+
+## Enforced by
+
+- The code, test or CI check that fails when a rule is broken
+- Or "review only", when nothing does
+
+## Alternatives considered
+
+What else was considered, and why it was turned down. Say so if none are
+recorded.
+
+## References
+
+- Docs, code and pull requests
+```
