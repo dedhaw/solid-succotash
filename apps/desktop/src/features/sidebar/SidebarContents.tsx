@@ -278,7 +278,15 @@ function WorkspaceRow({
               </span>
             </span>
             <span className="sb-meta">
-              <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+              <span
+                className="sb-dot"
+                data-status={workspace.status}
+                data-unseen={workspace.unseen || undefined}
+                aria-hidden="true"
+              />
+              {workspace.unseen ? (
+                <span className="sr-only">finished, not looked at yet</span>
+              ) : null}
               {index < 9 && !row.leaving ? (
                 <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
               ) : null}
@@ -458,7 +466,12 @@ function DraftRow({
             )}
           </span>
           <span className="sb-meta">
-            <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+            <span
+              className="sb-dot"
+              data-status={workspace.status}
+              data-unseen={workspace.unseen || undefined}
+              aria-hidden="true"
+            />
             {index >= 0 && index < 9 ? (
               <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
             ) : null}

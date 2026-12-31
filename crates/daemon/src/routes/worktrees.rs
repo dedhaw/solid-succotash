@@ -7,6 +7,8 @@
 //! | `DELETE` | `/repos/{id}` | forget one; nothing on disk changes |
 //! | `GET` | `/repos/{id}/setup` | what its new worktrees get (`RepoSetup`) |
 //! | `PATCH` | `/repos/{id}/setup` | change that (`ChangeRepoSetup`); answers the `RepoSetup` |
+//! | `POST` | `/setup/run` | run the setup command in a worktree, again or (with `approve`) for the first time (`RunSetup`); answers the `WorktreeSetup` |
+//! | `POST` | `/setup/dismiss` | stop saying how its setup stands (`DismissSetup`) |
 //! | `GET` | `/` | worktrees of every repository, or of `?repo=<id>`; with `&dirty=false` without looking for uncommitted changes, which is much quicker |
 //! | `POST` | `/` | create a worktree (`CreateWorktree`) |
 //! | `DELETE` | `/` | remove a worktree (`RemoveWorktree` as the query) |
@@ -41,8 +43,9 @@ use axum::{
 use serde::Deserialize;
 use workspace_core::worktrees::Changes;
 use workspace_protocol::worktrees::{
-    AddRepo, ChangeRepoSetup, CreateWorktree, MoveWorktree, RemoveWorktree, RenameWorkspace, Repo,
-    RepoPulls, RepoSetup, RepoWorktrees, ShowWorktree, WorkspaceGroup, Worktree,
+    AddRepo, ChangeRepoSetup, CreateWorktree, DismissSetup, MoveWorktree, RemoveWorktree,
+    RenameWorkspace, Repo, RepoPulls, RepoSetup, RepoWorktrees, RunSetup, ShowWorktree,
+    WorkspaceGroup, Worktree, WorktreeSetup,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -55,6 +58,8 @@ pub fn router() -> Router<AppState> {
         .route("/hide", post(hide))
         .route("/repos", get(repos).post(add_repo))
         .route("/repos/{id}", delete(remove_repo))
+        .route("/setup/run", post(run_setup))
+        .route("/setup/dismiss", post(dismiss_setup))
         .route("/repos/{id}/setup", get(repo_setup).patch(change_setup))
 }
 
@@ -130,6 +135,21 @@ async fn change_setup(
     Ok(Json(
         core.worktrees.change_setup(&id, body(request)?).await?,
     ))
+}
+
+async fn run_setup(
+    State(core): State<AppState>,
+    request: Result<Json<RunSetup>, JsonRejection>,
+) -> ApiResult<Json<WorktreeSetup>> {
+    Ok(Json(core.worktrees.run_setup(body(request)?).await?))
+}
+
+async fn dismiss_setup(
+    State(core): State<AppState>,
+    request: Result<Json<DismissSetup>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    core.worktrees.dismiss_setup(&body(request)?.path).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list(
