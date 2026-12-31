@@ -22,11 +22,19 @@ let watchingTarget = false;
 const CHECK_MS = 5000;
 /** This many checks in a row without a word from the daemon, and the connection is dead. */
 const SILENT_CHECKS = 3;
+/** How long a WebSocket to the daemon may take to open before it is dialled again. */
+export const DIAL_LIMIT_MS = 5000;
 /** Whether this stream's daemon sends heartbeats, and the checks since it was last heard. */
 let beats = false;
 let silent = 0;
 let watchdog: ReturnType<typeof setInterval> | null = null;
 const lostListeners = new Set<() => void>();
+const closedListeners = new Set<() => void>();
+const backListeners = new Set<() => void>();
+/** When the socket was dialled, while it has not opened. */
+let dialled = 0;
+/** The stream closed, and nobody has said since that the daemon answers (`dialAgain`). */
+let away = false;
 
 function deliver(event: DaemonEvent) {
   for (const handler of handlers) handler(event);
@@ -44,10 +52,17 @@ function watch(current: WebSocket) {
   silent = 0;
   if (watchdog) clearInterval(watchdog);
   watchdog = setInterval(() => {
+    // A dial has no limit of its own: one that got no answer hangs for minutes.
+    if (socket === current && dialled && Date.now() - dialled >= DIAL_LIMIT_MS) {
+      current.close();
+      return;
+    }
     if (socket !== current || !beats || ++silent < SILENT_CHECKS) return;
     disconnect();
+    away = closedListeners.size > 0;
     connect();
     for (const lost of [...lostListeners]) lost();
+    for (const closed of [...closedListeners]) closed();
   }, CHECK_MS);
 }
 
@@ -61,8 +76,46 @@ export function onConnectionLost(listener: () => void): () => void {
   return () => lostListeners.delete(listener);
 }
 
+/**
+ * Calls back when the event stream closes. With a listener the stream is not
+ * dialled again by itself: the listener finds out whether the daemon answers
+ * and then calls `dialAgain`. Returns an unsubscribe function.
+ */
+export function onStreamClosed(listener: () => void): () => void {
+  closedListeners.add(listener);
+  return () => closedListeners.delete(listener);
+}
+
+/** Calls back when the daemon answers again (`dialAgain`). Returns an unsubscribe function. */
+export function onConnectionBack(listener: () => void): () => void {
+  backListeners.add(listener);
+  return () => backListeners.delete(listener);
+}
+
+/**
+ * The daemon answers: dials the event stream unless it has a connection, and
+ * lets every other WebSocket that waits go. With `anew` an open stream is
+ * dialled again too, so that everybody reads again what they missed.
+ */
+export function dialAgain(anew = false) {
+  if (anew && socket && !dialled) {
+    disconnect();
+    // Where reads hung, the other connections may be dead as well, and the new
+    // stream will not go silent to say so.
+    for (const lost of [...lostListeners]) lost();
+  }
+  away = false;
+  connect();
+  for (const back of [...backListeners]) back();
+}
+
+/** True while the event stream is wanted and not open: other WebSockets wait for `onConnectionBack`. */
+export function isStreamDown(): boolean {
+  return closedListeners.size > 0 && handlers.size > 0 && (!socket || dialled > 0);
+}
+
 function connect() {
-  if (socket || handlers.size === 0 || typeof WebSocket === "undefined") return;
+  if (socket || away || handlers.size === 0 || typeof WebSocket === "undefined") return;
   if (!isDaemonReady()) {
     // Never dial the placeholder address: wait until the daemon is picked.
     void daemonReady().then(connect);
@@ -70,9 +123,11 @@ function connect() {
   }
   const current = new WebSocket(wsUrl("/api/events"));
   socket = current;
+  dialled = Date.now();
   watch(current);
   current.onopen = () => {
     if (socket !== current) return;
+    dialled = 0;
     // Client-side event: whatever was published while we were away is gone,
     // so subscribers that mirror daemon state refetch on this.
     deliver({ topic: "connection", kind: "open", payload: {}, ts_ms: Date.now() });
@@ -96,12 +151,17 @@ function connect() {
   current.onclose = () => {
     if (socket !== current) return;
     socket = null;
-    if (handlers.size > 0 && !retry) {
+    // Whether the daemon is there is asked with a request, which can be given up
+    // on. A dial cannot: WebKit makes one at a time, and a dial that hangs keeps
+    // the next waiting for ten seconds, closed or not.
+    away = closedListeners.size > 0;
+    if (!away && handlers.size > 0 && !retry) {
       retry = setTimeout(() => {
         retry = null;
         connect();
       }, 1500);
     }
+    for (const closed of [...closedListeners]) closed();
   };
   current.onerror = () => current.close();
 }
@@ -109,6 +169,7 @@ function connect() {
 function disconnect() {
   if (retry) clearTimeout(retry);
   retry = null;
+  away = false;
   if (watchdog) clearInterval(watchdog);
   watchdog = null;
   const current = socket;

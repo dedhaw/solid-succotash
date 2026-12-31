@@ -3,8 +3,8 @@
  * command "Show MCP servers") with how each of them is, and the quiet note
  * beside the mode while one has failed and nobody has looked.
  *
- * Signing in to a server, and turning one on or off, is left to `/mcp` in a
- * terminal: the CLI saves both for every chat in the folder, not for this one.
+ * Signing in to a server, and turning one on or off, is left to the CLI in a
+ * terminal: it saves both for every chat in the folder, not for this one.
  */
 import { RotateCw } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -15,7 +15,7 @@ import type { McpServer } from "./chat";
 const LOOK_MS = 2000;
 
 /** How a server is, in words. Another word is the provider's own. */
-export function mcpState(server: McpServer): string {
+export function mcpState(server: McpServer, provider?: string): string {
   switch (server.status) {
     case "connected":
       return server.tools === undefined
@@ -26,9 +26,13 @@ export function mcpState(server: McpServer): string {
     case "failed":
       return server.error ? `Failed: ${server.error}` : "Failed";
     case "needs_sign_in":
-      return "Needs sign-in: run /mcp in a terminal";
+      return provider === "codex"
+        ? `Needs sign-in: run codex mcp login ${server.name} in a terminal`
+        : "Needs sign-in: run /mcp in a terminal";
     case "off":
-      return "Off: turn it on with /mcp in a terminal";
+      return provider === "codex"
+        ? "Off in Codex's own settings"
+        : "Off: turn it on with /mcp in a terminal";
     default:
       return server.status.replace(/[-_]+/g, " ");
   }
@@ -78,13 +82,15 @@ export function McpNote({ servers, onOpen }: McpNoteProps) {
 
 export interface McpListProps {
   servers: readonly McpServer[];
+  /** Whose servers they are: where to sign in to one is its own. */
+  provider?: string | undefined;
   /** Has the agent look again; with a name, after connecting to that one again. */
   onRefresh: (reconnect?: string) => void;
   /** `away`: closed by a press somewhere else, which keeps the focus it takes. */
   onClose: (away: boolean) => void;
 }
 
-export function McpList({ servers, onRefresh, onClose }: McpListProps) {
+export function McpList({ servers, provider, onRefresh, onClose }: McpListProps) {
   const root = useRef<HTMLDivElement>(null);
   const calls = useRef({ onRefresh, onClose });
   calls.current = { onRefresh, onClose };
@@ -125,7 +131,7 @@ export function McpList({ servers, onRefresh, onClose }: McpListProps) {
     >
       <ul className="ag-history-list ag-mcp-list">
         {servers.map((server) => {
-          const state = mcpState(server);
+          const state = mcpState(server, provider);
           return (
             <li key={server.name} className="ag-history-row">
               <span className="ag-mcp-row" title={`${server.name}: ${state}`}>

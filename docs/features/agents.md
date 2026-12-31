@@ -928,6 +928,14 @@ through a daemon:
   project's `.mcp.json` were started without asking, in a directory nobody
   had trusted. Should a CLI report such a state, its own word is shown.
 
+**Codex** (0.180.0, with small servers made for it) says when a server starts,
+works or fails (`mcpServer/startupStatus/updated`). The daemon then asks for
+the list (`mcpServerStatus/list`), so a chat without servers is never asked.
+The answer has a server's URL and no other part of its configuration; an error
+is cleaned as above. `reconnect` reloads the servers
+(`config/mcpServer/reload`): Codex connects again to all that failed, and
+leaves those that work. Signing in is `codex mcp login <name>` in a terminal.
+
 ### Slash commands
 
 A slash command is a message: `POST /messages` (or the `prompt` of
@@ -946,6 +954,8 @@ changed (`system`/`commands_changed`), the new list replaces the old one.
 The lists are kept per provider and worktree (the latest 40), also on disk
 (`<data dir>/agents/commands.json`): after the daemon starts most chats are
 asleep, and a list that is a little old is better than an empty menu.
+A Codex chat lists `/compact` and the person's skills; the notes on Codex
+above "Adding a provider" say how.
 
 Checked with Claude Code 2.1.352:
 
@@ -2071,8 +2081,30 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   its `activity`. Codex 0.179.0 gives its model the tool for it only with
   `tools.update_plan.enabled` in the person's own settings, which the daemon
   leaves as they are.
-- Not there: usage limits, cost, slash commands,
-  modes, forking and rewinding.
+- **Compacting**: the item `contextCompaction` is the session's `activity`
+  while it runs, and a line says afterwards that the conversation was
+  compacted. Codex does not say how long it was. (Recorded with 0.180.0 and a
+  stand-in for the model.)
+- **Usage limits** come with each turn (`account/rateLimits/updated`). Codex
+  says how long a window is, and the daemon names it: `five_hour`,
+  `seven_day`, else e.g. `30_day`. A limit that is not the account's own has its
+  name added. The status is the daemon's: `allowed_warning` from 80%,
+  `rejected` at 100%. A turn that ends with `usageLimitExceeded` was refused by
+  a limit, so the chat can go on at the reset (`limit_stop`). Codex sends only
+  what is new, so the daemon keeps what it said of each limit. The time is that
+  of the limit's windows at 100%, the later of two. There is none if credits, a
+  workspace's own limit or a spending limit is the reason, or if two limits are
+  used up, since Codex does not say which one refused. (Recorded with 0.180.0 and a stand-in for the service.)
+- **Slash commands** are `/compact` and the person's skills (`skills/list`,
+  asked again on `skills/changed`; one that is switched off is left out).
+  `/compact` becomes `thread/compact/start`, which is a turn of its own; with
+  words after it, it is a message like any other. A message that starts with
+  the name of a skill goes to the model as it was written, with the skill
+  beside it, and Codex adds the text of the skill's file. A message with `/`
+  in front waits until the skills are known. The commands of Codex's own
+  terminal screen (`/status`, `/review`) are not there. (Recorded with 0.180.0
+  and a stand-in for the model.)
+- Not there: cost, modes, forking and rewinding.
 
 What an Antigravity chat does and does not do (`chat/acp/`,
 [ADR-020](../adr/020-antigravity-chats-through-acp.md)), checked with `agy`

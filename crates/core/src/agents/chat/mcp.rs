@@ -1,5 +1,5 @@
-//! The MCP servers of a Claude Code chat, as the CLI's `mcp_status` answer
-//! lists them.
+//! The MCP servers of a chat, as Claude Code's `mcp_status` answer lists them,
+//! and Codex's to `mcpServerStatus/list`.
 //!
 //! The answer carries each server's whole configuration: its command and
 //! arguments, its URL and its headers, any of which can hold a credential.
@@ -12,7 +12,7 @@ use workspace_protocol::agents::McpServer;
 
 use super::claude::plain_name;
 
-const MAX_SERVERS: usize = 200;
+pub(super) const MAX_SERVERS: usize = 200;
 const MAX_NAME_CHARS: usize = 200;
 const MAX_ERROR_CHARS: usize = 200;
 /// Shorter pieces of a configuration say nothing, and are parts of words.
@@ -60,6 +60,37 @@ fn server(entry: &Value) -> Option<McpServer> {
     })
 }
 
+/// The servers of Codex's answer to `mcpServerStatus/list`. It has no
+/// command or environment, but the URL of a server that is reached by one.
+pub(super) fn codex_servers(answer: &Value) -> Option<Vec<McpServer>> {
+    let server = |entry: &Value| {
+        let name = entry["name"].as_str().filter(|name| nameable(name))?;
+        let status = match entry["runtimeStatus"].as_str() {
+            Some("starting") => "connecting".to_string(),
+            Some("authenticationRequired") => "needs_sign_in".to_string(),
+            Some("disabled") => "off".to_string(),
+            Some("notStarted") | None => "not_started".to_string(),
+            Some(other) => plain_name(other),
+        };
+        let tools = entry["tools"].as_object().map(|tools| tools.len());
+        let urls = Value::Array(vec![entry["httpUrl"].clone(), entry["httpOrigin"].clone()]);
+        Some(McpServer {
+            name: name.to_string(),
+            scope: None,
+            tools: tools
+                .filter(|_| status == "connected")
+                .map(|tools| u32::try_from(tools).unwrap_or(u32::MAX)),
+            error: entry["toolsError"]
+                .as_str()
+                .filter(|_| status == "failed")
+                .and_then(|error| error_text(error, &urls)),
+            status,
+        })
+    };
+    let list = answer["data"].as_array()?;
+    Some(list.iter().filter_map(server).take(MAX_SERVERS).collect())
+}
+
 /// A name that can be shown as it is, and sent back as it is.
 fn nameable(name: &str) -> bool {
     !name.trim().is_empty()
@@ -69,7 +100,7 @@ fn nameable(name: &str) -> bool {
 
 /// Why a server failed, without what its configuration says.
 fn error_text(error: &str, config: &Value) -> Option<String> {
-    if error.contains("ENOENT") {
+    if error.contains("ENOENT") || error.contains("No such file or directory (os error 2)") {
         return Some("Its program was not found".to_string());
     }
     let mut secrets = Vec::new();
@@ -123,6 +154,47 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn codexs_servers_are_told_in_the_same_words() {
+        // Shortened copies of what Codex 0.180.0 answered, but for the states
+        // it was not seen in: those are from its schema.
+        let tool = json!({ "description": "d", "inputSchema": { "type": "object" } });
+        let answer = json!({ "data": [
+            { "name": "bad", "runtimeStatus": "failed", "httpUrl": null, "tools": {},
+              "toolsError": "MCP startup failed: No such file or directory (os error 2)" },
+            { "name": "good", "runtimeStatus": "connected", "toolsError": null,
+              "tools": { "greet": tool, "wave": tool } },
+            { "name": "off", "runtimeStatus": "disabled", "tools": {}, "toolsError": null },
+            { "name": "far", "runtimeStatus": "failed", "tools": {},
+              "httpUrl": "https://example.com/hush", "httpOrigin": "https://example.com",
+              "toolsError": "no answer from https://example.com/hush at hush" },
+            { "name": "door", "runtimeStatus": "authenticationRequired" },
+            { "name": "slow", "runtimeStatus": "starting" },
+            { "name": "idle", "runtimeStatus": "notStarted" },
+        ], "nextCursor": null });
+        let servers = codex_servers(&answer).unwrap();
+        let told: Vec<_> = servers
+            .iter()
+            .map(|server| (server.name.as_str(), server.status.as_str(), server.tools))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("bad", "failed", None),
+                ("good", "connected", Some(2)),
+                ("off", "off", None),
+                ("far", "failed", None),
+                ("door", "needs_sign_in", None),
+                ("slow", "connecting", None),
+                ("idle", "not_started", None),
+            ]
+        );
+        let error = |index: usize| servers[index].error.as_deref();
+        assert_eq!(error(0), Some("Its program was not found"));
+        assert!(error(3).is_some_and(|error| !error.contains("hush")));
+        assert_eq!(codex_servers(&json!({})), None);
+    }
 
     #[test]
     fn only_what_a_person_needs_is_read_of_a_server() {

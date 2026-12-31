@@ -3,8 +3,8 @@ import { useEffect, useRef } from "react";
 import { DrawerScrim, useDrawer } from "../features/mobile/drawer";
 import { featuresIn, findFeature, features as registry } from "../features/registry";
 import { Welcome } from "../features/welcome/Welcome";
-import { daemonReady, onDaemonChange, pingDaemon } from "../lib/daemon";
 import { CommandLayer, isComposing } from "./commands";
+import { useDaemonConnection } from "./connection";
 import { topCover, useCover, useCovered } from "./covers";
 import { Overlays } from "./overlays/Overlays";
 import { ShellCommands } from "./shell/commands";
@@ -12,6 +12,7 @@ import { EnvTray } from "./shell/EnvTray";
 import { Sidebar } from "./shell/Sidebar";
 import { Stage } from "./shell/Stage";
 import { TopBar } from "./shell/TopBar";
+import { useFilesForEditor } from "./shell/useFilesForEditor";
 import { useTray } from "./shell/useTray";
 import { WorktreeCommands } from "./shell/worktreeCommands";
 import { useShell } from "./store";
@@ -23,36 +24,6 @@ import { useRepoOpening, useWorkspaceSync } from "./workspace/sync";
 function requestedView() {
   const params = new URLSearchParams(window.location.search);
   return { view: params.get("view"), widget: params.get("widget") === "1" };
-}
-
-function useDaemonConnection() {
-  const setStatus = useShell((state) => state.setDaemonStatus);
-  useEffect(() => {
-    // The one health check whose answer still counts. Starting another, or
-    // switching daemons, aborts it so a late answer about the previous
-    // daemon cannot overwrite the status of the current one.
-    let inFlight: AbortController | null = null;
-    const check = async () => {
-      inFlight?.abort();
-      const mine = new AbortController();
-      inFlight = mine;
-      const online = await pingDaemon(mine.signal);
-      if (inFlight !== mine || mine.signal.aborted) return;
-      setStatus(online ? "online" : "offline");
-    };
-    const unsubscribe = onDaemonChange(() => {
-      setStatus("connecting");
-      check();
-    });
-    daemonReady().then(check);
-    const timer = setInterval(check, 5000);
-    return () => {
-      inFlight?.abort();
-      inFlight = null;
-      unsubscribe();
-      clearInterval(timer);
-    };
-  }, [setStatus]);
 }
 
 function SettingsView() {
@@ -121,6 +92,7 @@ function Shell() {
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const sidebarShown = useWorkspace(selectSidebarShown);
   const tray = useTray();
+  useFilesForEditor();
   // No repository: the welcome screen, until something asks for a panel
   // anyway (a terminal in the home folder).
   const welcome = useShell((state) => !hasRepo && !state.welcomeDismissed);
@@ -136,10 +108,10 @@ function Shell() {
   // Settings covers it where it is. Out of use meanwhile, so the keys and
   // presses meant for Settings do not close it.
   const inSettings = useShell((state) => state.settings !== null);
-  // "shown": over a full agent view, which keeps clear of it. "menu": dropped
+  // "shown": over an agent or a file, which keeps clear of it. "menu": dropped
   // down from the top bar's Environment button over whatever else is there.
   const trayAttr = !trayShown ? "hidden" : tray.place === "menu" ? "menu" : "shown";
-  // Back on a full agent view the menu is closed, so the next time the tray is
+  // Back over a single pane the menu is closed, so the next time the tray is
   // a menu it starts closed.
   const setTrayMenuOpen = useWorkspace((state) => state.setTrayMenuOpen);
   useEffect(() => {

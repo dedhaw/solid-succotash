@@ -19,6 +19,7 @@ import { reveal } from "../../lib/unseen";
 import { AgentLogo } from "../agents/AgentLogo";
 import { stopTerminal } from "../agents/api";
 import { answerPermission, type PermissionDecision, stopChat } from "../agents/chat";
+import { stopListing, useLeftChats } from "../agents/leftChats";
 import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
 import { showSubagent, useSubagentView } from "../agents/subagent";
 import { showsWhole } from "../agents/whole";
@@ -64,15 +65,17 @@ function useAgentRows(): { scope: string; rows: AgentRow[] } {
         .map((tab) => [tab.ref, tab.name]),
     ),
   );
+  // Chats left for another harness stay listed, though they have ended.
+  const left = useLeftChats((state) => state.ids);
   const rows = useMemo(() => {
     if (!workspace) return [];
     const typed = new Map<string, string>(JSON.parse(typedNames));
-    const open = new Set(shownRefs.split("\n"));
+    const open = new Set([...shownRefs.split("\n"), ...left]);
     return agentRows({ chats, sessions, providers }, workspace, open).map((row) => {
       const name = typed.get(row.id);
       return name ? { ...row, title: name } : row;
     });
-  }, [chats, sessions, providers, workspace, shownRefs, typedNames]);
+  }, [chats, sessions, providers, workspace, shownRefs, typedNames, left]);
   return { scope: workspace?.id ?? "", rows };
 }
 
@@ -242,6 +245,7 @@ function NewAgent() {
  * terminal stays.
  */
 export function closeAgent(row: Pick<AgentRow, "id" | "kind">): void {
+  stopListing(row.id);
   const state = useWorkspace.getState();
   const tabs = state.panes.flatMap((pane) =>
     pane.tabs
@@ -300,7 +304,9 @@ function AgentList() {
           leaveTrayMenu();
         };
         /** Two chats of one harness are told apart by their titles. */
-        const named = row.title ? `${row.title}, ${row.name}` : row.name;
+        const titled = row.title ? `${row.title}, ${row.name}` : row.name;
+        /** A terminal agent is not taken for a chat of the same harness. */
+        const named = row.kind === "terminal" ? `${titled}, terminal` : titled;
         /** In a workspace of several worktrees, the branch it works in too. */
         const called = row.worktree ? `${named}, in ${row.worktree}` : named;
         return (
@@ -333,6 +339,7 @@ function AgentList() {
                   ) : (
                     <span className="env-aname">{row.name}</span>
                   )}
+                  {row.kind === "terminal" ? <span className="env-aharness">Terminal</span> : null}
                   {row.worktree ? (
                     <span className="env-awt" title={`Works in ${row.worktree}`}>
                       {row.worktree}

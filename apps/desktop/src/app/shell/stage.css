@@ -105,6 +105,11 @@
   padding: 12px;
 }
 
+/* Beside the Environment tray, level with the tray's top edge. */
+.shell[data-tray-place="over"] .st-pane.st-solo[data-kind="editor"] {
+  padding-top: 8px;
+}
+
 /* An agent on its own sits directly on the stage. */
 .st-pane.st-solo[data-kind="agent"] {
   padding: 0;
@@ -498,7 +503,8 @@
 /* Hangs from the pane, under the "+": the strip clips what is inside it. */
 .st-menu {
   z-index: 6;
-  min-width: 200px;
+  /* `menuPlace` leaves 8px to its left and 12px to its right. */
+  min-width: min(200px, calc(100% - 20px));
   transform-origin: top left;
 }
 
@@ -608,6 +614,33 @@
   transition:
     opacity var(--med) var(--ease),
     visibility 0s;
+}
+
+/* A file ends where the tray begins, as the tab strip does: the view is the
+   panel then, not the body behind it. The body keeps its width, so the views
+   hidden in it (a terminal, a transcript) are not laid out again. */
+.shell[data-tray-place="over"] .st-pane[data-kind="editor"] > .st-body {
+  background: transparent;
+}
+
+.shell[data-tray-place="over"] .st-view[data-kind="editor"] {
+  border-radius: inherit;
+  background: var(--surf);
+  transition:
+    right var(--med) var(--ease),
+    opacity var(--fast) ease,
+    visibility 0s var(--fast);
+}
+
+.shell[data-tray-place="over"] .st-view[data-kind="editor"].st-on {
+  transition:
+    right var(--med) var(--ease),
+    opacity var(--med) var(--ease),
+    visibility 0s;
+}
+
+.shell[data-tray="shown"] .st-view[data-kind="editor"] {
+  right: var(--tray-room);
 }
 
 /* Behind the welcome screen the active view is hidden by name: it sets its

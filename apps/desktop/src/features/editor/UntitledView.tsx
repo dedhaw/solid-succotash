@@ -1,6 +1,6 @@
 /**
- * An editor tab with no file yet: the worktree's files beside an empty
- * buffer called "Untitled". The buffer is plain text until what is typed or
+ * An editor tab with no file yet: an empty buffer called "Untitled". The
+ * worktree's files are in the Environment tray beside it. The buffer is plain text until what is typed or
  * pasted reads as a language (`detect.ts`); saving asks for a path, writes
  * the file, and the tab becomes that file's tab.
  */
@@ -14,10 +14,9 @@ import type { TabViewProps } from "../tabs";
 import { createEntry, writeFile } from "./api";
 import { CodeEditor } from "./CodeEditor";
 import { detectLanguage } from "./detect";
-import { FileTree } from "./FileTree";
 import { useTabRoot } from "./home";
 import { languageLabel } from "./language";
-import { fileRef, openFile } from "./open";
+import { fileRef } from "./open";
 import { tabId as docIdOf, useEditor } from "./store";
 import {
   askSave,
@@ -31,8 +30,6 @@ import {
 
 /** How long typing pauses before the language is guessed again. */
 const DETECT_MS = 250;
-/** Narrower than this, the pane shows the buffer alone. */
-const TREE_MIN_WIDTH = 520;
 
 export const SAVE_AS_SHORTCUT = "Mod+Shift+S";
 
@@ -163,16 +160,13 @@ function SaveField({
   );
 }
 
-export function UntitledView({ tab, paneId, visible, focused }: TabViewProps) {
+export function UntitledView({ tab, visible, focused }: TabViewProps) {
   const worktree = useTabRoot(tab);
   const text = useUntitled((state) => state.texts[tab.id] ?? "");
   const asking = useUntitled((state) => state.asking === tab.id);
   const [language, setLanguage] = useState(() => detectLanguage(text));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [narrow, setNarrow] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const element = useRef<HTMLDivElement>(null);
   // What the editor starts with; after that it holds the text itself.
   const [initial] = useState(text);
 
@@ -206,22 +200,6 @@ export function UntitledView({ tab, paneId, visible, focused }: TabViewProps) {
     if (!asking) setError(null);
   }, [asking]);
 
-  // Files come and go while the tab is away: list them again on the way back.
-  const first = useRef(true);
-  useEffect(() => {
-    if (!visible) return;
-    if (first.current) first.current = false;
-    else setRefresh((count) => count + 1);
-  }, [visible]);
-
-  useEffect(() => {
-    const box = element.current;
-    if (!box || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setNarrow(box.clientWidth < TREE_MIN_WIDTH));
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, []);
-
   const save = async (path: string) => {
     if (!worktree) return;
     setBusy(true);
@@ -232,7 +210,7 @@ export function UntitledView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   return (
-    <div className="ed-root ed-untitled" ref={element} data-narrow={narrow}>
+    <div className="ed-root ed-untitled">
       <div className="ed-head">
         {asking && worktree ? (
           <SaveField suggestion={suggestedName(language)} busy={busy} onSave={save} />
@@ -261,28 +239,15 @@ export function UntitledView({ tab, paneId, visible, focused }: TabViewProps) {
         </p>
       ) : null}
 
-      <div className="ed-split">
-        {worktree && !narrow ? (
-          <div className="ed-tree">
-            <FileTree
-              root={worktree}
-              showIgnored={false}
-              refreshKey={refresh}
-              activePath={null}
-              onOpen={(path) => openFile(worktree, path, paneId)}
-            />
-          </div>
-        ) : null}
-        <div className="ed-body">
-          <CodeEditor
-            path="Untitled"
-            language={language}
-            initialValue={initial}
-            visible={visible}
-            takeFocus={focused && !asking}
-            onChange={(value) => editUntitled(tab.id, value)}
-          />
-        </div>
+      <div className="ed-body">
+        <CodeEditor
+          path="Untitled"
+          language={language}
+          initialValue={initial}
+          visible={visible}
+          takeFocus={focused && !asking}
+          onChange={(value) => editUntitled(tab.id, value)}
+        />
       </div>
     </div>
   );

@@ -30,12 +30,14 @@ fn said(method: &str, mut params: Value) -> String {
     json!({ "method": method, "params": params }).to_string()
 }
 
-/// A codec with an open conversation in `/w`. The next request has id 3.
+/// A codec with an open conversation in `/w`, without skills. The next
+/// request has id 4.
 fn opened() -> CodexCodec {
     let mut codec = CodexCodec::new(Path::new("/w"));
     codec.hello();
     codec.decode(r#"{"id":1,"result":{"userAgent":"workspace/0.179.0"}}"#);
     codec.decode(&open_answer(2));
+    codec.decode(r#"{"id":3,"result":{"data":[]}}"#);
     codec
 }
 
@@ -261,7 +263,7 @@ fn an_interrupt_before_the_turn_has_an_id_is_not_lost() {
     assert_eq!(codec.interrupt().unwrap(), "");
     // The answer to `turn/start` names the turn, but Codex refuses to
     // interrupt it before it has said that it started.
-    let answer = r#"{"id":3,"result":{"turn":{"id":"turn-1"}}}"#;
+    let answer = r#"{"id":4,"result":{"turn":{"id":"turn-1"}}}"#;
     assert_eq!(codec.decode(answer), []);
     assert_eq!(codec.interrupt().unwrap(), "");
     let started = said("turn/started", json!({ "turn": { "id": "turn-1" } }));
@@ -369,6 +371,168 @@ fn input_for_a_running_command_is_shown() {
             "{updates:?}"
         );
     }
+}
+
+#[test]
+fn the_accounts_usage_limits_are_told() {
+    let mut codec = working();
+    let mut told = |limits: Value| {
+        let params = json!({ "rateLimits": limits });
+        codec.decode(
+            &json!({ "method": "account/rateLimits/updated", "params": params }).to_string(),
+        )
+    };
+    let limit = |window: &str, used, resets_at_ms, status: &str| RateLimit {
+        window: window.into(),
+        utilization: Some(used),
+        resets_at_ms,
+        status: status.into(),
+    };
+    // As Codex 0.180.0 wrote it, without a conversation's id.
+    let updates = told(json!({
+        "limitId": "codex", "limitName": null, "normalModelSlug": null,
+        "primary": { "usedPercent": 92, "windowDurationMins": 300, "resetsAt": 1798740827 },
+        "secondary": { "usedPercent": 31, "windowDurationMins": 10080, "resetsAt": 1799137227 },
+        "credits": null, "individualLimit": null, "spendControlReached": null,
+        "planType": null, "rateLimitReachedType": null,
+    }));
+    let five = limit(
+        "five_hour",
+        0.92,
+        Some(1_798_740_827_000),
+        "allowed_warning",
+    );
+    let week = limit("seven_day", 0.31, Some(1_799_137_227_000), "allowed");
+    assert_eq!(updates, vec![Update::Limits(vec![five, week])]);
+    // Another limit does not take the place of the account's.
+    let updates = told(json!({
+        "limitId": "codex_other", "limitName": "Fast",
+        "primary": { "usedPercent": 100, "windowDurationMins": 1440, "resetsAt": null },
+    }));
+    let own = limit("1_day_Fast", 1.0, None, "rejected");
+    assert_eq!(updates, vec![Update::Limits(vec![own])]);
+    assert!(told(json!({ "limitId": "new", "primary": null, "secondary": null })).is_empty());
+}
+
+#[test]
+fn a_turn_that_a_usage_limit_refused_says_when_it_resets() {
+    let window = |used: u32, resets: u64| json!({ "usedPercent": used, "windowDurationMins": 300, "resetsAt": resets });
+    // As Codex 0.180.0 ends such a turn.
+    let refused = |info: &str| {
+        let error = json!({ "message": "You’ve hit your usage limit.", "codexErrorInfo": info });
+        let turn = json!({ "id": "turn-1", "status": "failed", "error": error });
+        said("turn/completed", json!({ "turn": turn }))
+    };
+    let ended = |said: &[Value], info: &str| {
+        let mut codec = working();
+        for limits in said {
+            let params = json!({ "rateLimits": limits });
+            let line = json!({ "method": "account/rateLimits/updated", "params": params });
+            codec.decode(&line.to_string());
+        }
+        let updates = codec.decode(&refused(info));
+        let end = updates
+            .iter()
+            .position(|one| matches!(one, Update::TurnEnd { ok: false, .. }));
+        match updates.get(end.unwrap() + 1) {
+            Some(Update::LimitReached { resets_at_ms }) => Some(*resets_at_ms),
+            _ => None,
+        }
+    };
+    let when = |said: &[Value]| ended(said, "usageLimitExceeded").expect("a limit refused it");
+    let used_up =
+        json!({ "limitId": "codex", "primary": window(100, 4), "secondary": window(31, 9) });
+    assert_eq!(when(std::slice::from_ref(&used_up)), Some(4000));
+    assert_eq!(
+        ended(std::slice::from_ref(&used_up), "serverOverloaded"),
+        None
+    );
+    // Not guessed.
+    assert_eq!(when(&[]), None);
+    assert_eq!(when(&[json!({ "primary": window(99, 5) })]), None);
+    // What an update leaves out still holds: the week is used up too.
+    let week = json!({ "limitId": "codex", "secondary": window(100, 9) });
+    let five = json!({ "limitId": "codex", "primary": window(100, 4), "secondary": null });
+    assert_eq!(when(&[week, five]), Some(9000));
+    // Time does not help here, also when only an earlier update said so.
+    let mut credits = used_up.clone();
+    credits["rateLimitReachedType"] = "workspace_member_credits_depleted".into();
+    assert_eq!(when(&[credits, used_up.clone()]), None);
+    let mut spent = used_up.clone();
+    spent["spendControlReached"] = true.into();
+    assert_eq!(when(&[spent.clone()]), None);
+    spent["spendControlReached"] = false.into();
+    assert_eq!(when(&[spent]), Some(4000));
+    // Another limit does not take the place of the account's, and with both
+    // used up it is not known which one it was.
+    let other = |used| json!({ "limitId": "codex_other", "primary": window(used, 7) });
+    assert_eq!(when(&[used_up.clone(), other(20)]), Some(4000));
+    assert_eq!(when(&[used_up, other(100)]), None);
+}
+
+#[test]
+fn the_mcp_servers_are_asked_for_when_there_is_news_of_one() {
+    let news = |thread: &str, status: &str| {
+        let params = json!({ "threadId": thread, "name": "good", "status": status });
+        json!({ "method": "mcpServer/startupStatus/updated", "params": params }).to_string()
+    };
+    // Before the conversation is known by its id: asked for once it is.
+    let mut codec = CodexCodec::new(Path::new("/repo/wt"));
+    codec.hello();
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    assert!(codec.decode(&news(THREAD, "starting")).is_empty());
+    let lines = sent(&codec.decode(&open_answer(2)));
+    let ask = lines.last().unwrap();
+    assert_eq!(ask["method"], "mcpServerStatus/list");
+    assert_eq!(ask["params"]["threadId"], THREAD);
+    // Once at a time, and again if there was more news meanwhile.
+    assert!(codec.decode(&news(THREAD, "ready")).is_empty());
+    let answer = |id: &Value| {
+        let data = json!([{ "name": "good", "runtimeStatus": "connected", "tools": { "a": {} } }]);
+        json!({ "id": id, "result": { "data": data } }).to_string()
+    };
+    let updates = codec.decode(&answer(&ask["id"]));
+    assert!(matches!(&updates[0], Update::Mcp(servers) if servers[0].tools == Some(1)));
+    let again = sent(&updates).remove(0);
+    assert_eq!(again["method"], "mcpServerStatus/list");
+    assert!(sent(&codec.decode(&answer(&again["id"]))).is_empty());
+    // A sub-agent has its own.
+    assert!(codec.decode(&news("sub", "failed")).is_empty());
+
+    // To connect to one again, and then say how it went.
+    let reload: Value = serde_json::from_str(&codec.mcp(Some("good")).unwrap()).unwrap();
+    assert_eq!(reload["method"], "config/mcpServer/reload");
+    let done = json!({ "id": reload["id"], "result": {} }).to_string();
+    assert_eq!(
+        sent(&codec.decode(&done))[0]["method"],
+        "mcpServerStatus/list"
+    );
+}
+
+#[test]
+fn it_says_that_the_conversation_is_compacted() {
+    let mut codec = working();
+    let item = json!({ "item": { "type": "contextCompaction", "id": "01a2cd15" } });
+    let updates = codec.decode(&said("item/started", item.clone()));
+    assert!(matches!(
+        &updates[..],
+        [Update::Activity(Some(ChatActivity {
+            kind: ActivityKind::Compacting,
+            ..
+        }))]
+    ));
+    let updates = codec.decode(&said("item/completed", item.clone()));
+    assert_eq!(updates[0], Update::Activity(None));
+    assert!(matches!(&updates[1], Update::Notice { text, .. } if text.contains("compacted")));
+    // A sub-agent's is not the chat's.
+    codec.decode(&sub_said(
+        "sub",
+        "turn/started",
+        json!({ "turn": { "id": "s" } }),
+    ));
+    let updates = codec.decode(&sub_said("sub", "item/started", item));
+    let compacting = |update: &Update| matches!(update, Update::Activity(Some(_)));
+    assert!(!updates.iter().any(compacting), "{updates:?}");
 }
 
 #[test]
@@ -1302,14 +1466,14 @@ fn the_model_and_the_effort_change_when_codex_says_so() {
     );
     // One at a time.
     assert_eq!(codec.set_effort(Some("max")).unwrap(), "");
-    let updates = codec.decode(r#"{"id":3,"result":{}}"#);
+    let updates = codec.decode(r#"{"id":4,"result":{}}"#);
     assert_eq!(updates[0], Update::Model("gpt-6-luna".into()));
     assert_eq!(
         updates[1],
         Setting::Model(Some("gpt-6-luna".into())).update(true)
     );
     assert_eq!(sent(&updates)[0]["params"]["effort"], "max");
-    let refused = codec.decode(r#"{"id":4,"error":{"code":-32600,"message":"no"}}"#);
+    let refused = codec.decode(r#"{"id":5,"error":{"code":-32600,"message":"no"}}"#);
     assert_eq!(refused, [Setting::Effort(Some("max".into())).update(false)]);
 }
 
@@ -1332,11 +1496,11 @@ fn back_to_the_default_names_it() {
         let ask: Value = serde_json::from_str(&codec.set_model(None).unwrap()).unwrap();
         assert_eq!(ask["method"], "config/read");
         codec.set_effort(None);
-        let config = json!({ "id": 3, "result": { "config": config } }).to_string();
+        let config = json!({ "id": 4, "result": { "config": config } }).to_string();
         assert_eq!(sent(&codec.decode(&config))[0]["method"], "model/list");
-        let listed = json!({ "id": 4, "result": models }).to_string();
+        let listed = json!({ "id": 5, "result": models }).to_string();
         assert_eq!(sent(&codec.decode(&listed))[0]["params"]["model"], model);
-        let updates = codec.decode(r#"{"id":5,"result":{}}"#);
+        let updates = codec.decode(r#"{"id":6,"result":{}}"#);
         assert_eq!(updates[1], Setting::Model(None).update(true));
         assert_eq!(sent(&updates)[0]["params"]["effort"], effort);
     }
@@ -1344,7 +1508,7 @@ fn back_to_the_default_names_it() {
     let mut codec = opened();
     codec.set_model(None);
     codec.set_effort(None);
-    let updates = codec.decode(r#"{"id":3,"error":{"code":-1,"message":"no"}}"#);
+    let updates = codec.decode(r#"{"id":4,"error":{"code":-1,"message":"no"}}"#);
     let kept = [
         Setting::Model(None).update(false),
         Setting::Effort(None).update(false),
@@ -1969,4 +2133,115 @@ async fn a_restart_goes_on_with_the_same_conversation() {
     for open in opened {
         assert_eq!(open["params"]["model"], "gpt-5.6-luna");
     }
+}
+
+/// As Codex 0.180.0 lists them, shortened.
+fn skills(id: &Value) -> String {
+    let skill = |name: &str, enabled: bool, interface: Value| {
+        json!({ "name": name, "description": format!("All about {name}"), "scope": "repo",
+            "path": format!("/w/.agents/skills/{name}/SKILL.md"), "enabled": enabled,
+            "interface": interface })
+    };
+    json!({ "id": id, "result": { "data": [{ "cwd": "/w", "errors": [], "skills": [
+        skill("greet", true, json!({ "shortDescription": "Says hello" })),
+        skill("plain", true, Value::Null),
+        skill("off", false, Value::Null),
+    ] }] } })
+    .to_string()
+}
+
+#[test]
+fn a_skill_is_a_slash_command() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.hello();
+    // The first message is there before the skills are known: it waits.
+    codec.user_message("/greet Ann");
+    let ask = sent(&codec.decode(r#"{"id":1,"result":{}}"#)).remove(2);
+    assert_eq!(ask["method"], "skills/list");
+    assert_eq!(ask["params"], json!({ "cwds": ["/w"] }));
+    assert!(sent(&codec.decode(&open_answer(2))).is_empty());
+
+    let updates = codec.decode(&skills(&ask["id"]));
+    let Update::Commands(commands) = &updates[0] else {
+        panic!("{updates:?}")
+    };
+    let listed: Vec<_> = commands
+        .iter()
+        .map(|command| (command.name.as_str(), command.description.as_str()))
+        .collect();
+    assert_eq!(listed[0].0, "compact");
+    assert_eq!(
+        listed[1..],
+        [("greet", "Says hello"), ("plain", "All about plain")]
+    );
+    let turn = &sent(&updates)[0];
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(
+        turn["params"]["input"],
+        json!([{ "type": "text", "text": "/greet Ann" },
+            { "type": "skill", "name": "greet", "path": "/w/.agents/skills/greet/SKILL.md" }])
+    );
+
+    // One that is switched off, no skill, and a path are only text.
+    codec.decode(&over("completed"));
+    for text in ["/off", "/nothing", "/w/a.txt is wrong", "say /greet"] {
+        let turn: Value = serde_json::from_str(&codec.user_message(text)).unwrap();
+        assert_eq!(
+            turn["params"]["input"],
+            json!([{ "type": "text", "text": text }])
+        );
+        codec.decode(&over("completed"));
+    }
+
+    // The files changed: asked again.
+    let changed = r#"{"method":"skills/changed","params":{}}"#;
+    assert_eq!(sent(&codec.decode(changed))[0]["method"], "skills/list");
+}
+
+#[test]
+fn a_slash_message_goes_out_also_when_the_skills_stay_unknown() {
+    let refused = r#"{"id":3,"error":{"code":-32601,"message":"unknown method"}}"#;
+    let cut = r#"{"id":3,"result":{"data":[{"cwd":"/w","skills":[{"name":"gre"#;
+    for too_long in [false, true] {
+        let mut codec = CodexCodec::new(Path::new("/w"));
+        codec.hello();
+        codec.user_message("/greet Ann");
+        codec.decode(r#"{"id":1,"result":{}}"#);
+        codec.decode(&open_answer(2));
+        let updates = if too_long {
+            codec.decode_cut(cut)
+        } else {
+            codec.decode(refused)
+        };
+        let lines = sent(&updates);
+        assert_eq!(lines[0]["method"], "turn/start", "{too_long}");
+        assert_eq!(lines[0]["params"]["input"][0]["text"], "/greet Ann");
+    }
+}
+
+#[test]
+fn compact_is_done_by_codex_and_not_said_to_the_model() {
+    let mut codec = opened();
+    let ask: Value = serde_json::from_str(&codec.user_message("/compact")).unwrap();
+    assert_eq!(ask["method"], "thread/compact/start");
+    assert_eq!(ask["params"], json!({ "threadId": THREAD }));
+    // It is a turn: the next message waits for its end.
+    assert_eq!(codec.user_message("go on"), "");
+    codec.decode(&json!({ "id": ask["id"], "result": {} }).to_string());
+    codec.decode(&said("turn/started", json!({ "turn": { "id": "turn-1" } })));
+    let updates = codec.decode(&over("completed"));
+    assert!(updates
+        .iter()
+        .any(|update| matches!(update, Update::TurnEnd { ok: true, .. })));
+    assert_eq!(sent(&updates)[0]["method"], "turn/start");
+}
+
+#[test]
+fn asked_too_early_the_mcp_servers_come_with_the_conversation() {
+    let mut codec = CodexCodec::new(Path::new("/w"));
+    codec.hello();
+    assert_eq!(codec.mcp(None).unwrap(), "");
+    codec.decode(r#"{"id":1,"result":{}}"#);
+    let lines = sent(&codec.decode(&open_answer(2)));
+    assert_eq!(lines.last().unwrap()["method"], "mcpServerStatus/list");
 }

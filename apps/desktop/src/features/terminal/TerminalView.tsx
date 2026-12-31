@@ -15,7 +15,7 @@ import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
-import { onConnectionLost } from "../../lib/events";
+import { DIAL_LIMIT_MS, isStreamDown, onConnectionBack, onConnectionLost } from "../../lib/events";
 import { focusForTyping, isTouchOnly } from "../../lib/touch";
 import { clearTerminal, terminalSocketUrl } from "./api";
 import { KeyRow } from "./KeyRow";
@@ -127,9 +127,14 @@ export function TerminalView({
     if (typeof WebSocket === "undefined") return;
     let disposed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
+    let limit: ReturnType<typeof setTimeout> | undefined;
 
     const connect = () => {
       const current = new WebSocket(terminalSocketUrl(id));
+      clearTimeout(limit);
+      limit = setTimeout(() => {
+        if (current.readyState === WebSocket.CONNECTING) current.close();
+      }, DIAL_LIMIT_MS);
       current.binaryType = "arraybuffer";
       socket.current = current;
 
@@ -171,10 +176,23 @@ export function TerminalView({
         socket.current = null;
         setConnected(false);
         disconnected.current?.();
-        retry = setTimeout(connect, RECONNECT_MS);
+        wait();
       };
     };
+    const wait = () => {
+      retry = setTimeout(() => {
+        // With the event stream down the daemon is away: `onConnectionBack` says when.
+        if (!isStreamDown()) connect();
+      }, RECONNECT_MS);
+    };
     connect();
+    // The daemon is back: no need to wait for the next try.
+    const stopWaiting = onConnectionBack(() => {
+      if (socket.current) return;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      connect();
+    });
     // Typing into a dead connection goes nowhere, and it can look open for
     // many minutes. One that is already waiting to be dialled again is not here.
     const stopWatching = onConnectionLost(() => {
@@ -182,12 +200,14 @@ export function TerminalView({
       if (!dead) return;
       socket.current = null;
       dead.close();
-      connect();
+      if (!isStreamDown()) connect();
     });
 
     return () => {
       disposed = true;
       stopWatching();
+      stopWaiting();
+      clearTimeout(limit);
       if (retry) clearTimeout(retry);
       const current = socket.current;
       socket.current = null;

@@ -15,6 +15,7 @@ import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
 import { formatShortcut } from "../commands";
 import { SidebarIcon } from "../icons/ws";
 import { useShell } from "../store";
+import { TryNow } from "../TryNow";
 import { useWorkspace } from "../workspace/store";
 import { ENV_MENU_BUTTON } from "./EnvTray";
 import { useFullscreen } from "./useFullscreen";
@@ -29,19 +30,22 @@ function Status() {
   ];
   const online = status === "online";
   return (
-    <span className={`status status-${status}`} role="status">
-      {online ? null : <span className="status-dot" aria-hidden="true" />}
-      <span className={online ? "sr-only" : undefined}>{label}</span>
-    </span>
+    <>
+      <span className={`status status-${status}`} role="status">
+        {online ? null : <span className="status-dot" aria-hidden="true" />}
+        <span className={online ? "sr-only" : undefined}>{label}</span>
+      </span>
+      {status === "offline" ? <TryNow className="status-try" /> : null}
+    </>
   );
 }
 
 /**
- * The Environment tray's button (EnvTray.tsx). Unless an agent has the whole
- * stage, it drops the tray down as a menu under the bar's right end, and the
- * tray goes up into it when that begins. A full agent view has the tray over
- * it and no button while the tray shows; pushed away, the button is how it
- * comes back. The welcome screen has no button.
+ * The Environment tray's button (EnvTray.tsx). Unless a single pane has an
+ * agent or a file in front, it drops the tray down as a menu under the bar's
+ * right end, and the tray goes up into it when that begins. Such a pane has
+ * the tray over it and no button while the tray shows; pushed away, the button
+ * is how it comes back. The welcome screen has no button.
  */
 function EnvironmentButton() {
   const tray = useTray();
@@ -51,7 +55,7 @@ function EnvironmentButton() {
   if (inSettings) return null;
   // The welcome screen covers the stage: there is no tray to open.
   if (tray.place === null || (!hasRepo && !dismissed)) return null;
-  // Over a full agent view the tray is simply there: no button beside it. Pushed
+  // Over a single pane the tray is simply there: no button beside it. Pushed
   // away (the command, or a window too small for it), the button brings it back.
   if (tray.place === "over" && tray.open) return null;
   return (

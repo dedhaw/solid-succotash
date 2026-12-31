@@ -11,11 +11,13 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { toast } from "../../app/overlays";
 import { useDismiss } from "../../app/shell/useDismiss";
+import { keepInPane } from "../../app/shell/withinPane";
 import type { CanvasHandle, ExportKind } from "./DiagramCanvas";
 
 export type SaveState = "saved" | "unsaved" | "saving" | "error" | "conflict" | "updated";
@@ -128,6 +130,11 @@ function ExportMenu({ name, handle }: { name: string; handle: CanvasHandle | nul
   const menu = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
   useDismiss(open, close, wrap);
+
+  // Before it is drawn: the button can stand in a split pane narrower than the menu.
+  useLayoutEffect(() => {
+    if (open && wrap.current && menu.current) keepInPane(wrap.current, menu.current);
+  }, [open]);
 
   useEffect(() => {
     if (open) menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
