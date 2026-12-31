@@ -106,7 +106,9 @@ palette of full workspace windows only.
 A full workspace window loads `index.html` with no query: the whole shell.
 
 A panel or widget window loads `index.html?view=<featureId>` (plus `&widget=1`). `App` renders
-that as one panel with no shell. The widget header is not part of `App`:
+that as one panel with no shell. A settings page gets the margin it has in
+Settings (`.single-page`); a main panel fills the window. A `background`
+feature has no panel, so Settings > Windows does not list it. The widget header is not part of `App`:
 `features/windows/WidgetChrome.tsx` mounts it in its own React root when the
 URL says `widget=1`, and `windows.css` pads `.single.widget` to make room.
 

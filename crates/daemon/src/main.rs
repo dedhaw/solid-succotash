@@ -2,12 +2,13 @@ use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{bail, Context as _};
 use clap::Parser;
 use tokio::net::TcpListener;
 use workspace_core::Core;
-use workspace_daemon::token_file;
+use workspace_daemon::{data_lock, token_file};
 
 /// The Workspace daemon: owns worktrees, agents and terminals on this machine.
 #[derive(Parser)]
@@ -31,11 +32,24 @@ struct Args {
     data_dir: Option<PathBuf>,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    // It has been read. What the daemon starts (terminals, agents, git and its
+    // hooks) inherits its environment, and has no business with the token.
+    // Before anything else runs: the environment is not safe to change while
+    // another thread reads it.
+    std::env::remove_var("WORKSPACE_TOKEN");
+    let runtime = tokio::runtime::Runtime::new()?;
+    let ended = runtime.block_on(run(args));
+    // Dropped, it would wait for a write to a disk that hangs, for good. It
+    // needs a moment to take down agents that would not leave.
+    runtime.shutdown_timeout(Duration::from_millis(250));
+    ended
+}
+
+async fn run(args: Args) -> anyhow::Result<()> {
     workspace_daemon::logging::init();
 
-    let args = Args::parse();
     let token = args.token.filter(|t| !t.is_empty());
     if !args.host.is_loopback() && token.is_none() {
         bail!(
@@ -51,7 +65,14 @@ async fn main() -> anyhow::Result<()> {
             .context("no platform data directory; pass --data-dir")?
             .join("workspace"),
     };
+    data_lock::own(&data_dir)?;
     workspace_daemon::logging::open_file(&data_dir);
+    let addr = SocketAddr::new(args.host, args.port);
+    // Before `Core::new`, which carries on what was running: that is not to
+    // start for a daemon that ends right here.
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("could not listen on {addr}"))?;
     let core = Arc::new(Core::new(&data_dir)?);
     let (token, made) = match token {
         Some(token) => (token, false),
@@ -64,10 +85,6 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    let addr = SocketAddr::new(args.host, args.port);
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("could not listen on {addr}"))?;
     tracing::info!(%addr, data_dir = %data_dir.display(), "workspaced listening");
     if made {
         let path = token_file::path(&data_dir);
@@ -85,7 +102,7 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("shutting down");
             // Before the terminals die with this process, so that they are
             // remembered as running and come back next time.
-            core.shutdown();
+            core.quit().await;
         }
     }
     Ok(())

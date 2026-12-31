@@ -6,9 +6,8 @@ aliases:
 
 # When: open a file of another worktree
 
-The user selects another worktree of the repository in the sidebar and opens
-one of its files from the Files tab of the Environment tray. The files that
-were open stay open in their tabs.
+The user selects another worktree in the sidebar and opens one of its files
+from a new editor tab. The files that were open stay open in their tabs.
 
 ```yaml runspec=primary
 version: 2

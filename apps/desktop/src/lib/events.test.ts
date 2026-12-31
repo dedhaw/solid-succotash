@@ -60,7 +60,10 @@ describe("event stream", () => {
     let answer: (info: { url: string; token: string }) => void = () => {};
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     vi.doMock("@tauri-apps/api/core", () => ({
-      invoke: () => new Promise((resolve) => (answer = resolve)),
+      invoke: (command: string) =>
+        command === "secrets_cmd"
+          ? Promise.resolve(null)
+          : new Promise((resolve) => (answer = resolve)),
     }));
     const { subscribe } = await load();
 
@@ -190,5 +193,70 @@ describe("event stream", () => {
     expect(FakeSocket.last.url).toBe("ws://100.64.0.2:7433/api/events");
     await vi.advanceTimersByTimeAsync(5000);
     expect(FakeSocket.opened).toHaveLength(2);
+  });
+
+  describe("when the connection dies without being closed", () => {
+    const BEAT = { topic: "heartbeat", kind: "beat", payload: {}, ts_ms: 1 };
+    const CHANGED = { topic: "worktrees", kind: "changed", payload: {}, ts_ms: 2 };
+
+    async function open() {
+      const events = await load();
+      const handler = vi.fn();
+      const lost = vi.fn();
+      const stop = events.subscribe(handler);
+      events.onConnectionLost(lost);
+      await settle();
+      FakeSocket.last.accept();
+      handler.mockClear();
+      return { ...events, handler, lost, stop };
+    }
+
+    it("dials again after three silent checks, and says so to the other connections", async () => {
+      const { handler, lost } = await open();
+      const dead = FakeSocket.last;
+      dead.receive(BEAT);
+      expect(handler).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(FakeSocket.opened).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(FakeSocket.opened).toHaveLength(2);
+      expect(dead.readyState).toBe(FakeSocket.CLOSED);
+      expect(lost).toHaveBeenCalledTimes(1);
+
+      // Those who mirror the daemon hear that it is open again, and read again.
+      FakeSocket.last.accept();
+      expect(handler.mock.calls).toMatchObject([[OPEN]]);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(FakeSocket.opened).toHaveLength(2);
+    });
+
+    it("stays while anything at all is heard", async () => {
+      const { lost } = await open();
+      FakeSocket.last.receive(BEAT);
+      for (let n = 0; n < 6; n++) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        FakeSocket.last.receive(n % 2 ? BEAT : CHANGED);
+      }
+      expect(FakeSocket.opened).toHaveLength(1);
+      expect(lost).not.toHaveBeenCalled();
+    });
+
+    it("leaves an older daemon alone, which sends no heartbeat", async () => {
+      const { lost } = await open();
+      FakeSocket.last.receive(CHANGED);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(FakeSocket.opened).toHaveLength(1);
+      expect(lost).not.toHaveBeenCalled();
+    });
+
+    it("stops looking once nobody subscribes", async () => {
+      const { stop, lost } = await open();
+      FakeSocket.last.receive(BEAT);
+      stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeSocket.opened).toHaveLength(1);
+      expect(lost).not.toHaveBeenCalled();
+    });
   });
 });

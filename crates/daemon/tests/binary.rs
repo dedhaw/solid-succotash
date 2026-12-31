@@ -336,6 +336,29 @@ fn it_serves_with_a_token_from_the_environment_and_state_in_the_home_directory()
     assert_eq!(data_dirs(home.path()).len(), 1);
 }
 
+/// Whatever runs in a terminal could use it from anywhere the daemon can be
+/// reached.
+#[cfg(unix)]
+#[test]
+fn what_it_starts_does_not_get_its_token() {
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(home.path(), |command| {
+        command.env("WORKSPACE_TOKEN", TOKEN);
+        command.env("PASSED_ON", "yes");
+    });
+    let script = "echo \"${PASSED_ON-unset} ${WORKSPACE_TOKEN-unset}\" >new; mv new env";
+    let run = json!({ "cwd": home.path(), "program": "/bin/sh", "args": ["-c", script] });
+    let (status, _) = daemon.call("POST", "/api/terminal", TOKEN, &run.to_string());
+    assert!((200..300).contains(&status), "{status}");
+    let file = home.path().join("env");
+    let started = Instant::now();
+    while !file.exists() {
+        assert!(started.elapsed() < PATIENCE, "the terminal never ran");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "yes unset\n");
+}
+
 /// Ctrl+C and `kill` end the program well, and what was running is remembered.
 #[cfg(unix)]
 #[test]
@@ -343,6 +366,116 @@ fn ctrl_c_and_kill_stop_it_and_its_terminals_are_there_at_the_next_start() {
     for signal in ["-INT", "-TERM"] {
         stops_well_and_remembers(signal);
     }
+}
+
+/// A pipe nobody reads, where a file is to be written, is a disk that hangs.
+#[cfg(unix)]
+#[test]
+fn it_stops_also_when_the_disk_hangs() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let daemon = Daemon::start(home.path(), |command| {
+        command.args(["--token", TOKEN, "--data-dir"]).arg(&data);
+    });
+    let request = json!({
+        "cwd": home.path(), "program": "/bin/sh",
+        "args": ["-c", "while :; do echo more; sleep 0.05; done"],
+    });
+    let (status, created) = daemon.call("POST", "/api/terminal", TOKEN, &request.to_string());
+    assert_eq!(status, 201, "{created}");
+    let file = format!("{}.log.tmp", created["id"].as_str().unwrap());
+    let pipe = data.join("terminal").join(file);
+    let started = Instant::now();
+    // Fails while the real file is there, which is only for a moment.
+    while !Command::new("/usr/bin/mkfifo")
+        .arg(&pipe)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(started.elapsed() < PATIENCE);
+    }
+    assert!(daemon.stop("-TERM"), "it ended with an error");
+}
+
+/// The old one closes its port first and may still be writing after that, so
+/// the port does not keep the two apart.
+#[cfg(unix)]
+#[test]
+fn a_second_one_on_the_same_data_waits_until_the_first_has_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let start = || {
+        Daemon::start(home.path(), |command| {
+            command.args(["--token", TOKEN]);
+        })
+    };
+    let first = start();
+    std::thread::scope(|scope| {
+        let second = scope.spawn(start);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!second.is_finished(), "two at once");
+        assert!(first.stop("-TERM"), "it ended with an error");
+        let second = second.join().unwrap();
+        assert_eq!(second.call("GET", "/api/terminal", TOKEN, "").0, 200);
+    });
+}
+
+#[test]
+#[ignore = "slow: waits as long as the program does for the other to go"]
+fn a_second_one_on_the_same_data_says_why_it_does_not_start() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("data");
+    let first = Daemon::start(home.path(), |command| {
+        command.args(["--token", TOKEN, "--data-dir"]).arg(&data);
+    });
+    let output = run_to_end(
+        workspaced(home.path())
+            .args(["--port", "0", "--data-dir"])
+            .arg(&data),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    let owner = format!("another Workspace (process {})", first.child.id());
+    assert!(stderr.contains(&owner), "{stderr}");
+    assert!(stderr.contains(&data.display().to_string()), "{stderr}");
+    assert!(first.is_up());
+}
+
+/// What the daemon started must not keep the data directory locked either.
+#[cfg(unix)]
+#[test]
+fn after_a_crash_the_next_one_starts_also_while_a_command_lives_on() {
+    let home = tempfile::tempdir().unwrap();
+    let start = || {
+        Daemon::start(home.path(), |command| {
+            command.args(["--token", TOKEN]);
+        })
+    };
+    let first = start();
+    let request = json!({
+        "cwd": home.path(), "program": "/bin/sh",
+        "args": ["-c", "trap '' HUP; echo $$ >pid.tmp; mv pid.tmp pid; exec sleep 60"],
+    });
+    let (status, created) = first.call("POST", "/api/terminal", TOKEN, &request.to_string());
+    assert_eq!(status, 201, "{created}");
+    let started = Instant::now();
+    let pid = loop {
+        if let Ok(pid) = std::fs::read_to_string(home.path().join("pid")) {
+            break pid.trim().to_string();
+        }
+        assert!(started.elapsed() < PATIENCE);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let kill = |signal: &str| Command::new("kill").args([signal, &pid]).status().unwrap();
+
+    // Dropping it is `kill -9`.
+    drop(first);
+    let alive = kill("-0").success();
+    let next = std::panic::catch_unwind(start);
+    kill("-KILL");
+    assert!(alive, "the command was to outlive the daemon");
+    assert!(next.is_ok(), "the next one did not start");
 }
 
 #[cfg(unix)]

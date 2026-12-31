@@ -5645,6 +5645,7 @@ dependencies = [
 name = "workspace-desktop"
 version = "0.1.0"
 dependencies = [
+ "security-framework",
  "serde",
  "serde_json",
  "tauri",

@@ -184,15 +184,17 @@ async fn providers_lists_install_and_sign_in_state() {
             "builtin": true,
             "chat": true,
             "images": true,
+            "modes": true,
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");
-    // Only Claude Code has a chat mode; the others run in a terminal.
+    assert_eq!(providers[1]["modes"], false);
+    // The others run in a terminal.
     let chat: Vec<bool> = providers
         .iter()
         .map(|p| p["chat"].as_bool().unwrap())
         .collect();
-    assert_eq!(chat, [true, false, false, false, false]);
+    assert_eq!(chat, [true, true, false, false, false]);
     assert_eq!(providers[2]["can_logout"], false);
     assert_eq!(providers[2]["auth"], "unknown");
     assert_eq!(providers[3]["installed"], false);
@@ -592,6 +594,29 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
     assert_eq!(done["items"][6]["text"], "Hello");
     // Chat sessions never go through a terminal.
     assert!(h.spawner.requests().is_empty());
+}
+
+#[tokio::test]
+async fn going_on_after_a_limit_is_switched_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = json!({ "provider": "claude", "worktree": h.worktree() });
+    let (_, session) = h.send("POST", "/api/agents/chats", Some(start)).await;
+    // Off, and then not mentioned.
+    assert_eq!(session.get("continue_at_reset"), None);
+    let id = session["id"].as_str().unwrap();
+    let path = format!("/api/agents/chats/{id}/continue-at-reset");
+    let (status, session) = h.send("POST", &path, Some(json!({ "on": true }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session["continue_at_reset"], true);
+    let (_, session) = h.send("POST", &path, Some(json!({ "on": false }))).await;
+    assert_eq!(session.get("continue_at_reset"), None);
+
+    let (status, error) = h.send("POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "invalid");
+    let nobody = "/api/agents/chats/nope/continue-at-reset";
+    let (status, _) = h.send("POST", nobody, Some(json!({ "on": true }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -998,6 +1023,19 @@ async fn how_idle_agents_are_looked_after_is_set_over_http() {
     let (_, settings) = h.send("PATCH", path, Some(patch)).await;
     assert_eq!(settings["delete_unused_days"], 90);
     assert_eq!(settings["sleep_after_secs"], 0);
+    // Offered only where it can be done; off unless it is set.
+    let patch = json!({ "keep_awake": true });
+    if cfg!(target_os = "macos") {
+        assert_eq!(settings["keep_awake"], false);
+        let (_, settings) = h.send("PATCH", path, Some(patch)).await;
+        assert_eq!(settings["keep_awake"], true);
+        assert_eq!(settings["awake_now"], false, "no agent works");
+    } else {
+        assert!(settings.get("keep_awake").is_none());
+        assert!(settings.get("awake_now").is_none());
+        let (status, _) = h.send("PATCH", path, Some(patch)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
     let open = json!({ "chats": ["nope"] });
     let (status, _) = h.send("POST", "/api/agents/open-chats", Some(open)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -1022,6 +1060,11 @@ async fn how_idle_agents_are_looked_after_is_set_over_http() {
     let (status, _) = h.send("POST", &typing, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = h.send("POST", "/api/agents/chats/nope/typing", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let seen = format!("/api/agents/chats/{id}/seen");
+    let (status, _) = h.send("POST", &seen, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.send("POST", "/api/agents/chats/nope/seen", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 

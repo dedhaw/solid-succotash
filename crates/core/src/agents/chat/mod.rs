@@ -20,12 +20,18 @@
 //! started again the same way by the next message sent to it, for as long as
 //! it is [`ChatSession::resumable`].
 
+mod awake;
 pub mod claude;
+pub mod codex;
 mod commands;
 mod fork;
 mod housekeeping;
 mod images;
+#[cfg(unix)]
+mod leftovers;
+mod limit;
 mod mcp;
+mod plan;
 mod shell;
 mod store;
 mod workflow;
@@ -34,6 +40,7 @@ mod workflow_transcript;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -57,7 +64,7 @@ use super::{
 use crate::{Context, Error, EventBus, Result};
 use commands::CommandLists;
 use fork::{Lineage, Point};
-use housekeeping::{keep_house, Housekeeper};
+use housekeeping::{keep_house, stay_awake, Housekeeper};
 pub use images::ImageData;
 use store::{Saved, Store};
 use workflow::WorkflowProgress;
@@ -71,8 +78,18 @@ const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 const MAX_DENY_MESSAGE_CHARS: usize = 2000;
 /// Items kept per session. Older ones are dropped from the daemon's copy.
 const MAX_ITEMS: usize = 5000;
+/// Longest line read from an agent. A real one can be long: it can hold the
+/// pictures or the document a tool returned, tens of megabytes in base64.
+const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// Room kept for the next line after a longer one, and how much is kept of one
+/// that is too long.
+const KEPT_LINE_BYTES: usize = 64 * 1024;
 /// How long a stopped agent gets to leave by itself before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long the daemon waits at its end for the agents to leave: their grace,
+/// and time to end what one that had to be killed was running.
+const LEAVE_LIMIT: Duration = Duration::from_secs(3);
+const _: () = assert!(LEAVE_LIMIT.as_millis() > STOP_GRACE.as_millis());
 /// How long output is still read after the process has gone (a child of the
 /// agent can hold the pipe open).
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
@@ -223,6 +240,12 @@ pub enum Update {
         /// each stands for and takes its id in [`ChatCodec::answer`].
         suggestions: Vec<PermissionSuggestion>,
     },
+    /// A [`Update::Permission`] whose provider names the calls it is about, by
+    /// their keys. One update, so that the two cannot come apart.
+    PermissionAbout {
+        about: Vec<String>,
+        permission: Box<Update>,
+    },
     /// The agent withdrew a permission request.
     PermissionCancelled {
         request_id: String,
@@ -284,6 +307,11 @@ pub enum Update {
     /// The account's usage limits. Each replaces what was known of its
     /// window.
     Limits(Vec<RateLimit>),
+    /// A usage limit refused the turn that has just ended ([`Update::TurnEnd`]
+    /// comes first). It resets then, if the provider said when.
+    LimitReached {
+        resets_at_ms: Option<u64>,
+    },
     /// The agent says it is in a mode the app does not offer, named in the
     /// provider's word. [`Update::Mode`] says it is in a known one again.
     OtherMode(String),
@@ -350,6 +378,11 @@ pub trait ChatAdapter: Send + Sync {
     fn effort_args(&self, _effort: &str) -> Vec<String> {
         Vec::new()
     }
+    /// The CLI is told the model and the effort in the conversation (see
+    /// [`ChatCodec::begin`]), not on its command line.
+    fn told_in_conversation(&self) -> bool {
+        false
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
     /// [`ChatAdapter::resume_args`] find the conversation by its id from any
@@ -361,17 +394,38 @@ pub trait ChatAdapter: Send + Sync {
     }
 }
 
+/// How the conversation of a process that was just started begins.
+#[derive(Debug, Clone, Default)]
+pub struct Beginning {
+    /// The conversation to carry on, by the provider's id. `None`: a new one.
+    pub session: Option<String>,
+    /// What was asked for. `None`: the provider's default.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// Translates between one running agent's lines and ours. Must not panic on
 /// any input.
 pub trait ChatCodec: Send {
+    /// Called once, before [`ChatCodec::hello`]. For a provider that is told
+    /// these things in the conversation: the others have them on the command
+    /// line.
+    fn begin(&mut self, _how: Beginning) {}
     /// Lines written to the agent as soon as it has started, before any
     /// message: what the provider needs to be asked once per process.
     fn hello(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// What can be told of a line that was too long to be read, from how it
+    /// starts: at least that it ended the turn, or the chat works for ever.
+    fn decode_cut(&mut self, _start: &str) -> Vec<Update> {
+        Vec::new()
+    }
     /// What one line of the agent's output means.
     fn decode(&mut self, line: &str) -> Vec<Update>;
-    /// The line that sends a user message.
+    /// The line that sends a user message. Empty: the agent cannot take it
+    /// yet, and the codec sends it later with [`Update::Send`]. Then every
+    /// message still gets its own [`Update::TurnEnd`].
     fn user_message(&mut self, text: &str) -> String;
     /// The line that sends a user message with pictures. `text` is empty
     /// when it is pictures alone. Only asked of a provider that
@@ -380,6 +434,7 @@ pub trait ChatCodec: Send {
         self.user_message(text)
     }
     /// The line that interrupts the current turn, if the provider has one.
+    /// Empty: the codec sends it when it can, with [`Update::Send`].
     fn interrupt(&mut self) -> Option<String>;
     /// The line that changes the mode of the running agent, if the provider
     /// has modes.
@@ -440,6 +495,15 @@ pub trait ChatCodec: Send {
     fn has_work(&self) -> bool {
         false
     }
+    /// Asked while no turn of the chat runs: a sub-agent goes on, and
+    /// [`ChatCodec::interrupt_rest`] can end that.
+    fn still_works(&self) -> bool {
+        false
+    }
+    /// The lines that end what sub-agents do while no turn of the chat runs.
+    fn interrupt_rest(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The providers that can chat, by provider id. Only built-in providers are
@@ -447,6 +511,7 @@ pub trait ChatCodec: Send {
 pub fn builtin_adapters() -> HashMap<String, Arc<dyn ChatAdapter>> {
     let mut adapters: HashMap<String, Arc<dyn ChatAdapter>> = HashMap::new();
     adapters.insert("claude".to_string(), Arc::new(claude::ClaudeAdapter));
+    adapters.insert("codex".to_string(), Arc::new(codex::CodexAdapter));
     adapters
 }
 
@@ -465,6 +530,8 @@ pub struct Service {
 /// What it takes to start a provider's CLI. Shared with the tasks that carry
 /// restored chats on.
 struct Launcher {
+    /// The daemon is going away: no agent is started any more.
+    closing: AtomicBool,
     agents_dir: PathBuf,
     runner: Arc<dyn CommandRunner>,
     adapters: HashMap<String, Arc<dyn ChatAdapter>>,
@@ -479,6 +546,14 @@ struct Agent {
 }
 
 impl Launcher {
+    /// An error once the daemon is going away.
+    fn open(&self) -> Result<()> {
+        match self.closing.load(Ordering::Acquire) {
+            true => Err(Error::other("the app is closing")),
+            false => Ok(()),
+        }
+    }
+
     /// The adapter for a provider, if it can chat. User-defined providers
     /// cannot: nothing says which dialect they speak.
     fn adapter(&self, provider_id: &str, builtin: bool) -> Option<Arc<dyn ChatAdapter>> {
@@ -492,6 +567,7 @@ impl Launcher {
         args: impl Iterator<Item = String>,
         worktree: &str,
     ) -> Result<Agent> {
+        self.open()?;
         let mut command = tokio::process::Command::new(program);
         command
             .args(args)
@@ -501,8 +577,7 @@ impl Launcher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = command
-            .spawn()
+        let mut child = crate::process::spawn(&mut command)
             .map_err(|error| Error::other(format!("could not start {provider_name}: {error}")))?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -619,6 +694,7 @@ impl Launcher {
         let mode = adapter
             .default_mode()
             .map(|default| saved_mode.unwrap_or(default));
+        let on_command_line = !adapter.told_in_conversation();
         let args = provider
             .args
             .iter()
@@ -627,7 +703,7 @@ impl Launcher {
             .chain(resume_args.iter().cloned())
             .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
             // The model that was asked for, as when it was first started.
-            .chain(provider.model_args(saved_model))
+            .chain(provider.model_args(saved_model.filter(|_| on_command_line)))
             .chain(
                 saved_effort
                     .map(|effort| adapter.effort_args(effort))
@@ -787,7 +863,8 @@ struct State {
     /// Something the app has to tell the agent: it goes with the next user
     /// message, after the user's own words, and is not in the transcript.
     note: Option<String>,
-    /// True while a saved chat is put back together: nothing is announced.
+    /// True while a saved chat is put back together, and once the daemon is
+    /// going away: nothing is announced.
     quiet: bool,
     /// Lines for the agent's standard input. `None` once it is closed.
     stdin: Option<mpsc::UnboundedSender<String>>,
@@ -836,6 +913,12 @@ struct State {
     removed: bool,
     /// When a person last had it open, as it was last written down.
     opened_ms: u64,
+    /// How often the chat has gone on by itself after a usage limit since a
+    /// person last wrote.
+    limit_tries: u32,
+    /// A person stopped the agent since a limit did: it does not wait for
+    /// that one. Not saved: after a restart no more is said about it.
+    limit_declined: bool,
 }
 
 impl Service {
@@ -851,6 +934,7 @@ impl Service {
         let agents_dir = ctx.data_dir.join("agents");
         let store = Arc::new(Store::new(agents_dir.join("chats")));
         let launcher = Arc::new(Launcher {
+            closing: AtomicBool::new(false),
             agents_dir,
             runner,
             adapters,
@@ -887,6 +971,7 @@ impl Service {
             Ok(runtime) => {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
                 runtime.spawn(keep_house(Arc::downgrade(&keeper)));
+                runtime.spawn(stay_awake(Arc::downgrade(&keeper), ctx.events.subscribe()));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -936,15 +1021,58 @@ impl Service {
 
     /// The daemon is going away. Writes every changed chat, then stops
     /// writing for good and asks the agents to leave. What they do from here
-    /// on (they die with the daemon) is not recorded, so a chat that was alive
-    /// is carried on by the next daemon. Does not wait for the agents.
+    /// on is neither recorded nor announced, so a chat that was alive is
+    /// carried on by the next daemon, and no client takes the end of a turn
+    /// for the time to send its next message. No agent is started any more.
+    /// Does not wait for the agents: see [`Service::gone`].
+    ///
+    /// A chat whose lock is held (by a start that hangs, say) holds up neither
+    /// the others nor their files, only the end of this.
     pub fn shutdown(&self) {
-        save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
-        self.commands.save();
+        self.launcher.closing.store(true, Ordering::Release);
+        self.store.freeze();
+        self.keeper.awake.release_for_good();
         let entries = self.sessions.lock().unwrap().clone();
+        let (mut copies, mut stuck) = (Vec::new(), Vec::new());
         for entry in entries {
+            let free = entry.state.try_lock().ok();
+            let Some(copy) = free.map(|state| last_copy(state, &self.store)) else {
+                let (store, sessions) = (self.store.clone(), self.sessions.clone());
+                stuck.push(std::thread::spawn(move || {
+                    let copy = last_copy(entry.state.lock().unwrap(), &store);
+                    entry.kill_shell();
+                    entry.ask_to_leave();
+                    write_last(&store, &sessions, copy);
+                }));
+                continue;
+            };
             entry.kill_shell();
             entry.ask_to_leave();
+            copies.extend(copy);
+        }
+        write_last(&self.store, &self.sessions, copies);
+        self.commands.save();
+        for chat in stuck {
+            let _ = chat.join();
+        }
+    }
+
+    /// After [`Service::shutdown`]: waits until the agents have left and the
+    /// commands started from chats are over, [`LEAVE_LIMIT`] at most. An agent
+    /// ends its own commands as it leaves. Taken down with the daemon it
+    /// cannot, and they would run on beside the ones the next daemon's agent
+    /// starts when it is told to continue.
+    pub async fn gone(&self) {
+        let entries = self.sessions.lock().unwrap().clone();
+        // One after the other: all of them were asked already.
+        let all = async {
+            for entry in entries {
+                entry.stop().await;
+                entry.command_gone().await;
+            }
+        };
+        if tokio::time::timeout(LEAVE_LIMIT, all).await.is_err() {
+            tracing::warn!("some agents did not leave in time");
         }
     }
 
@@ -956,6 +1084,12 @@ impl Service {
     pub fn takes_images(&self, provider_id: &str, builtin: bool) -> bool {
         self.adapter(provider_id, builtin)
             .is_some_and(|adapter| adapter.takes_images())
+    }
+
+    /// Whether chats with this provider have a mode.
+    pub fn has_modes(&self, provider_id: &str, builtin: bool) -> bool {
+        self.adapter(provider_id, builtin)
+            .is_some_and(|adapter| adapter.default_mode().is_some())
     }
 
     fn entry(&self, id: &str) -> Result<Arc<Entry>> {
@@ -1068,6 +1202,7 @@ impl Service {
         if let Some(effort) = &effort {
             takes_effort(&provider.name, adapter.as_ref(), effort, None)?;
         }
+        let on_command_line = model.as_deref().filter(|_| !adapter.told_in_conversation());
         let effort_args = effort
             .as_deref()
             .map(|effort| adapter.effort_args(effort))
@@ -1101,7 +1236,7 @@ impl Service {
                 .cloned()
                 .chain(adapter.args())
                 .chain(mode_args)
-                .chain(provider.model_args(model.as_deref()))
+                .chain(provider.model_args(on_command_line))
                 .chain(effort_args),
             &worktree,
         )?;
@@ -1139,6 +1274,9 @@ impl Service {
                     activity: None,
                     context: None,
                     limits: Vec::new(),
+                    limit_stop: None,
+                    limit_stops: 0,
+                    continue_at_reset: false,
                     other_mode: None,
                     effort: effort.clone(),
                     effort_in_use: None,
@@ -1147,6 +1285,8 @@ impl Service {
                     forked_from: None,
                     mcp_servers: Vec::new(),
                     asleep: false,
+                    still_working: false,
+                    unseen: false,
                 },
                 published: None,
                 items: Vec::new(),
@@ -1185,6 +1325,8 @@ impl Service {
                 used: false,
                 removed: false,
                 opened_ms: now,
+                limit_tries: 0,
+                limit_declined: false,
             }),
         });
 
@@ -1256,6 +1398,7 @@ impl Service {
                 }
                 if !state.session.running {
                     revive(&self.launcher, &entry, &mut state, true)?;
+                    state.person_writes();
                     return Ok(state.say_with(&text, kept));
                 }
                 if state.stdin.is_some() {
@@ -1264,6 +1407,7 @@ impl Service {
                             "the agent is still working; wait for it or interrupt it first".into(),
                         ));
                     }
+                    state.person_writes();
                     return Ok(state.say_with(&text, kept));
                 }
                 // It is being stopped, or falls asleep: once it has gone, it
@@ -1338,14 +1482,24 @@ impl Service {
 
     /// Asks the agent to stop the current turn. The process stays alive.
     /// Between turns it stops what runs in the background, if that waits for
-    /// the person, and else does nothing.
+    /// the person, and else only a wait for a usage limit ends.
     pub fn interrupt(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
+        state.stop_waiting();
         // Between turns only a background sub-agent can be waiting for the person.
         let asked = !state.session.pending.is_empty() || !state.session.questions.is_empty();
-        if !state.session.running || !(state.turn_active || asked) {
+        if !state.session.running {
             return Ok(());
+        }
+        if !state.turn_active {
+            let rest = state.codec.interrupt_rest();
+            if !rest.is_empty() || !asked {
+                for line in rest {
+                    state.write(line);
+                }
+                return Ok(());
+            }
         }
         let Some(line) = state.codec.interrupt() else {
             return Err(Error::Invalid(format!(
@@ -1699,15 +1853,31 @@ impl Service {
 
     /// Ends the agent's process and waits for it to go. The session stays
     /// listed with its transcript. A chat that is asleep has then ended.
-    /// Does nothing if it has already ended.
+    /// Does nothing if it has already ended. Whoever stops it is done with it:
+    /// it is not left as one to look at.
     pub async fn stop(&self, id: &str) -> Result<()> {
         let entry = self.entry(id)?;
+        let alive = {
+            let mut state = entry.state.lock().unwrap();
+            state.stop_waiting();
+            state.session.running || state.session.asleep
+        };
         entry.stop().await;
         let mut state = entry.state.lock().unwrap();
+        if alive {
+            state.seen();
+        }
         if state.session.asleep {
             state.settle_down(false, &self.launcher);
             state.publish_session();
         }
+        Ok(())
+    }
+
+    /// A person has looked at the chat: it is not [`ChatSession::unseen`]
+    /// until it finishes again.
+    pub fn seen(&self, id: &str) -> Result<()> {
+        self.entry(id)?.state.lock().unwrap().seen();
         Ok(())
     }
 
@@ -2113,6 +2283,32 @@ impl Entry {
         self.ended.send_modify(|count| *count += 1);
     }
 
+    /// The agent printed a line too long to be read, which starts like this.
+    /// What it said is lost, and it may be waiting for an answer to it, so the
+    /// person is told, once for each place in the transcript.
+    fn on_long_line(&self, start: &str) {
+        let mut state = self.state.lock().unwrap();
+        let text = format!(
+            "{} printed a message of more than {} MB, which was skipped. If it does not go on, \
+             interrupt it.",
+            state.provider_name,
+            MAX_LINE_BYTES / 1024 / 1024
+        );
+        // One long answer is several lines in a row: said once.
+        let last = state.items.last().map(|item| &item.body);
+        if !matches!(last, Some(ChatItemBody::Notice { text: said, .. }) if *said == text) {
+            state.apply(Update::Notice {
+                text,
+                level: NoticeLevel::Warning,
+                once: false,
+            });
+        }
+        for update in state.codec.decode_cut(start) {
+            state.apply(update);
+        }
+        state.publish_session();
+    }
+
     fn on_line(&self, line: &str) {
         let mut state = self.state.lock().unwrap();
         for update in state.codec.decode(line) {
@@ -2150,9 +2346,37 @@ impl State {
         }
     }
 
+    /// A chat that has just finished or failed is one nobody has looked at;
+    /// one that works, waits or was interrupted is not.
+    fn note_unseen(&mut self) {
+        let Some(before) = &self.published else {
+            self.session.unseen = false;
+            return;
+        };
+        if before.status != self.session.status || is_over(before) != is_over(&self.session) {
+            self.session.unseen = is_over(&self.session);
+        }
+    }
+
+    /// A person has looked at how it finished. Nothing happened in the chat,
+    /// so the time of its last change stays.
+    fn seen(&mut self) {
+        if !self.session.unseen {
+            return;
+        }
+        self.session.unseen = false;
+        self.session.seq += 1;
+        self.published = Some(self.session.clone());
+        self.store.mark_now(&self.session.id);
+        self.events.publish(TOPIC, "session", &self.session);
+    }
+
     /// Publishes the session if anything a client can see has changed.
     fn publish_session(&mut self) {
         self.session.status = self.status();
+        self.session.still_working =
+            self.session.running && !self.turn_active && self.codec.still_works();
+        self.note_unseen();
         let unchanged = self.published.as_ref().is_some_and(|published| {
             // The event counter moves with every delta; that is not news.
             let mut current = self.session.clone();
@@ -2230,6 +2454,7 @@ impl State {
         saved.workflow_dirs = self.workflow_dirs.clone();
         saved.lineage = self.lineage.clone();
         saved.opened_at_ms = self.opened_ms;
+        saved.limit_tries = self.limit_tries;
         saved
     }
 
@@ -2259,7 +2484,12 @@ impl State {
         }
     }
 
+    /// Writes a line to the agent. An empty one is a codec's way to say that
+    /// there is nothing to write yet.
     fn write(&mut self, line: String) {
+        if line.is_empty() {
+            return;
+        }
         if let Some(stdin) = &self.stdin {
             // Fails only when the process has gone; its exit is handled there.
             let _ = stdin.send(line);
@@ -2373,6 +2603,11 @@ impl State {
     /// Writes what the provider is asked once per process. Called when the
     /// agent has started, before anything is said to it.
     fn greet(&mut self) {
+        self.codec.begin(Beginning {
+            session: self.provider_session.clone().filter(|_| self.used),
+            model: self.session.requested_model.clone(),
+            effort: self.session.effort.clone(),
+        });
         for line in self.codec.hello() {
             self.write(line);
         }
@@ -2390,6 +2625,55 @@ impl State {
                 level: NoticeLevel::Info,
             });
         }
+    }
+
+    /// The agent asks to be allowed `asked`, an [`Update::Permission`]. `about`:
+    /// the keys of the calls it names, of which some may have no row.
+    fn permission_asked(&mut self, asked: Update, about: &[String]) {
+        let Update::Permission {
+            request_id,
+            call,
+            description,
+            detail,
+            suggestions,
+        } = asked
+        else {
+            return;
+        };
+        let known = |pending: &PendingPermission| pending.request_id == request_id;
+        if self.session.pending.iter().any(known) {
+            return;
+        }
+        let calls = about
+            .iter()
+            .filter_map(|key| self.index_of_key(key))
+            .map(|index| self.items[index].id.clone())
+            .collect();
+        let number = self.push(ChatItemBody::Permission {
+            calls,
+            request_id: request_id.clone(),
+            tool: call.tool.clone(),
+            kind: call.kind,
+            target: call.target.clone(),
+            status: PermissionStatus::Pending,
+            description: description.clone(),
+            detail: detail.clone(),
+            suggestions: suggestions.clone(),
+        });
+        if let Some(index) = self.index_of(number) {
+            self.detail_added(index);
+        }
+        self.session.pending.push(PendingPermission {
+            request_id,
+            item_id: format!("i{number}"),
+            tool: call.tool,
+            kind: call.kind,
+            target: call.target,
+            at_ms: now_ms(),
+            description,
+            detail,
+            suggestions,
+        });
     }
 
     fn apply(&mut self, update: Update) {
@@ -2452,6 +2736,7 @@ impl State {
                     }
                 }
             }
+            Update::LimitReached { resets_at_ms } => self.limit_reached(resets_at_ms, now_ms()),
             Update::Question {
                 request_id,
                 questions,
@@ -2806,45 +3091,9 @@ impl State {
                     self.end_subagent_summary(&item_id, status);
                 }
             }
-            Update::Permission {
-                request_id,
-                call,
-                description,
-                detail,
-                suggestions,
-            } => {
-                if self
-                    .session
-                    .pending
-                    .iter()
-                    .any(|pending| pending.request_id == request_id)
-                {
-                    return;
-                }
-                let number = self.push(ChatItemBody::Permission {
-                    request_id: request_id.clone(),
-                    tool: call.tool.clone(),
-                    kind: call.kind,
-                    target: call.target.clone(),
-                    status: PermissionStatus::Pending,
-                    description: description.clone(),
-                    detail: detail.clone(),
-                    suggestions: suggestions.clone(),
-                });
-                if let Some(index) = self.index_of(number) {
-                    self.detail_added(index);
-                }
-                self.session.pending.push(PendingPermission {
-                    request_id,
-                    item_id: format!("i{number}"),
-                    tool: call.tool,
-                    kind: call.kind,
-                    target: call.target,
-                    at_ms: now_ms(),
-                    description,
-                    detail,
-                    suggestions,
-                });
+            asked @ Update::Permission { .. } => self.permission_asked(asked, &[]),
+            Update::PermissionAbout { about, permission } => {
+                self.permission_asked(*permission, &about)
             }
             Update::PermissionCancelled { request_id } => {
                 self.resolve_question(&request_id, None);
@@ -2860,6 +3109,8 @@ impl State {
                 output_tokens,
                 num_turns,
             } => {
+                // If a limit stopped this one too, that is said next.
+                self.session.limit_stop = None;
                 let interrupted = self.interrupting;
                 let ok = ok && !interrupted;
                 // A sub-agent can outlive a turn that went well (it may run in
@@ -3229,6 +3480,7 @@ impl State {
         self.stdin = None;
         self.session.running = false;
         self.session.resumable = false;
+        self.session.limit_stop = None;
         self.unproven = false;
         self.turn_active = false;
         self.turn_from = None;
@@ -3370,6 +3622,8 @@ fn restore(
         used,
         removed: false,
         opened_ms: saved.opened_at_ms,
+        limit_tries: saved.limit_tries,
+        limit_declined: false,
     };
     state.shell.untold = saved.untold;
     state.workflow_dirs = saved.workflow_dirs;
@@ -3377,8 +3631,13 @@ fn restore(
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
+    let was_over = is_over(&state.session);
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, Outlives::Nothing);
+    // Its sub-agents went on until then: nobody was told that it is over.
+    if !was_over && is_over(&state.session) {
+        state.session.unseen = true;
+    }
     state.settle_shell();
     if mid_turn {
         state.push(ChatItemBody::Result {
@@ -3431,6 +3690,8 @@ fn restore(
 /// worktree that is gone (one removed while the daemon was not running is
 /// never announced as removed), and a home that is still there.
 fn tidy_session(session: &mut ChatSession) {
+    // Its sub-agents were in the process that is gone.
+    session.still_working = false;
     session.worktree = real_if_there(&session.worktree);
     session.spawned.retain(|made| Path::new(made).is_dir());
     session.home = match session.home.as_str() {
@@ -3449,6 +3710,17 @@ fn tidy_session(session: &mut ChatSession) {
         );
         session.home = session.worktree.clone();
     }
+}
+
+/// The chat finished or failed, and no sub-agent of it goes on. A command in
+/// the background does not count: a server may be left running for good.
+fn is_over(session: &ChatSession) -> bool {
+    matches!(session.status, ChatStatus::Done | ChatStatus::Failed)
+        && !session.still_working
+        && session
+            .subagents
+            .iter()
+            .all(|one| one.status != ToolStatus::Running)
 }
 
 /// Starts the agent of a restored chat again, in the same worktree and on the
@@ -3530,8 +3802,18 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
             drop(state);
             agent
         }
-        Err(why) => {
+        Err(why) if launcher.open().is_ok() => {
             entry.could_not_continue(&why);
+            return;
+        }
+        Err(_) => {
+            // Not started because the daemon is going away: the chat is still
+            // cut off, and the next daemon continues it. It is left alone
+            // until it was copied to be saved like that, which is when it is
+            // asked to leave.
+            let asked = entry.state.lock().unwrap().stop.clone();
+            asked.notified().await;
+            entry.finish(Some(0), &launcher);
             return;
         }
     };
@@ -3563,6 +3845,8 @@ fn revive(
     state: &mut State,
     asked: bool,
 ) -> Result<()> {
+    // Not a reason to give the chat up.
+    launcher.open()?;
     let started = launcher.revivable(state).and_then(|prepared| {
         let model = state.session.requested_model.clone();
         launcher
@@ -3578,6 +3862,8 @@ fn revive(
     let (agent, mode, prepared) = match started {
         Ok(started) => started,
         Err(why) => {
+            // The daemon began to go away just now.
+            launcher.open()?;
             state.not_resumable();
             return Err(ended_for_good(why));
         }
@@ -3811,32 +4097,33 @@ enum Save {
     /// Those that have waited long enough.
     Due,
     All,
-    /// All, and nothing is written after this any more.
-    Last,
+}
+
+fn listed(sessions: &StdMutex<Vec<Arc<Entry>>>, id: &str) -> Option<Arc<Entry>> {
+    let sessions = sessions.lock().unwrap();
+    sessions.iter().find(|entry| entry.id == id).cloned()
 }
 
 /// Writes every chat marked as changed. One that cannot be written is tried
 /// again later (see [`Store::write_failed`]) and does not hold up the others.
+/// Once the store is frozen it leaves the rest to [`Service::shutdown`].
 fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, now: Instant) {
-    let _writing = store.writing();
-    if store.frozen() {
-        return;
-    }
+    let _saving = store.saving();
     let mut ids = store.take_dirty();
     ids.extend(store.retries((which == Save::Due).then_some(now)));
     for id in ids {
-        let entry = sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|entry| entry.id == id)
-            .cloned();
+        // Not with the files held: a chat's lock can be held for long.
+        let copy = listed(sessions, &id).map(|entry| entry.state.lock().unwrap().snapshot());
+        let _writing = store.writing();
+        if store.frozen() {
+            return;
+        }
         // Not listed: removed since it was marked.
-        let Some(entry) = entry else {
+        let Some(saved) = copy.filter(|_| listed(sessions, &id).is_some()) else {
             store.forget_failure(&id);
+            store.taken_care_of(&id);
             continue;
         };
-        let saved = entry.state.lock().unwrap().snapshot();
         // Said when it starts to fail and when it is over, not at every try.
         match store.write(&saved) {
             Ok(()) if store.forget_failure(&id) => {
@@ -3848,9 +4135,35 @@ fn save_dirty(store: &Store, sessions: &StdMutex<Vec<Arc<Entry>>>, which: Save, 
             }
             Err(_) => {}
         }
+        store.taken_care_of(&id);
     }
-    if which == Save::Last {
-        store.freeze();
+}
+
+/// The chat as the next daemon is to find it, if that is not on disk yet.
+/// From here on it announces nothing.
+fn last_copy(mut state: std::sync::MutexGuard<'_, State>, store: &Store) -> Option<Saved> {
+    state.quiet = true;
+    store.unsaved(&state.session.id).then(|| state.snapshot())
+}
+
+/// Writes these after the store was frozen, each of them once.
+fn write_last(
+    store: &Store,
+    sessions: &StdMutex<Vec<Arc<Entry>>>,
+    copies: impl IntoIterator<Item = Saved>,
+) {
+    for saved in copies {
+        let id = &saved.session.id;
+        let _writing = store.writing();
+        // Removed meanwhile: it is not to come back.
+        if listed(sessions, id).is_none() {
+            continue;
+        }
+        if let Err(error) = store.write(&saved) {
+            tracing::warn!(%error, chat = %id, "could not save a chat before the end");
+        }
+        store.forget_failure(id);
+        store.taken_care_of(id);
     }
 }
 
@@ -3861,14 +4174,14 @@ async fn save_when_dirty(store: Arc<Store>, sessions: Arc<StdMutex<Vec<Arc<Entry
     loop {
         tokio::select! {
             _ = store.woken() => {
-                if store.closed() {
+                if store.closed() || store.frozen() {
                     return;
                 }
                 store.settle(SAVE_DELAY).await;
             }
             _ = store.retry_due() => {}
         }
-        if store.closed() {
+        if store.closed() || store.frozen() {
             return;
         }
         let (store, sessions) = (store.clone(), sessions.clone());
@@ -3932,14 +4245,73 @@ async fn write_lines(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<S
 }
 
 async fn read_lines(stdout: impl AsyncRead + Unpin, entry: Arc<Entry>) {
-    let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => break,
+    let mut lines = Lines::new(stdout, MAX_LINE_BYTES);
+    while let Some(line) = lines.next().await {
+        match line {
             // Bytes that are not UTF-8 become a line that does not parse.
-            Ok(_) => entry.on_line(&String::from_utf8_lossy(&line)),
+            Line::Whole(line) => entry.on_line(&String::from_utf8_lossy(line)),
+            Line::TooLong(start) => entry.on_long_line(&String::from_utf8_lossy(start)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Line<'a> {
+    /// With its end, except for the last one.
+    Whole(&'a [u8]),
+    /// Longer than the limit: how it starts. Said as soon as it is; the rest
+    /// is skipped.
+    TooLong(&'a [u8]),
+}
+
+/// Lines of at most `limit` bytes, in memory for not much more than that,
+/// whatever is printed.
+struct Lines<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+    limit: usize,
+    /// In a line that was too long, whose end has not come yet.
+    skipping: bool,
+}
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    fn new(from: R, limit: usize) -> Self {
+        Self {
+            reader: BufReader::new(from),
+            line: Vec::new(),
+            limit,
+            skipping: false,
+        }
+    }
+
+    /// `None` at the end, also at one that comes as an error.
+    async fn next(&mut self) -> Option<Line<'_>> {
+        self.line.clear();
+        // One long line does not take its memory for as long as the agent lives.
+        self.line.shrink_to(KEPT_LINE_BYTES);
+        loop {
+            let read = self.reader.fill_buf().await.unwrap_or_default();
+            if read.is_empty() {
+                let last = !self.line.is_empty();
+                return last.then_some(Line::Whole(&self.line));
+            }
+            let end = read.iter().position(|byte| *byte == b'\n');
+            let part = &read[..end.map_or(read.len(), |at| at + 1)];
+            let used = part.len();
+            let too_long = !self.skipping && self.line.len() + used > self.limit;
+            if !self.skipping && !too_long {
+                self.line.extend_from_slice(part);
+            }
+            self.reader.consume(used);
+            if too_long {
+                self.skipping = end.is_none();
+                self.line.truncate(KEPT_LINE_BYTES);
+                self.line.shrink_to_fit();
+                return Some(Line::TooLong(&self.line));
+            }
+            if end.is_some() && !std::mem::take(&mut self.skipping) {
+                return Some(Line::Whole(&self.line));
+            }
         }
     }
 }
@@ -3969,18 +4341,38 @@ async fn supervise(
     launcher: Arc<Launcher>,
     stop: Arc<Notify>,
 ) {
+    #[cfg(unix)]
+    let mut leftovers = leftovers::Leftovers::of(child.id());
+    #[cfg(unix)]
+    let watching = leftovers.watch(|| {
+        let state = entry.state.lock().unwrap();
+        state.turn_active || state.something_runs()
+    });
+    #[cfg(not(unix))]
+    let watching = std::future::pending::<()>();
+    let mut killed = false;
     let status = tokio::select! {
         status = child.wait() => status,
+        () = watching => unreachable!("it watches until the agent has gone"),
         _ = stop.notified() => {
             match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                 Ok(status) => status,
                 Err(_) => {
+                    killed = true;
+                    #[cfg(unix)]
+                    leftovers.hold_and_look().await;
                     let _ = child.start_kill();
                     child.wait().await
                 }
             }
         }
     };
+    // An agent that left as asked has ended its commands itself. One that
+    // crashed, or was killed because it would not go, has not.
+    #[cfg(unix)]
+    if killed || !entry.state.lock().unwrap().stopping {
+        leftovers.end().await;
+    }
     // Whatever it printed before going is part of the transcript.
     for mut task in [reader, errors] {
         if tokio::time::timeout(DRAIN_LIMIT, &mut task).await.is_err() {
@@ -4020,5 +4412,7 @@ mod claude_lines_tests;
 mod failure_tests;
 #[cfg(test)]
 mod fork_tests;
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod tests;

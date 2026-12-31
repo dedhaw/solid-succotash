@@ -51,6 +51,24 @@ describe("daemon client", () => {
     expect(init.body).toBe('{"a":1}');
   });
 
+  it("says in words that the daemon did not answer, whatever the browser calls it", async () => {
+    for (const own of ["Load failed", "Failed to fetch"]) {
+      fetchMock.mockRejectedValueOnce(new TypeError(own));
+      await expect(api("/api/worktrees")).rejects.toThrow(new TypeError("Can't reach the daemon"));
+    }
+    // The connection went while the answer was on its way.
+    const cut = new Response("{}");
+    vi.spyOn(cut, "text").mockRejectedValue(new TypeError("Load failed"));
+    fetchMock.mockResolvedValueOnce(cut);
+    await expect(api("/api/worktrees")).rejects.toThrow("Can't reach the daemon");
+  });
+
+  it("passes an abort on as it is", async () => {
+    const abort = new DOMException("The operation was aborted.", "AbortError");
+    fetchMock.mockRejectedValueOnce(abort);
+    await expect(api("/api/worktrees")).rejects.toBe(abort);
+  });
+
   it("throws DaemonError carrying the daemon's code and message", async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ code: "not_found", message: "no such worktree" }), {
@@ -129,7 +147,10 @@ describe("before the daemon target is known", () => {
   async function loadInsideTauri() {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     vi.doMock("@tauri-apps/api/core", () => ({
-      invoke: () => new Promise((resolve) => (answer = resolve)),
+      invoke: (command: string) =>
+        command === "secrets_cmd"
+          ? Promise.resolve(null)
+          : new Promise((resolve) => (answer = resolve)),
     }));
     vi.resetModules();
     return import("./daemon");

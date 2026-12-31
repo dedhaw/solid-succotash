@@ -63,7 +63,11 @@ impl CommandRunner for SystemRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        match tokio::time::timeout(self.timeout, command.output()).await {
+        let child = match crate::process::spawn(&mut command) {
+            Ok(child) => child,
+            Err(error) => return CommandOutcome::Failed(error.to_string()),
+        };
+        match tokio::time::timeout(self.timeout, child.wait_with_output()).await {
             Err(_) => CommandOutcome::Failed("did not answer in time".into()),
             Ok(Err(error)) => CommandOutcome::Failed(error.to_string()),
             Ok(Ok(output)) => CommandOutcome::Finished {

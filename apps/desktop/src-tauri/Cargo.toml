@@ -33,3 +33,7 @@ workspace-daemon.workspace = true
 # The folder picker. Called from Rust only (features/native.rs); no dialog
 # permission is granted to the UI in capabilities/.
 tauri-plugin-dialog = "2"
+
+# Daemon tokens in the Keychain (features/secrets.rs).
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3"

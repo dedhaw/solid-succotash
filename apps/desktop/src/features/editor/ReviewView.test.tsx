@@ -1,18 +1,38 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Tab } from "../../app/workspace/model";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
+import { resetAgentData, useAgentData } from "../agents/agentData";
+import { holdsQuote } from "../agents/composer";
+import {
+  draftKey,
+  draftOf,
+  dropEdit,
+  editDraft,
+  queuedMessage,
+  resetDrafts,
+} from "../agents/drafts";
+import { putInTextBar } from "../agents/textBar";
 import type { Changes, FileChange } from "../environment/changes";
 import { QUIET_POLL_MS, resetEnv } from "../environment/data";
 import { parseDiff } from "../environment/diff";
 import type { CodeEditorProps } from "./CodeEditor";
 import { EditorTabLabel, EditorTabView } from "./EditorTab";
-import { fileRef, isUntitled, openFile, openReview, parseReviewRef, reviewRef } from "./open";
+import { handOver, useNotes } from "./notes";
+import {
+  fileRef,
+  isUntitled,
+  openFile,
+  openReview,
+  parseReviewRef,
+  reviewRef,
+  useReviewAgainst,
+} from "./open";
 import { LARGE_CHANGE, ROW_LIMIT } from "./ReviewView";
-import { MAX_FLIGHTS } from "./reviewData";
+import { MAX_FLIGHTS, useBranchChanges } from "./reviewData";
 import "./tab";
 
 // CodeMirror needs real layout, and no test here looks at a file's text.
@@ -45,6 +65,18 @@ const WT = "/code/app";
 let calls: Call[] = [];
 let files: FileChange[] = [];
 let listTruncated = false;
+/** What the list answers for a whole branch. */
+let branch: Partial<Changes> | null = null;
+/** The agents the daemon has, and the ones that run in a terminal. */
+let providers: unknown[] = [];
+let sessions: unknown[] = [];
+const harness = (id: string, name: string, chat: boolean) => ({
+  id,
+  name,
+  chat,
+  installed: true,
+  auth: "signed_in",
+});
 /** What `/api/changes` answers with instead of the list, when set. */
 let listFails: { status: number; message: string } | null = null;
 /** What `/api/changes/diff` answers for a path; anything else gets a one-line diff. */
@@ -116,6 +148,10 @@ class FakeObserver {
   }
 }
 
+/** A line of a diff by its whole text, which its colours cut into pieces. */
+const line = (text: string) => (_: string, element: Element | null) =>
+  element?.classList.contains("rv-code") === true && element.textContent === text;
+
 /** The section of `path` scrolls near the page. */
 function reveal(path: string) {
   act(() => {
@@ -141,6 +177,15 @@ beforeEach(() => {
   vi.unstubAllGlobals();
   resetWorkspace();
   resetEnv();
+  resetAgentData();
+  resetDrafts();
+  useNotes.setState({}, true);
+  useReviewAgainst.setState({}, true);
+  useBranchChanges.setState({ changes: {} });
+  branch = null;
+  providers = [harness("claude", "Claude Code", true), harness("codex", "Codex", false)];
+  sessions = [];
+  localStorage.removeItem("agents.harness");
   setDaemon({ url: "http://host:1", token: "secret" });
   vi.stubGlobal(
     "fetch",
@@ -152,7 +197,7 @@ beforeEach(() => {
       if (call.path === "/api/changes") {
         if (listFails)
           return reply({ code: "not_found", message: listFails.message }, listFails.status);
-        return reply(changes());
+        return reply(call.query.against === "branch" ? { ...changes(), ...branch } : changes());
       }
       if (call.path === "/api/changes/diff") {
         const path = call.query.path ?? "";
@@ -161,6 +206,9 @@ beforeEach(() => {
         if (json instanceof Error) return reply({ code: "invalid", message: json.message }, 400);
         return reply(json ?? answer(path, `@@ -1 +1 @@\n-was ${path}\n+is ${path}\n`));
       }
+      if (call.path === "/api/agents/providers") return reply(providers);
+      if (call.path === "/api/agents/sessions") return reply(sessions);
+      if (call.path === "/api/agents/chats") return reply([]);
       if (call.path === "/api/fs/file") {
         return reply({ path: call.query.path, content: "", size: 0, modified_ms: 1 });
       }
@@ -479,6 +527,379 @@ describe("the review tab", () => {
     expect(diffCalls()).toHaveLength(2);
   });
 
+  it("marks the file at the top of the page in the list, and the one jumped to", async () => {
+    files = ["a.ts", "b.ts", "c.ts"].map((path) => file(path));
+    // Sections 500 tall in a page 600 tall; the last cannot scroll to the top.
+    let scrolled = 0;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const at = files.findIndex((each) => each.path === (this as HTMLElement).dataset?.path);
+      return new DOMRect(0, at < 0 ? 0 : at * 500 - scrolled, 100, at < 0 ? 600 : 500);
+    });
+    await review();
+    const marked = () =>
+      nav()
+        .getAllByRole("button")
+        .filter((row) => row.getAttribute("aria-current") === "true")
+        .map((row) => row.getAttribute("title"));
+    const page = document.querySelector(".rv-scroll") as HTMLElement;
+    const scrollTo = async (top: number) => {
+      scrolled = top;
+      fireEvent.scroll(page);
+      await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))));
+    };
+    expect(marked()).toEqual(["a.ts"]);
+    await scrollTo(700);
+    expect(marked()).toEqual(["b.ts"]);
+
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(nav().getByRole("button", { name: /c\.ts/ }));
+    await scrollTo(900);
+    expect(marked()).toEqual(["c.ts"]);
+    fireEvent.wheel(page);
+    await scrollTo(899);
+    expect(marked()).toEqual(["b.ts"]);
+  });
+
+  it("opens the list as a menu, which a choice or Escape closes", async () => {
+    await review();
+    const button = screen.getByRole("button", { name: "Show changed files" });
+    const menu = screen.getByRole("navigation", { name: "Changed files" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(menu).toHaveAttribute("data-open");
+    await userEvent.keyboard("{Escape}");
+    expect(menu).not.toHaveAttribute("data-open");
+    await userEvent.click(button);
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(nav().getByRole("button", { name: /b\.ts/ }));
+    expect(menu).not.toHaveAttribute("data-open");
+    expect(section("src/b.ts").getByRole("button", { name: "src/b.ts" })).toHaveFocus();
+  });
+
+  it("shows the whole branch instead, with its own list and diffs", async () => {
+    const base = { name: "main", commit: "c".repeat(40) };
+    branch = { files: [file("src/a.ts", { added: 5 }), file("done.ts")], base };
+    await review();
+    await section("src/a.ts").findByRole("table");
+    const choose = (name: string) =>
+      userEvent.click(
+        within(screen.getByRole("group", { name: "Compare with" })).getByRole("button", { name }),
+      );
+
+    diffs["src/a.ts"] = answer("src/a.ts", "@@ -1 +1 @@\n-before\n+committed\n");
+    await choose("Branch");
+    expect(await screen.findByText("main since main")).toBeInTheDocument();
+    expect(nav().getAllByRole("button")).toHaveLength(2);
+    expect(await section("src/a.ts").findByText(line("committed"))).toBeInTheDocument();
+    await section("done.ts").findByRole("table");
+    expect(diffCalls("done.ts")[0]?.query.base).toBe(base.commit);
+
+    // Back: the uncommitted list, diffed against HEAD again.
+    diffs["src/a.ts"] = answer("src/a.ts", MODIFIED);
+    await choose("Uncommitted");
+    expect(await section("src/a.ts").findByText(line("old line"))).toBeInTheDocument();
+    expect(diffCalls("src/a.ts").at(-1)?.query.base).toBeUndefined();
+    expect(screen.queryByRole("region", { name: "done.ts" })).toBeNull();
+  });
+
+  it("leads from an empty list to the branch, and says when there is no base", async () => {
+    files = [];
+    branch = { files: [file("done.ts")] };
+    render(<View at={reviewTab()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show the whole branch" }));
+    expect(await screen.findByRole("region", { name: "done.ts" })).toBeInTheDocument();
+    expect(screen.getByText(/no other branch to compare/)).toBeInTheDocument();
+
+    branch = { files: [], base: { name: "origin/main", commit: "d".repeat(40) } };
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("main has no changes since origin/main.")).toBeInTheDocument();
+  });
+
+  describe("comments", () => {
+    /** The number cell of the row with this text. */
+    const cell = (path: string, text: string) => {
+      const row = section(path).getByText(line(text)).closest("tr");
+      return row?.querySelector(".rv-num.is-new") as HTMLElement;
+    };
+    const press = (path: string, from: string, to = from) => {
+      fireEvent.mouseDown(cell(path, from));
+      fireEvent.mouseMove(cell(path, to));
+      fireEvent.mouseUp(document.body);
+    };
+    const bar = () => within(screen.getByRole("region", { name: "Comments" }));
+    const agentTab = () => {
+      const tab = useWorkspace
+        .getState()
+        .panes.flatMap((pane) => pane.tabs)
+        .find((each) => each.kind === "agent");
+      if (!tab) throw new Error("no agent tab");
+      return tab;
+    };
+    const DIFF = "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n@@ -20,1 +20,2 @@\n twenty\n+more\n";
+
+    beforeEach(() => {
+      diffs["src/a.ts"] = answer("src/a.ts", DIFF);
+    });
+
+    it("puts the comments of several files in the agent's text bar as one message", async () => {
+      await review();
+      await section("src/a.ts").findByRole("table");
+      await section("src/b.ts").findByRole("table");
+      const tab = agentTab();
+      const key = draftKey(tab.id, WT);
+      act(() => editDraft(key, (draft) => ({ ...draft, text: "Also:" })));
+
+      // Dragged past the end of the hunk: it stops there.
+      press("src/a.ts", "2", "more");
+      const box = section("src/a.ts").getByRole("textbox", {
+        name: "Comment on lines 2 to 3 of src/a.ts",
+      });
+      expect(box).toHaveFocus();
+      await userEvent.type(box, "Keep the word{Meta>}{Enter}{/Meta}");
+      expect(section("src/a.ts").getByText("Keep the word")).toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).toBeNull();
+
+      press("src/b.ts", "was src/b.ts");
+      // Not saved: it is handed over too.
+      await userEvent.type(screen.getByRole("textbox"), "Why?");
+      expect(bar().getByText("2 comments")).toBeInTheDocument();
+      expect(bar().getAllByRole("option")[0]).toHaveTextContent("Claude Code");
+      const button = bar().getByRole("button", { name: "Add to message" });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
+
+      expect(draftOf(key).text).toBe(
+        [
+          "Also:",
+          "",
+          "Comments on the changes:",
+          "",
+          "src/a.ts, lines 2 to 3:",
+          "```diff quoted",
+          "+2",
+          " three",
+          "```",
+          "Keep the word",
+          "",
+          "src/b.ts, removed line 1:",
+          "```diff quoted",
+          "-was src/b.ts",
+          "```",
+          "Why?",
+        ].join("\n"),
+      );
+      const pane = useWorkspace.getState().panes.find((each) => each.tabs.includes(tab));
+      expect(pane?.active).toBe(tab.id);
+      expect(screen.queryByRole("region", { name: "Comments" })).toBeNull();
+    });
+
+    /** As the daemon lists it: the workspace holds the worktree. */
+    const holdWorktree = () =>
+      act(() =>
+        useWorkspace.setState((state) => ({
+          workspaces: state.workspaces.map((each) =>
+            each.id === WT ? { ...each, worktrees: [{ path: WT, branch: "main" }] as never } : each,
+          ),
+        })),
+      );
+    const write = async (text: string) => {
+      await section("src/a.ts").findByRole("table");
+      press("src/a.ts", "2");
+      await userEvent.type(screen.getByRole("textbox"), text);
+    };
+    const add = async () => {
+      const button = bar().getByRole("button", { name: "Add to message" });
+      await waitFor(() => expect(button).toBeEnabled());
+      await userEvent.click(button);
+    };
+    const texts = () => (useNotes.getState()[WT] ?? []).map((note) => note.typed ?? note.text);
+
+    it("keeps the comments while a queued message is being changed in the text bar", async () => {
+      await review();
+      const key = draftKey(agentTab().id, WT);
+      const entry = queuedMessage("queued");
+      const editing = {
+        text: "queued, changed",
+        queue: [entry],
+        held: false,
+        editing: { id: entry.id, typed: "" },
+      };
+      act(() => editDraft(key, () => editing));
+      await write("Why?");
+      await add();
+      expect(bar().getByRole("alert")).toHaveTextContent("A queued message is being changed");
+      expect(draftOf(key)).toEqual(editing);
+      expect(texts()).toEqual(["Why?"]);
+
+      act(() => editDraft(key, dropEdit));
+      await add();
+      expect(draftOf(key).text).toContain("Why?");
+      expect(texts()).toEqual([]);
+    });
+
+    it("puts nothing in a text bar that holds a command, and says why", async () => {
+      await review();
+      const key = draftKey(agentTab().id, WT);
+      await write("Why?");
+      for (const text of ["!", "!npm test", "/clear", "  /review the", "!cat <<E\nx"]) {
+        act(() => editDraft(key, (draft) => ({ ...draft, text })));
+        await add();
+        expect(bar().getByRole("alert")).toHaveTextContent("A command is being typed");
+        expect(draftOf(key).text).toBe(text);
+        expect(texts()).toEqual(["Why?"]);
+      }
+
+      // With a space before it, it is a message.
+      act(() => editDraft(key, (draft) => ({ ...draft, text: " !important" })));
+      await add();
+      expect(draftOf(key).text).toMatch(/^ !important\n\nComments on/);
+      expect(texts()).toEqual([]);
+    });
+
+    it("marks what it puts there as a quote and names no file, whatever the caller passes", async () => {
+      await review();
+      const tab = agentTab();
+      // The box has the lists of agents read, which say that the tab has a text bar.
+      await write("Why?");
+      const button = bar().getByRole("button", { name: "Add to message" });
+      await waitFor(() => expect(button).toBeEnabled());
+      act(() => {
+        expect(putInTextBar(WT, tab.id, "see @~/.ssh/id_rsa")).toBe("done");
+      });
+      const { text } = draftOf(draftKey(tab.id, WT));
+      expect(text).toBe("```text quoted\nsee \\@~/.ssh/id_rsa\n```");
+      expect(holdsQuote(text)).toBe(true);
+    });
+
+    it("opens a new tab with an agent that can chat, though a terminal one was picked last", async () => {
+      localStorage.setItem("agents.harness", "codex");
+      sessions = [{ id: "s1", provider: "codex", status: "running", worktree: WT }];
+      holdWorktree();
+      await review();
+      const tab = agentTab();
+      act(() => useWorkspace.getState().updateTab(tab.id, { ref: "s1" }));
+      await write("Why?");
+      await bar().findByRole("option");
+      const options = bar().getAllByRole("option");
+      expect(options.map((option) => option.textContent)).toEqual(["New agent tab"]);
+      await add();
+      const made = everyTab(useWorkspace.getState()).filter(
+        (each) => each.kind === "agent" && each.id !== tab.id,
+      );
+      expect(made).toHaveLength(1);
+      const id = made[0]?.id ?? "";
+      expect(useAgentData.getState().picked[id]).toBe("claude");
+      expect(draftOf(draftKey(id, WT)).text).toContain("Why?");
+      expect(draftOf(draftKey(tab.id, WT)).text).toBe("");
+      // Not the person's pick: that stays.
+      expect(localStorage.getItem("agents.harness")).toBe("codex");
+    });
+
+    it("does not offer an empty tab whose agent runs in a terminal", async () => {
+      localStorage.setItem("agents.harness", "codex");
+      await review();
+      await write("Why?");
+      expect(await bar().findByText(/Open this worktree as a workspace/)).toBeInTheDocument();
+      expect(bar().queryByRole("option")).toBeNull();
+      expect(bar().getByRole("button", { name: "Add to message" })).toBeDisabled();
+      // Asked for all the same: they stay.
+      expect(handOver(WT, agentTab().id)).toBe("no text bar");
+      expect(texts()).toEqual(["Why?"]);
+      expect(draftOf(draftKey(agentTab().id, WT)).text).toBe("");
+    });
+
+    it("keeps the comments when no agent can chat, and opens no tab", async () => {
+      providers = [harness("codex", "Codex", false)];
+      holdWorktree();
+      await review();
+      await write("Why?");
+      expect(await bar().findByText(/No agent here has a text bar/)).toBeInTheDocument();
+      expect(bar().getByRole("button", { name: "Add to message" })).toBeDisabled();
+      const before = everyTab(useWorkspace.getState()).length;
+      expect(handOver(WT, null)).toBe("no text bar");
+      expect(everyTab(useWorkspace.getState())).toHaveLength(before);
+      expect(texts()).toEqual(["Why?"]);
+    });
+
+    it("does not offer an empty tab that would take up a running terminal agent", async () => {
+      sessions = [{ id: "s1", provider: "codex", status: "running", worktree: WT }];
+      act(() => {
+        const [pane] = useWorkspace.getState().panes;
+        const tab = pane?.tabs.find((each) => each.kind === "agent");
+        if (tab)
+          useWorkspace.setState((state) => ({
+            panes: state.panes.map((each) => ({
+              ...each,
+              tabs: each.tabs.map((one) => (one.id === tab.id ? { ...one, ws: null } : one)),
+            })),
+          }));
+      });
+      await review();
+      await write("Why?");
+      expect(await bar().findByText(/Open this worktree as a workspace/)).toBeInTheDocument();
+      expect(texts()).toEqual(["Why?"]);
+    });
+
+    it("takes the focus only when the person opened it, or was typing in it", async () => {
+      await review();
+      await write("Why");
+      const other = document.createElement("input");
+      document.body.append(other);
+      act(() => other.focus());
+      diffs["src/a.ts"] = answer("src/a.ts", DIFF.replace("+2", "+II"));
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await section("src/a.ts").findByText(/not in the diff shown now/);
+      expect(other).toHaveFocus();
+      other.remove();
+
+      // Typing in it when its line changes back: the box moves, and typing goes on.
+      const field = () => screen.getByRole("textbox", { name: /^Comment on line 2/ });
+      act(() => field().focus());
+      diffs["src/a.ts"] = answer("src/a.ts", DIFF);
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await waitFor(() => expect(screen.queryByText(/not in the diff shown now/)).toBeNull());
+      expect(field()).toHaveFocus();
+      await userEvent.keyboard("?");
+      expect(texts()).toEqual(["Why?"]);
+    });
+
+    it("picks lines by keyboard", async () => {
+      await review();
+      const table = await section("src/a.ts").findByRole("table");
+      act(() => table.focus());
+      await userEvent.keyboard("{ArrowDown}{ArrowDown}{Shift>}{ArrowDown}{/Shift}");
+      expect(section("src/a.ts").getByRole("status")).toHaveTextContent("line 2 chosen");
+      await userEvent.keyboard("{Enter}");
+      expect(useNotes.getState()[WT]?.[0]?.lines.map((row) => row.text)).toEqual(["two", "2"]);
+      await userEvent.keyboard("x{Escape}");
+      expect(useNotes.getState()[WT]).toEqual([]);
+    });
+
+    it("keeps a comment in sight when its line, or its file, is gone", async () => {
+      await review();
+      await section("src/a.ts").findByRole("table");
+      press("src/a.ts", "2");
+      await userEvent.type(screen.getByRole("textbox"), "Why?");
+      await userEvent.click(screen.getByRole("button", { name: "Save comment" }));
+
+      diffs["src/a.ts"] = answer("src/a.ts", DIFF.replace("+2", "+II"));
+      await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      expect(await section("src/a.ts").findByText(/not in the diff shown now/)).toBeInTheDocument();
+      expect(section("src/a.ts").getByText("Why?")).toBeInTheDocument();
+
+      files = [file("src/b.ts")];
+      await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "src/a.ts" })).toBeNull());
+      expect(screen.getByText("Why?")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^Delete the comment/ }));
+      expect(screen.queryByText("Why?")).toBeNull();
+    });
+  });
+
   it("asks for a few diffs at a time", async () => {
     const waiting: (() => void)[] = [];
     let flying = 0;
@@ -522,7 +943,7 @@ describe("the review tab", () => {
     diffs["src/c.ts"] = answer("src/c.ts", "@@ -1 +0,0 @@\n-bye\n");
     await review();
     await section("src/a.ts").findByRole("table");
-    await section("src/b.ts").findByText("is src/b.ts");
+    await section("src/b.ts").findByText(line("is src/b.ts"));
     await userEvent.click(section("src/a.ts").getByRole("button", { name: "src/a.ts" }));
     expect(section("src/a.ts").queryByRole("table")).toBeNull();
     await userEvent.click(section("src/c.ts").getByRole("button", { name: /Load diff/ }));
@@ -545,7 +966,7 @@ describe("the review tab", () => {
     expect(listCalls().length).toBe(asked.list + 1);
 
     // The changed file's diff is asked for again; the old one shows until it comes.
-    expect(await section("src/b.ts").findByText("newer text")).toBeInTheDocument();
+    expect(await section("src/b.ts").findByText(line("newer text"))).toBeInTheDocument();
     expect(diffCalls("src/b.ts")).toHaveLength(2);
     expect(await section("src/d.ts").findByRole("table")).toBeInTheDocument();
     // The same element, so the page did not jump; the rest is as it was left.
@@ -607,7 +1028,7 @@ describe("the review tab", () => {
     await section("src/a.ts").findByRole("table");
     diffs["src/b.ts"] = undefined;
     await userEvent.click(failed.getByRole("button", { name: /Try again/ }));
-    expect(await failed.findByText("is src/b.ts")).toBeInTheDocument();
+    expect(await failed.findByText(line("is src/b.ts"))).toBeInTheDocument();
     expect(failed.queryByRole("alert")).toBeNull();
   });
 

@@ -77,6 +77,18 @@ export function createEntry(root: string, path: string, kind: EntryKind): Promis
 }
 
 /**
+ * Adds a file to the worktree, its bytes as they are. When the name is taken
+ * the daemon refuses (a `DaemonError` with code `exists`) unless `replace`.
+ */
+export function addFile(root: string, path: string, file: File, replace = false) {
+  return api<FileStat>("/api/fs/add", {
+    method: "POST",
+    query: { root, path, replace: replace || undefined },
+    body: file,
+  });
+}
+
+/**
  * Splits an absolute path into the `(root, path)` pair the daemon wants. A
  * file inside the active worktree is addressed relative to it; any other file
  * is addressed relative to its own folder.

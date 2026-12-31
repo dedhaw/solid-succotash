@@ -315,6 +315,14 @@ describe("fold", () => {
 });
 
 describe("summarize", () => {
+  it("does not call a deletion of Codex an edit", () => {
+    const calls = [
+      unit(tool("a", { kind: "edit", tool: "Edit" })),
+      unit(tool("b", { kind: "edit", tool: "Delete" })),
+    ];
+    expect(summarize(calls).text).toBe("Edited 1 file, deleted 1 file");
+  });
+
   it("counts calls by what they did, in the order they first came", () => {
     const summary = summarize([
       unit(tool("a")),

@@ -16,8 +16,9 @@ import { resetDaemon, setDaemon } from "../../lib/daemon";
 import * as native from "../../lib/native";
 import { resetAgentData, useAgentData } from "../agents/agentData";
 import type { Session } from "../agents/types";
-import { NARROW_QUERY } from "../mobile/drawer";
+import { NARROW_QUERY, useDrawerStore } from "../mobile/drawer";
 import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktrees/api";
+import { closeFeedback, useFeedback } from "../worktrees/feedback";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
 import { SidebarContents, subtitle } from "./SidebarContents";
@@ -61,7 +62,7 @@ const session = (path: string, status: Session["status"], at: number): Session =
   started_at_ms: at,
 });
 
-type Route = (url: URL, init?: RequestInit) => Response | undefined;
+type Route = (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
 
 /** Answers daemon requests; anything a test does not route is an empty list. */
 function daemon(route: Route = () => undefined) {
@@ -93,6 +94,7 @@ beforeEach(() => {
   resetWorkspace();
   resetAgentData();
   resetPulls();
+  closeFeedback();
   vi.mocked(native.canReveal).mockReturnValue(false);
 });
 
@@ -974,6 +976,33 @@ describe("Terminals and Browsers", () => {
     expect(browser).not.toHaveAttribute("aria-current");
   });
 
+  it("close the phone's drawer, also for the tab that is in front already", async () => {
+    open();
+    act(() => store().openTab("term"));
+    useDrawerStore.setState({ open: true });
+    render(<SidebarContents />);
+    const terminal = within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
+      name: "Terminal",
+    });
+    expect(terminal).toHaveAttribute("aria-current", "true");
+
+    await userEvent.click(terminal);
+    expect(useDrawerStore.getState().open).toBe(false);
+  });
+
+  it("leave the welcome screen, which is over the tabs without a repository", async () => {
+    act(() => store().openTab("term"));
+    render(<SidebarContents />);
+    expect(useShell.getState().welcomeDismissed).toBe(false);
+
+    await userEvent.click(
+      within(screen.getByRole("region", { name: "Terminals" })).getByRole("button", {
+        name: "Terminal",
+      }),
+    );
+    expect(useShell.getState().welcomeDismissed).toBe(true);
+  });
+
   it("show the title and the quieter second line a tab's feature gave it", () => {
     open();
     render(<SidebarContents />);
@@ -1348,9 +1377,10 @@ describe("Pull requests", () => {
       "title",
       "/code/app-login\nPull request #108 Sign in with a passkey — auto-merge on",
     );
-    expect(
-      screen.getByRole("button", { name: "Open pull request #108 of feat/login" }),
-    ).toHaveAttribute("title", "Open pull request #108 (auto-merge on)");
+    expect(screen.getByRole("button", { name: "Pull request #108 of feat/login" })).toHaveAttribute(
+      "title",
+      "Pull request #108 (auto-merge on)",
+    );
   });
 
   it("shows the badge and offers nothing to open when the address is not a web page", async () => {
@@ -1415,17 +1445,53 @@ describe("Pull requests", () => {
     const [main, login] = rows("Workspaces") as HTMLElement[];
     // Main has no Close and, here, no Reveal: the pull request alone brings the actions.
     expect(main?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
-    const action = await screen.findByRole("button", { name: "Open pull request #7 of main" });
+    const action = await screen.findByRole("button", { name: "Pull request #7 of main" });
     expect(main?.querySelector(".sb-ws-main")).toHaveClass("sb-acted");
     expect(main).toContainElement(action);
-    expect(action).toHaveAttribute("title", "Open pull request #7 (checks passing)");
+    expect(action).toHaveAttribute("title", "Pull request #7 (checks passing)");
     expect(within(login as HTMLElement).queryByRole("button", { name: /pull request/ })).toBeNull();
 
     await userEvent.click(action);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open on GitHub" }));
     expect(urls).toEqual(["https://github.com/acme/app/pull/7"]);
     expect(useShell.getState().activeMain).toBe("browser");
     // Opening it does not select the workspace's row or anything else.
     expect(store().workspaceId).toBe("/code/app");
+  });
+
+  it("offers to fix failing checks and address comments while a pull request is open", async () => {
+    withPulls({
+      "/code/app": pull({ number: 7, state: "merged" }),
+      "/code/app-login": pull({ checks: "failing" }),
+    });
+    const urls = opened();
+    open();
+    render(<SidebarContents />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Pull request #108 of feat/login" }),
+    );
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Open on GitHub",
+      "Fix failing checks…",
+      "Address comments…",
+    ]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Fix failing checks…" }));
+    expect(useFeedback.getState().asked).toMatchObject({
+      worktree: "/code/app-login",
+      kind: "checks",
+      pull: { number: 108 },
+    });
+    // One that is merged opens at once, and has no commands but that.
+    await userEvent.click(screen.getByRole("button", { name: "Open pull request #7 of main" }));
+    expect(urls).toHaveLength(1);
+    expect(runCommand("workspace.fixChecks")).toBe(false);
+    expect(runCommand("workspace.addressComments")).toBe(false);
+
+    act(() => store().selectWorkspace("/code/app-login"));
+    await act(async () => {
+      expect(runCommand("workspace.addressComments")).toBe(true);
+    });
+    expect(useFeedback.getState().asked?.kind).toBe("comments");
   });
 
   it('offers "Open pull request" for the selected workspace while it has one', async () => {
@@ -1647,14 +1713,22 @@ describe("A workspace that holds several worktrees", () => {
     expect(asked).toEqual({ repo: "r1", branch: "solo-2", workspace: "ws_b" });
     expect(calls).toContain("POST /api/worktrees");
     expect(useShell.getState().activeWorktree).toBe("/code/app-solo-2");
-    expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "New worktree in solo" })).toBeNull(),
+    );
     expect(nested("solo")).toHaveLength(2);
   });
 
   it("says why a worktree could not be added and keeps the field; Escape leaves it", async () => {
+    let refuse = () => {};
     daemon((url, init) =>
       url.pathname === "/api/worktrees" && init?.method === "POST"
-        ? json({ code: "invalid", message: "branch solo is checked out already" }, 400)
+        ? new Promise<Response>((resolve) => {
+            refuse = () =>
+              resolve(
+                json({ code: "invalid", message: "branch solo is checked out already" }, 400),
+              );
+          })
         : undefined,
     );
     openGrouped();
@@ -1664,6 +1738,9 @@ describe("A workspace that holds several worktrees", () => {
       screen.getByRole("textbox", { name: "New worktree in solo" }),
       "solo{Enter}",
     );
+    // Drawn as busy first, as with any daemon that takes a moment.
+    expect(await screen.findByText("Creating the worktree…")).toBeInTheDocument();
+    await act(async () => refuse());
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "branch solo is checked out already",
     );

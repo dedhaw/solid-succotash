@@ -115,12 +115,23 @@ pub struct TerminalActivity {
     pub live_cwd: Option<String>,
 }
 
+/// Payload of the `terminal` / `status` event: the agent in a terminal says it
+/// is doing something else now. What it says is in its `Session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalStatus {
+    pub id: String,
+}
+
 /// Payload of the `terminal` / `exited` event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalExited {
     pub id: String,
     /// `None` (JSON `null`) when the process was killed.
     pub exit_code: Option<i32>,
+    /// A signal ended it and nobody asked for that here: it crashed, or was
+    /// killed from outside. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crashed: bool,
 }
 
 #[cfg(test)]
@@ -197,6 +208,7 @@ mod tests {
         let payload = TerminalExited {
             id: "t1".into(),
             exit_code: None,
+            crashed: false,
         };
         assert_eq!(
             serde_json::to_value(payload).unwrap(),

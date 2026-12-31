@@ -3,7 +3,7 @@
  * and nothing else. Asking (a click, or Mod+O) shows the system's folder
  * dialog where there is one (`askForRepository`); elsewhere it turns the
  * prompt into a path field, with the repositories the daemon already knows
- * under it.
+ * under it. On a narrow screen what is running comes first (Running.tsx).
  *
  * The welcome pull request owns this folder.
  */
@@ -11,8 +11,12 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { formatShortcut, isComposing } from "../../app/commands";
 import { useWorkspace } from "../../app/workspace/store";
 import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
+import { useNarrow } from "../mobile/drawer";
+import { Repositories, Running } from "./Running";
 import "./welcome.css";
+import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
+import { focusForTyping } from "../../lib/touch";
 
 /** "⌘O" as separate keys; "Ctrl+O" elsewhere. */
 function keys(): string[] {
@@ -23,6 +27,9 @@ function keys(): string[] {
 export function Welcome() {
   const repos = useWorkspace((state) => state.repos);
   const openRepo = useWorkspace((state) => state.openRepo);
+  const hasRepo = useWorkspace((state) => state.repo !== null);
+  const dismissed = useShell((state) => state.welcomeDismissed);
+  const narrow = useNarrow();
   const asking = useRepoPrompt((state) => state.open);
   const setAsking = useRepoPrompt((state) => state.setOpen);
   const [path, setPath] = useState("");
@@ -32,7 +39,7 @@ export function Welcome() {
   const errorId = useId();
 
   useEffect(() => {
-    if (asking) input.current?.focus();
+    if (asking) focusForTyping(input.current);
   }, [asking]);
 
   const submit = async (event: FormEvent) => {
@@ -53,7 +60,7 @@ export function Welcome() {
   };
 
   if (!asking) {
-    return (
+    const opener = (
       <section className="wl-welcome" aria-label="Welcome">
         <button type="button" className="wl-open" onClick={() => void askForRepository()}>
           <span>Open a repository</span>
@@ -66,6 +73,12 @@ export function Welcome() {
           </span>
         </button>
       </section>
+    );
+    if (!narrow) return opener;
+    return (
+      <Running shown={!hasRepo && !dismissed} onOpen={() => void askForRepository()}>
+        {opener}
+      </Running>
     );
   }
 
@@ -106,23 +119,13 @@ export function Welcome() {
         </p>
       ) : null}
       {repos.length > 0 ? (
-        <ul className="wl-repos" aria-label="Repositories">
-          {repos.map((repo) => (
-            <li key={repo.id}>
-              <button
-                type="button"
-                className="wl-repo"
-                onClick={() => {
-                  openRepo(repo.id);
-                  setAsking(false);
-                }}
-              >
-                <span className="wl-repo-name">{repo.name}</span>
-                <span className="wl-repo-path">{repo.path}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <Repositories
+          repos={repos}
+          onPick={(id) => {
+            openRepo(id);
+            setAsking(false);
+          }}
+        />
       ) : null}
     </section>
   );
