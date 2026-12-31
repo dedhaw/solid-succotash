@@ -389,8 +389,8 @@ close x. Enter/Space show a tab, Left/Right move between tabs.
 
 The `+` opens the new-tab menu (hung from the pane, under the `+`; arrow
 keys, Escape): the kinds of `tabKinds`, Agent first. Agent opens an agent for
-a workspace that is not on screen yet; Terminal always opens a new tab
-(`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
+a workspace that is not on screen yet; Terminal and Editor always open a new
+tab (`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
 because their panels are still shared. **A kind that becomes one-thing-per-tab
 adds itself to `PER_TAB` in `TabStrip.tsx`.**
 

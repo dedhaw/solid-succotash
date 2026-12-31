@@ -181,11 +181,11 @@ export function newAgentWorkspace(
 }
 
 /**
- * Kinds whose every tab is a thing of its own (one terminal each): the menu
+ * Kinds whose every tab is a thing of its own (one terminal, one file): the menu
  * always opens a new one. For the others it jumps to the tab already open,
  * because their panel is still one shared panel.
  */
-const PER_TAB: TabKind[] = ["term"];
+const PER_TAB: TabKind[] = ["term", "editor"];
 
 /** What the new-tab menu does for a kind. */
 export function openNewTab(paneId: string, kind: TabKind): void {

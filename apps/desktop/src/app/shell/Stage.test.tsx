@@ -331,6 +331,13 @@ describe("the new-tab menu", () => {
       await userEvent.click(screen.getByRole("menuitem", { name: "Terminal" }));
     }
     expect(kinds()).toEqual([["agent", "browser", "term", "term"]]);
+
+    // An editor tab is one file: Editor opens another, which asks for a path.
+    for (const _ of [1, 2]) {
+      await userEvent.click(screen.getByRole("button", { name: "New tab" }));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Editor" }));
+    }
+    expect(kinds()).toEqual([["agent", "browser", "term", "term", "editor", "editor"]]);
   });
 
   it("shows the title a feature gave its tab, in the tab and on its close button", () => {
