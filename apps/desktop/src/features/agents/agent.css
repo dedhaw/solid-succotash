@@ -1921,7 +1921,7 @@ label.ag-choice:hover {
 
 .ag-root[data-solo="true"] .ag-sel {
   height: 30px;
-  max-width: 220px;
+  max-width: 300px;
   padding: 0 12px 0 14px;
   opacity: 1;
   visibility: visible;
@@ -1961,7 +1961,15 @@ label.ag-choice:hover {
 }
 
 .ag-sel-name {
+  flex: none;
   overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-sel-model {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
   text-overflow: ellipsis;
 }
 
@@ -2722,13 +2730,68 @@ label.ag-choice:hover {
 
 /* The chat's title after the harness: the first to give way in a narrow strip. */
 .ag-tab-chat {
-  flex: 0 100 auto;
+  flex: 0 10000000 auto;
   min-width: 0;
   max-width: 24ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-faint);
+}
+
+/* The model the agent is on, on the tab in front. In a strip too short for
+   everything the title gives way first, then the worktree, then this. The
+   weights are far apart, so that one does not cost the next its last letters. */
+.ag-tab-model {
+  flex: 0 10 auto;
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+/* Whole beside its model: shrinking by a fraction of a pixel would already cost
+   it letters. A name the user typed can be long, and shrinks. */
+.st-active .st-tab-title:has(+ .ag-tab-model):not([data-named]) {
+  flex-shrink: 0;
+  max-width: 14ch;
+}
+
+/* Room for the harness, its model and a title. */
+.st-tab.st-active[data-kind="agent"] {
+  max-width: min(420px, calc(100% - 32px));
+}
+
+/* A narrow pane: the harness, its model and the arrow stay whole for as long
+   as they can. What goes is in the tooltip. */
+@container strip (max-width: 340px) {
+  .st-active :is(.ag-tab-chat, .ag-tab-ws),
+  .st-active[data-kind="agent"] .st-tab-wt {
+    display: none;
+  }
+}
+
+/* Narrower: the mark stands for the harness. A name the user typed stays, and the model goes. */
+@container strip (max-width: 260px) {
+  .st-active .st-tab-title:has(+ .ag-tab-model):not([data-named]),
+  .st-active .st-tab-title[data-named] + .ag-tab-model {
+    display: none;
+  }
+}
+
+/* A sliver of a pane: the status, the mark and the arrow. */
+@container strip (max-width: 170px) {
+  .st-active[data-kind="agent"] .st-tab-main {
+    gap: 4px;
+  }
+
+  .st-active .st-tab-title:has(+ .ag-tab-model),
+  .st-active .ag-tab-model {
+    display: none;
+  }
 }
 
 .ag-tab-chev {
