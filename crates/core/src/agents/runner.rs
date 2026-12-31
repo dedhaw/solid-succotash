@@ -86,6 +86,11 @@ pub trait CommandRunner: Send + Sync {
     /// in time. Blocks: sessions are started again before the daemon serves.
     fn knows_flag(&self, program: &Path, flag: &str) -> bool;
 
+    /// The person's home directory, where the CLIs keep their own files.
+    fn home(&self) -> Option<PathBuf> {
+        dirs::home_dir()
+    }
+
     /// Extra environment for processes started for a provider.
     fn env(&self) -> Vec<(String, String)> {
         Vec::new()
