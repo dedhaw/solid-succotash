@@ -99,6 +99,23 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
+    /// The worktree whose workspace the session belongs to: `worktree`, or
+    /// the repository's main worktree once `worktree` has been removed.
+    /// Empty only in a file saved before there was one; the daemon always
+    /// answers with it set.
+    #[serde(default)]
+    pub home: String,
+}
+
+/// Payload of the `agents`/`moved` event: a terminal session's `home`
+/// changed, because the worktree it was in is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMoved {
+    /// Id of the `Session`.
+    pub id: String,
+    pub provider: String,
+    /// Its `home` from now on.
+    pub home: String,
 }
 
 /// Body of `POST /api/agents/sessions`.
@@ -410,8 +427,21 @@ pub struct ChatSession {
     pub id: String,
     /// Provider id.
     pub provider: String,
-    /// Absolute path of the worktree the agent runs in, on the daemon's machine.
+    /// Absolute path of the worktree the agent was started in, on the
+    /// daemon's machine.
     pub worktree: String,
+    /// The one worktree whose workspace the chat belongs to. It is `worktree`
+    /// at the start. A chat started with `make_worktree` moves, once, to the
+    /// first worktree it creates or is handed. If the home worktree is
+    /// removed it falls back to `worktree`, or to the repository's main
+    /// worktree when that is gone too. Empty only in a file saved before
+    /// there was one; the daemon always answers with it set.
+    #[serde(default)]
+    pub home: String,
+    /// True for a chat started with `make_worktree` that has not created or
+    /// been handed a worktree yet.
+    #[serde(default)]
+    pub awaiting_worktree: bool,
     pub title: String,
     pub status: ChatStatus,
     /// True while the agent's process is alive and can take a message.
@@ -598,6 +628,7 @@ mod tests {
             started_at_ms: 7,
             spawned: vec!["/repo/wt-2".into()],
             model: Some("sonnet".into()),
+            home: "/repo/wt".into(),
         };
         assert_eq!(
             serde_json::to_value(&session).unwrap(),
@@ -612,6 +643,7 @@ mod tests {
                 "started_at_ms": 7,
                 "spawned": ["/repo/wt-2"],
                 "model": "sonnet",
+                "home": "/repo/wt",
             })
         );
     }
@@ -625,6 +657,7 @@ mod tests {
         .unwrap();
         assert!(session.spawned.is_empty());
         assert_eq!(session.model, None);
+        assert_eq!(session.home, "");
 
         let chat: ChatSession = serde_json::from_str(
             r#"{ "id": "c1", "provider": "claude", "worktree": "/w", "title": "x",
@@ -635,6 +668,7 @@ mod tests {
         .unwrap();
         assert!(chat.spawned.is_empty());
         assert_eq!(chat.requested_model, None);
+        assert_eq!((chat.home.as_str(), chat.awaiting_worktree), ("", false));
     }
 
     #[test]

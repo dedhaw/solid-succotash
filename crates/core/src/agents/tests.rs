@@ -48,7 +48,7 @@ impl Fixture {
     }
 
     fn sessions_file(&self) -> PathBuf {
-        self.tmp.path().join("data/agents").join(SESSIONS_FILE)
+        self.root().join("data/agents").join(SESSIONS_FILE)
     }
 
     fn build_in(
@@ -71,8 +71,14 @@ impl Fixture {
         }
     }
 
+    /// The temporary directory as the file system names it, which is how
+    /// the service names worktrees.
+    fn root(&self) -> PathBuf {
+        self.tmp.path().canonicalize().unwrap()
+    }
+
     fn worktree(&self, name: &str) -> String {
-        self.tmp.path().join(name).to_str().unwrap().to_string()
+        self.root().join(name).to_str().unwrap().to_string()
     }
 
     fn request(&self, provider: &str) -> StartSession {
@@ -86,7 +92,7 @@ impl Fixture {
     }
 
     fn write_user_providers(&self, text: &str) {
-        let dir = self.tmp.path().join("data/agents");
+        let dir = self.root().join("data/agents");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(providers::USER_PROVIDERS_FILE), text).unwrap();
     }
@@ -132,7 +138,7 @@ impl Fixture {
     }
 
     fn spawned_file(&self) -> PathBuf {
-        self.tmp.path().join("data/agents").join(SPAWNED_FILE)
+        self.root().join("data/agents").join(SPAWNED_FILE)
     }
 
     /// What `GET /api/agents/spawned` answers, as (path, provider).
@@ -475,7 +481,7 @@ async fn a_process_that_exits_before_spawn_returns_is_still_recorded_as_ended() 
 #[tokio::test]
 async fn invalid_start_requests_are_rejected_before_anything_is_spawned() {
     let fx = Fixture::new(all_installed());
-    let file = fx.tmp.path().join("a-file");
+    let file = fx.root().join("a-file");
     std::fs::write(&file, "x").unwrap();
 
     let mut unknown = fx.request("nope");
@@ -773,7 +779,7 @@ async fn with_two_agents_running_in_the_repository_nobody_is_guessed() {
 #[tokio::test]
 async fn only_agents_still_running_in_that_repository_can_be_linked() {
     let fx = Fixture::new(all_installed());
-    std::fs::create_dir_all(fx.tmp.path().join("elsewhere")).unwrap();
+    std::fs::create_dir_all(fx.root().join("elsewhere")).unwrap();
     let ended = fx.start_active_in("claude", "wt-a").await;
     fx.start_active_in("claude", "elsewhere").await;
     fx.exit(&ended.terminal_id, Some(0));
@@ -785,7 +791,7 @@ async fn only_agents_still_running_in_that_repository_can_be_linked() {
     assert!(fx.spawned().await.iter().all(Vec::is_empty));
 
     // An agent started inside the new worktree did not make it either.
-    std::fs::create_dir_all(fx.tmp.path().join("wt-new")).unwrap();
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
     fx.start_active_in("codex", "wt-new").await;
     fx.worktree_created("wt-new");
     settle(&fx.events).await;
@@ -841,8 +847,8 @@ async fn two_spellings_of_a_worktree_path_are_the_same_worktree() {
 #[tokio::test]
 async fn who_created_a_worktree_is_remembered_after_the_session_is_forgotten() {
     let fx = Fixture::new(all_installed());
-    std::fs::create_dir_all(fx.tmp.path().join("wt-new")).unwrap();
-    std::fs::create_dir_all(fx.tmp.path().join("wt-gone")).unwrap();
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    std::fs::create_dir_all(fx.root().join("wt-gone")).unwrap();
     let session = fx.start_active_in("codex", "wt-a").await;
     let mut events = fx.events.subscribe();
     fx.worktree_created("wt-new");
@@ -863,7 +869,7 @@ async fn who_created_a_worktree_is_remembered_after_the_session_is_forgotten() {
     assert_eq!(fx.remembered(), both);
 
     // Also after a restart, except for a worktree deleted in the meantime.
-    std::fs::remove_dir(fx.tmp.path().join("wt-gone")).unwrap();
+    std::fs::remove_dir(fx.root().join("wt-gone")).unwrap();
     let fx = fx.restart(all_installed());
     assert!(fx.service.sessions().await.is_empty());
     assert_eq!(fx.remembered(), both[..1]);
@@ -897,6 +903,324 @@ async fn an_unreadable_record_of_created_worktrees_is_ignored() {
     std::fs::write(fx.spawned_file(), "{ not json").unwrap();
     let fx = fx.restart(all_installed());
     assert!(fx.remembered().is_empty());
+}
+
+/// A worktree removed while the daemon was not running is never announced
+/// as removed, so a session that comes back drops what is no longer there.
+#[tokio::test]
+async fn a_session_does_not_keep_a_worktree_that_went_while_the_daemon_was_down() {
+    let fx = Fixture::new(all_installed());
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    let old = fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    fx.exit(&old.terminal_id, Some(0));
+    next_agents_event(&mut events, "finished").await;
+
+    std::fs::remove_dir(fx.root().join("wt-new")).unwrap();
+    let fx = fx.restart(all_installed());
+    assert!(fx.remembered().is_empty());
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+    assert!(!std::fs::read_to_string(fx.sessions_file())
+        .unwrap()
+        .contains("wt-new"));
+}
+
+/// And so it does not stand in the way of whoever makes one there next.
+#[tokio::test]
+async fn a_worktree_remade_after_a_restart_goes_to_the_session_that_remade_it() {
+    let fx = Fixture::new(all_installed());
+    let old = fx.start_active_in("claude", "wt-a").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    fx.exit(&old.terminal_id, Some(0));
+    next_agents_event(&mut events, "finished").await;
+
+    // `wt-new` never existed on disk here: it is gone when the daemon starts.
+    let fx = fx.restart(all_installed());
+    let new = fx.start_active_in("codex", "wt-b").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+
+    let sessions = fx.service.sessions().await;
+    let of = |id: &str| {
+        sessions
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .spawned
+            .clone()
+    };
+    assert_eq!(of(&new.id), [fx.worktree("wt-new")]);
+    assert_eq!(of(&old.id), Vec::<String>::new());
+}
+
+/// Of several agents in terminals the one that was active made it: the
+/// others sat idle.
+#[tokio::test]
+async fn the_only_active_agent_among_several_made_the_worktree() {
+    let fx = Fixture::new(all_installed());
+    let idle = fx.start_in("claude", "wt-a").await;
+    let quiet = fx.start_in("codex", "wt-a").await;
+    fx.spawner.active_at(
+        &quiet.terminal_id,
+        now_ms() - TERMINAL_ACTIVE_WINDOW_MS - 1000,
+    );
+    let active = fx.start_active_in("codex", "wt-b").await;
+    let mut events = fx.events.subscribe();
+
+    fx.worktree_created("wt-new");
+
+    let event = next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(event.payload["agent"]["id"], active.id.as_str());
+    let made = [fx.worktree("wt-new")];
+    assert_eq!(fx.spawned().await, [&[][..], &[][..], &made[..]]);
+    drop(idle);
+}
+
+/// An agent started again with the daemon prints as it comes back. That is
+/// not the agent doing something: a worktree a person makes just after a
+/// restart is not put down to it.
+#[tokio::test]
+async fn what_an_agent_prints_as_it_comes_back_does_not_make_it_active() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.start_in("claude", "wt-a").await;
+    let fx = fx.restart(all_installed());
+    assert_eq!(
+        fx.service.sessions().await[0].status,
+        SessionStatus::Running
+    );
+
+    fx.spawner.active_now(&session.terminal_id);
+    fx.worktree_created("wt-new");
+    settle(&fx.events).await;
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+
+    // What it does once it is back counts as before.
+    let mut events = fx.events.subscribe();
+    fx.spawner
+        .active_at(&session.terminal_id, now_ms() + RESUME_GRACE_MS + 1);
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+}
+
+/// A session has the path git lists for its worktree, however it was started.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_started_through_another_spelling_has_the_listed_path() {
+    let fx = Fixture::new(all_installed());
+    let link = fx.root().join("link");
+    std::os::unix::fs::symlink(fx.root().join("wt-a"), &link).unwrap();
+    for spelling in [
+        link.to_str().unwrap().to_string(),
+        format!("{}/", fx.worktree("wt-a")),
+        format!("{}/.", fx.worktree("wt-a")),
+    ] {
+        let mut request = fx.request("claude");
+        request.worktree = spelling;
+        let session = fx.service.start(request).await.unwrap();
+        assert_eq!(session.worktree, fx.worktree("wt-a"));
+        assert_eq!(session.home, fx.worktree("wt-a"));
+    }
+    assert_eq!(
+        fx.spawner.requests()[0].cwd,
+        PathBuf::from(fx.worktree("wt-a"))
+    );
+}
+
+/// One saved in another spelling, or before sessions had a home, is brought
+/// up to date when the daemon starts.
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_sessions_get_the_listed_path_and_a_home() {
+    let fx = Fixture::new(all_installed());
+    let link = fx.root().join("link");
+    std::os::unix::fs::symlink(fx.root().join("wt-a"), &link).unwrap();
+    let session = fx.start_in("claude", "wt-a").await;
+    fx.exit(&session.terminal_id, Some(0));
+    settle(&fx.events).await;
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.sessions_file()).unwrap()).unwrap();
+    saved[0]["worktree"] = json!(link);
+    saved[0].as_object_mut().unwrap().remove("home");
+    std::fs::write(fx.sessions_file(), saved.to_string()).unwrap();
+
+    let fx = fx.restart(all_installed());
+    let session = &fx.service.sessions().await[0];
+    assert_eq!(session.worktree, fx.worktree("wt-a"));
+    assert_eq!(session.home, fx.worktree("wt-a"));
+    let saved = std::fs::read_to_string(fx.sessions_file()).unwrap();
+    assert!(!saved.contains("link"), "{saved}");
+}
+
+/// A session whose worktree is removed belongs to the repository's main
+/// worktree from then on, so it is still in a workspace.
+#[tokio::test]
+async fn a_session_whose_worktree_is_removed_moves_to_the_main_worktree() {
+    let fx = Fixture::new(all_installed());
+    let session = fx.start_in("claude", "wt-b").await;
+    let stays = fx.start_in("claude", "wt-a").await;
+    assert_eq!(session.home, fx.worktree("wt-b"));
+    let mut events = fx.events.subscribe();
+
+    fx.events.publish(
+        "worktrees",
+        "removed",
+        json!({ "repo": fx.worktree("wt-a"), "repo_id": "r1", "path": fx.worktree("wt-b") }),
+    );
+
+    let event = next_agents_event(&mut events, "moved").await;
+    assert_eq!(
+        event.payload,
+        json!({ "id": session.id, "provider": "claude", "home": fx.worktree("wt-a") })
+    );
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions[0].home, fx.worktree("wt-a"));
+    assert_eq!(sessions[0].worktree, fx.worktree("wt-b"));
+    assert_eq!(sessions[1], stays);
+    // Also after a restart.
+    let fx = fx.restart(all_installed());
+    assert_eq!(fx.service.sessions().await[0].home, fx.worktree("wt-a"));
+}
+
+impl Fixture {
+    /// Says, as the worktrees feature does at its first look, what the
+    /// repository whose main worktree is `wt-a` has.
+    fn listed(&self, names: &[&str]) {
+        let worktrees: Vec<String> = names.iter().map(|name| self.worktree(name)).collect();
+        self.events.publish(
+            "worktrees",
+            "listed",
+            json!({ "repo": self.worktree("wt-a"), "repo_id": "r1", "worktrees": worktrees }),
+        );
+    }
+
+    /// Attaches a worktrees feature that lists `names` for that repository.
+    fn with_worktrees(&self, names: &[&str]) -> Arc<testing::FakeWorktrees> {
+        let worktrees = Arc::new(testing::FakeWorktrees::default());
+        self.list(&worktrees, names);
+        self.service.attach_worktrees(worktrees.clone());
+        worktrees
+    }
+
+    fn list(&self, worktrees: &testing::FakeWorktrees, names: &[&str]) {
+        let paths: Vec<String> = names.iter().map(|name| self.worktree(name)).collect();
+        worktrees.list(&self.worktree("wt-a"), &paths);
+    }
+}
+
+/// What git lists at the first look at a repository settles what is gone: a
+/// worktree that is no longer listed leaves `spawned` and the record though
+/// no `removed` came, and an agent whose own worktree is not listed belongs
+/// to the main worktree.
+#[tokio::test]
+async fn what_git_no_longer_lists_leaves_spawned_and_moves_its_agents_home() {
+    let fx = Fixture::new(all_installed());
+    // Both directories are still on disk: only git's list says they went.
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
+    std::fs::create_dir_all(fx.root().join("wt-kept")).unwrap();
+    let session = fx.start_active_in("claude", "wt-b").await;
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    fx.spawner.active_now(&session.terminal_id);
+    fx.worktree_created("wt-kept");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    // An agent of another repository is left alone.
+    std::fs::create_dir_all(fx.root().join("elsewhere")).unwrap();
+    let other = fx.start_in("codex", "elsewhere").await;
+
+    fx.listed(&["wt-a", "wt-kept"]);
+
+    let moved = next_agents_event(&mut events, "moved").await;
+    assert_eq!(moved.payload["home"], fx.worktree("wt-a").as_str());
+    settle(&fx.events).await;
+    let sessions = fx.service.sessions().await;
+    assert_eq!(sessions[0].spawned, [fx.worktree("wt-kept")]);
+    assert_eq!(sessions[0].home, fx.worktree("wt-a"));
+    assert_eq!(sessions[1], other);
+    assert_eq!(
+        fx.remembered(),
+        [(fx.worktree("wt-kept"), "claude".to_string())]
+    );
+}
+
+/// The bus keeps 1024 events. When this service falls that far behind, the
+/// `created` it missed is made up for: it looks at the worktrees instead.
+#[tokio::test]
+async fn a_worktree_is_still_linked_after_the_listener_fell_behind_the_bus() {
+    let fx = Fixture::new(all_installed());
+    let worktrees = fx.with_worktrees(&["wt-a", "wt-b"]);
+    fx.listed(&["wt-a", "wt-b"]);
+    settle(&fx.events).await;
+    fx.start_active_in("claude", "wt-a").await;
+
+    fx.list(&worktrees, &["wt-a", "wt-b", "wt-new"]);
+    fx.worktree_created("wt-new");
+    for number in 0..1100 {
+        fx.events
+            .publish("agent_chat", "delta", json!({ "id": "c1", "n": number }));
+    }
+    settle(&fx.events).await;
+
+    assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
+    assert_eq!(fx.remembered().len(), 1);
+}
+
+/// Missed events are not made up: a worktree that was there before, or a
+/// repository never heard of, links nothing.
+#[tokio::test]
+async fn falling_behind_the_bus_links_no_worktree_that_was_already_there() {
+    let fx = Fixture::new(all_installed());
+    let worktrees = fx.with_worktrees(&["wt-a", "wt-b", "wt-old"]);
+    fx.start_active_in("claude", "wt-a").await;
+    let lag = || {
+        for number in 0..1100 {
+            fx.events
+                .publish("agent_chat", "delta", json!({ "id": "c1", "n": number }));
+        }
+    };
+
+    // Nothing was ever said about the repository.
+    lag();
+    settle(&fx.events).await;
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+    // Now it is known, with `wt-old` in it; a removal that was missed.
+    fx.list(&worktrees, &["wt-a", "wt-old"]);
+    lag();
+    settle(&fx.events).await;
+    assert_eq!(fx.spawned().await, [Vec::<String>::new()]);
+}
+
+/// Where an agent is, is one of the user's workspaces: the worktrees feature
+/// is told to show it, also for a worktree the agent made.
+#[tokio::test]
+async fn the_worktrees_of_agents_are_shown_as_workspaces() {
+    let fx = Fixture::new(all_installed());
+    let ended = fx.start_in("claude", "wt-b").await;
+    fx.exit(&ended.terminal_id, Some(0));
+    settle(&fx.events).await;
+    let fx = fx.restart(all_installed());
+    let worktrees = fx.with_worktrees(&["wt-a", "wt-b"]);
+    // Sessions that ended are nobody's reason to show a worktree.
+    fx.listed(&["wt-a", "wt-b"]);
+    settle(&fx.events).await;
+    assert_eq!(worktrees.shown(), Vec::<String>::new());
+
+    let session = fx.start_active_in("claude", "wt-a").await;
+    assert_eq!(worktrees.shown(), [fx.worktree("wt-a")]);
+    let mut events = fx.events.subscribe();
+    fx.worktree_created("wt-new");
+    next_agents_event(&mut events, "worktree_spawned").await;
+    assert_eq!(
+        worktrees.shown(),
+        [fx.worktree("wt-a"), fx.worktree("wt-new")]
+    );
+    drop(session);
 }
 
 // ---------------------------------------------------------------------------
@@ -1063,7 +1387,7 @@ async fn a_model_that_cannot_go_on_a_command_line_is_refused_and_starts_nothing(
 async fn sessions_saved_before_there_were_models_come_back_without_one() {
     let fx = Fixture::new(all_installed());
     let worktree = fx.worktree("wt-a");
-    let dir = fx.tmp.path().join("data/agents");
+    let dir = fx.root().join("data/agents");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         fx.sessions_file(),
@@ -1086,6 +1410,8 @@ async fn sessions_saved_before_there_were_models_come_back_without_one() {
 #[tokio::test]
 async fn sessions_that_ended_come_back_ended_with_what_they_spawned() {
     let fx = Fixture::new(all_installed());
+    // The worktree it makes is still there after the restart.
+    std::fs::create_dir_all(fx.root().join("wt-new")).unwrap();
     let finished = fx.start_active_in("claude", "wt-a").await;
     let mut events = fx.events.subscribe();
     fx.worktree_created("wt-new");
@@ -1119,10 +1445,10 @@ async fn sessions_that_ended_come_back_ended_with_what_they_spawned() {
 async fn a_session_that_cannot_be_started_again_comes_back_failed() {
     let fx = Fixture::new(all_installed());
     let uninstalled = fx.start_in("opencode", "wt-a").await;
-    std::fs::create_dir_all(fx.tmp.path().join("wt-gone")).unwrap();
+    std::fs::create_dir_all(fx.root().join("wt-gone")).unwrap();
     let homeless = fx.start_in("claude", "wt-gone").await;
     let fine = fx.start_in("claude", "wt-b").await;
-    std::fs::remove_dir(fx.tmp.path().join("wt-gone")).unwrap();
+    std::fs::remove_dir(fx.root().join("wt-gone")).unwrap();
 
     // opencode is no longer installed, and one worktree is gone.
     let runner = || FakeRunner::default().with("claude", None, Some(0));
