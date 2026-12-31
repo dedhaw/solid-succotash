@@ -26,6 +26,8 @@ export interface AttentionItem {
   terminal?: true;
   /** The agent asks the person to choose: answered in the chat. `target` is the question. */
   question?: true;
+  /** Nothing is asked: the agent finished, or failed, and nobody has looked yet. */
+  finished?: "done" | "failed";
   /** The chat's title: the task. */
   title: string;
   /** Provider id. */
@@ -131,6 +133,26 @@ export function attentionItems(
   return items.sort((a, b) => a.at - b.at);
 }
 
+/** The chats that finished and nobody has looked at since, the one that finished first on top. Pure. */
+export function finishedItems(chats: ChatSession[]): AttentionItem[] {
+  return chats
+    .filter((chat) => chat.unseen && (chat.status === "done" || chat.status === "failed"))
+    .map((chat) => ({
+      key: `${chat.id}:finished:${chat.updated_at_ms}`,
+      sessionId: chat.id,
+      requestId: null,
+      finished: chat.status === "failed" ? ("failed" as const) : ("done" as const),
+      title: chat.title,
+      provider: chat.provider,
+      worktree: chat.worktree,
+      home: homeOf(chat),
+      kind: null,
+      target: null,
+      at: chat.updated_at_ms,
+    }))
+    .sort((a, b) => a.at - b.at);
+}
+
 /** The built-in providers, so a name shows before (or without) asking the daemon. */
 const BUILTIN: Record<string, string> = {
   claude: "Claude Code",
@@ -161,7 +183,10 @@ const VERBS: Record<ToolKind, string> = {
 };
 
 /** "wants approval to run" or "asks", to go before the target; "needs you" when there is neither. */
-export function wants(item: Pick<AttentionItem, "kind" | "requestId" | "question">): string {
+export function wants(
+  item: Pick<AttentionItem, "kind" | "requestId" | "question" | "finished">,
+): string {
+  if (item.finished) return item.finished === "failed" ? "failed" : "finished";
   if (item.question) return "asks";
   if (item.requestId === null) return "needs you";
   return `wants approval to ${VERBS[item.kind ?? "other"] ?? "use"}`;

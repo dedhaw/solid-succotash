@@ -18,6 +18,7 @@ import { type ChatSession, reloadChats, watchChats } from "../agents/chat";
 import type { Session } from "../agents/types";
 import { getSettings } from "../notifications/api";
 import { announcesNatively, showNative } from "../notifications/native";
+import { startSeen } from "./seen";
 import {
   type AttentionItem,
   attentionItems,
@@ -227,6 +228,7 @@ export function startAttentionSync(): () => void {
   });
 
   const stop = watchChats(onChange);
+  const stopSeen = startSeen();
   const unwatch = onDaemonChange(() => {
     // Another daemon: its agents are not news, and the old ones are gone.
     chatNews.reset();
@@ -241,6 +243,7 @@ export function startAttentionSync(): () => void {
   return () => {
     unwatch();
     stopSessions();
+    stopSeen();
     terminalNews.reset();
     wanted = Number.POSITIVE_INFINITY;
     stop();
