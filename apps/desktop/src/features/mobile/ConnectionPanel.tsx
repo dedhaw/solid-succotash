@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useShell } from "../../app/store";
 import { resetDaemon } from "../../lib/daemon";
+import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
 import { hasChosenDaemon } from "./connect";
 import { useDaemonTarget, useEmbeddedDaemon } from "./hooks";
@@ -20,11 +21,18 @@ export function ConnectionPanel() {
   const [busy, setBusy] = useState(false);
 
   const chosen = !target.embedded && hasChosenDaemon();
+  // What the address says, not how it was picked: a daemon started by hand on
+  // this machine (`make dev-web`, a browser tab) is local however it got here.
+  const local = isLoopbackUrl(target.url);
   const kind = target.embedded
     ? "Built into this app"
-    : chosen
-      ? "Another machine"
-      : "Default local address (none chosen)";
+    : local
+      ? chosen
+        ? "This machine (local daemon)"
+        : "This machine (local daemon, default address, none chosen)"
+      : chosen
+        ? "Another machine"
+        : "Default address (none chosen)";
 
   const disconnect = async () => {
     setBusy(true);
@@ -86,9 +94,15 @@ export function ConnectionPanel() {
             : "Disconnecting forgets this machine and its token on this device."}
         </p>
       ) : null}
-      {embedded === null && !editing ? (
+      {embedded === null && !local && !editing ? (
         <p className="connect-hint">
           This device runs no daemon of its own. Turn on your VPN to reach the machine that does.
+        </p>
+      ) : null}
+      {embedded === null && local && status === "offline" && !editing ? (
+        <p className="connect-hint">
+          Nothing is answering at that address. Start <code>workspaced</code> on this machine, or
+          connect to another machine.
         </p>
       ) : null}
     </section>

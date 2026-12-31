@@ -1,12 +1,13 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DaemonEvent } from "../../lib/events";
 import { CHANGED_EVENT } from "./Background";
 import { Panel } from "./Panel";
 import type { History, Notification, Settings } from "./types";
 
 const mocks = vi.hoisted(() => ({
-  handlers: [] as ((event: unknown) => void)[],
+  handlers: [] as ((event: DaemonEvent) => void)[],
   api: vi.fn(),
   isTauri: vi.fn(),
   isPermissionGranted: vi.fn(),
@@ -14,9 +15,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../../lib/events", () => ({
-  subscribe: (handler: (event: unknown) => void) => {
-    mocks.handlers.push(handler);
-    return () => mocks.handlers.splice(mocks.handlers.indexOf(handler), 1);
+  subscribe: (handler: (event: DaemonEvent) => void, topic?: string) => {
+    const wrapped = (event: DaemonEvent) => {
+      if (!topic || event.topic === topic) handler(event);
+    };
+    mocks.handlers.push(wrapped);
+    return () => mocks.handlers.splice(mocks.handlers.indexOf(wrapped), 1);
   },
 }));
 
@@ -91,6 +95,13 @@ function fakeDaemon(path: string, options: { method?: string; body?: unknown } =
   }
 }
 
+/** Delivers an event the way the daemon's stream would. */
+function emit(topic: string, kind: string, payload: unknown = {}) {
+  act(() => {
+    for (const handler of [...mocks.handlers]) handler({ topic, kind, payload, ts_ms: Date.now() });
+  });
+}
+
 function called(method: string, path: string) {
   return mocks.api.mock.calls.filter(
     ([p, options]) => p === path && (options?.method ?? "GET") === method,
@@ -110,6 +121,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("notification settings", () => {
@@ -240,6 +253,24 @@ describe("permission", () => {
     expect(await screen.findByText("Allowed on this device.")).toBeInTheDocument();
   });
 
+  it("does not vouch for delivery in a development build on macOS", async () => {
+    mocks.isTauri.mockReturnValue(true);
+    mocks.isPermissionGranted.mockResolvedValue(true);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh)");
+    render(<Panel />);
+    expect(await screen.findByText(/banners appear under Terminal's name/)).toBeInTheDocument();
+    expect(screen.queryByText("Allowed on this device.")).not.toBeInTheDocument();
+  });
+
+  it("trusts the answer in a released build on macOS", async () => {
+    vi.stubEnv("DEV", false);
+    mocks.isTauri.mockReturnValue(true);
+    mocks.isPermissionGranted.mockResolvedValue(true);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh)");
+    render(<Panel />);
+    expect(await screen.findByText("Allowed on this device.")).toBeInTheDocument();
+  });
+
   it("says when the device has no system notifications", async () => {
     vi.unstubAllGlobals();
     render(<Panel />);
@@ -297,13 +328,42 @@ describe("recent notifications", () => {
     render(<Panel />);
     await screen.findAllByRole("listitem");
     history = [item({ id: "n3", title: "gemini finished in docs" }), ...history];
-    act(() => {
-      for (const handler of mocks.handlers) {
-        handler({ topic: "notify", kind: "notification", payload: history[0], ts_ms: Date.now() });
-      }
-    });
+    emit("notify", "notification", history[0]);
     const list = await screen.findByRole("list");
     expect(await within(list).findByText("gemini finished in docs")).toBeInTheDocument();
     expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("follows everything being marked read on another device", async () => {
+    render(<Panel />);
+    expect(await screen.findByRole("heading", { name: "Recent (1 unread)" })).toBeInTheDocument();
+    history = history.map((n) => ({ ...n, read: true }));
+    emit("notify", "history", { unread: 0 });
+    expect(await screen.findByRole("heading", { name: "Recent" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark all read" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("follows the history being cleared on another device", async () => {
+    render(<Panel />);
+    await screen.findAllByRole("listitem");
+    history = [];
+    emit("notify", "history", { unread: 0 });
+    expect(await screen.findByText(/Nothing yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear" })).not.toBeInTheDocument();
+  });
+
+  it("catches up on what it missed when the event stream reconnects", async () => {
+    render(<Panel />);
+    await screen.findAllByRole("listitem");
+    // Both changed while the stream was down, so no event announced them.
+    history = [item({ id: "n3", title: "gemini finished in docs" }), ...history];
+    settings = { ...settings, sound: false };
+    emit("connection", "open");
+    expect(await screen.findByText("gemini finished in docs")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Recent (2 unread)" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("checkbox", { name: "Play a sound" })).not.toBeChecked(),
+    );
   });
 });

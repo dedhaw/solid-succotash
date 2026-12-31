@@ -29,28 +29,57 @@ fn daemon_info(app: tauri::AppHandle) -> Result<DaemonInfo, String> {
         .ok_or_else(|| "this build has no embedded daemon".to_string())
 }
 
+/// Prints `tracing` output (the embedded daemon's, and this crate's) in the
+/// terminal that launched the app. Same filter and defaults as `workspaced`:
+/// set `RUST_LOG` to change it.
+fn init_logging() {
+    // `try_init`: a second call (tests, or an embedder that set its own
+    // subscriber) must not panic.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,tower_http=warn".into()),
+        )
+        .try_init();
+}
+
+/// Starts the daemon inside this process, with its state in `data_dir`.
+///
+/// Everything that can fail at launch (creating the data dir, building the
+/// services, binding the port) happens before this returns, so the caller can
+/// refuse to start instead of showing a UI that says "Daemon offline" forever.
 #[cfg(desktop)]
-fn start_embedded_daemon(app: &tauri::App) -> Result<DaemonInfo, Box<dyn std::error::Error>> {
-    let data_dir = app.path().app_data_dir()?;
+fn start_embedded_daemon(data_dir: std::path::PathBuf) -> Result<DaemonInfo, String> {
+    let fail = |error: &dyn std::fmt::Display| {
+        format!(
+            "could not start the embedded daemon (data directory {}): {error}",
+            data_dir.display()
+        )
+    };
+
+    // `Core::new` must run inside a Tokio runtime: services may spawn tasks.
+    let core =
+        tauri::async_runtime::block_on(async { workspace_core::Core::new(data_dir.clone()) })
+            .map_err(|error| fail(&error))?;
     // Bind synchronously so the port is known before the UI asks for it.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| fail(&error))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| fail(&error))?;
+    let port = listener.local_addr().map_err(|error| fail(&error))?.port();
     // A fresh token per launch: other local processes cannot use the daemon.
     let token = uuid::Uuid::new_v4().simple().to_string();
 
     let serve_token = token.clone();
     tauri::async_runtime::spawn(async move {
         let result = async {
-            let core = std::sync::Arc::new(
-                workspace_core::Core::new(data_dir).map_err(std::io::Error::other)?,
-            );
             let listener = tokio::net::TcpListener::from_std(listener)?;
-            workspace_daemon::serve(core, listener, Some(serve_token)).await
+            workspace_daemon::serve(std::sync::Arc::new(core), listener, Some(serve_token)).await
         }
         .await;
-        if let Err(error) = result {
-            tracing::error!(%error, "embedded daemon stopped");
+        match result {
+            Ok(()) => tracing::error!("embedded daemon stopped"),
+            Err(error) => tracing::error!(%error, "embedded daemon stopped"),
         }
     });
 
@@ -60,17 +89,118 @@ fn start_embedded_daemon(app: &tauri::App) -> Result<DaemonInfo, Box<dyn std::er
     })
 }
 
+/// Label of the window declared in `tauri.conf.json`: the one with the shell.
+const MAIN_WINDOW: &str = "main";
+
+/// How long macOS takes to animate a window out of fullscreen.
+#[cfg(desktop)]
+const LEAVE_FULLSCREEN: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// What a close request (red button, Cmd+W) does to a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseAction {
+    /// Destroy the window: the default.
+    Close,
+    /// Keep the window and its webview alive, just out of sight.
+    Hide,
+    /// As `Hide`, but leave fullscreen first: hiding a fullscreen window
+    /// leaves its empty Space on screen.
+    LeaveFullscreenThenHide,
+}
+
+/// Closing the main window must not take the embedded daemon (and with it every
+/// terminal and running agent) down, and must not strand the app without its
+/// shell. Where the app can be brought back without a window (`can_reopen`:
+/// the macOS Dock icon) the main window is hidden instead of destroyed; its
+/// webview keeps running, so notifications keep arriving. Elsewhere, and for
+/// every other window, closing closes.
+fn on_close(label: &str, can_reopen: bool, fullscreen: bool) -> CloseAction {
+    match (label == MAIN_WINDOW && can_reopen, fullscreen) {
+        (false, _) => CloseAction::Close,
+        (true, false) => CloseAction::Hide,
+        (true, true) => CloseAction::LeaveFullscreenThenHide,
+    }
+}
+
+/// Whether a Dock icon click should bring the main window back: yes when it is
+/// hidden, and yes when nothing at all is on screen (it may be minimised).
+/// A visible main window among other visible windows is left where it is.
+fn reveal_main_on_reopen(main_visible: bool, has_visible_windows: bool) -> bool {
+    !main_visible || !has_visible_windows
+}
+
+/// True where a windowless app can be brought back: the macOS Dock icon.
+/// Other desktops have no equivalent here (no tray icon), so hiding the main
+/// window there would leave an invisible process.
+const CAN_REOPEN: bool = cfg!(target_os = "macos");
+
+#[cfg(desktop)]
+fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    let tauri::WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    let action = on_close(window.label(), CAN_REOPEN, fullscreen);
+    if action == CloseAction::Close {
+        return;
+    }
+    api.prevent_close();
+    let hide = |window: &tauri::Window| {
+        if let Err(error) = window.hide() {
+            tracing::warn!(%error, "could not hide the main window");
+        }
+    };
+    if action == CloseAction::LeaveFullscreenThenHide {
+        let _ = window.set_fullscreen(false);
+        let window = window.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(LEAVE_FULLSCREEN).await;
+            hide(&window);
+        });
+    } else {
+        hide(window);
+    }
+}
+
+/// Dock icon click (`applicationShouldHandleReopen`): bring the main window
+/// back if closing it hid it.
+#[cfg(target_os = "macos")]
+fn handle_reopen(app: &tauri::AppHandle, has_visible_windows: bool) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        return;
+    };
+    let main_visible = window.is_visible().unwrap_or(false);
+    if !reveal_main_on_reopen(main_visible, has_visible_windows) {
+        return;
+    }
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    if let Err(error) = window.show().and_then(|()| window.set_focus()) {
+        tracing::warn!(%error, "could not show the main window");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_logging();
+
     // On macOS this replaces the default menu: see `features::windows::menu`.
-    features::windows::with_app_menu(tauri::Builder::default())
+    let builder = features::windows::with_app_menu(tauri::Builder::default())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Phones and tablets run no daemon of their own.
             #[cfg(desktop)]
-            app.manage(start_embedded_daemon(app)?);
-            #[cfg(desktop)]
-            features::windows::focus_first_page(app.handle());
+            {
+                let data_dir = app.path().app_data_dir()?;
+                let info = start_embedded_daemon(data_dir).inspect_err(|error| {
+                    // Tauri turns a failed setup into a panic; say why first.
+                    tracing::error!("Workspace cannot start: {error}");
+                })?;
+                tracing::info!(url = %info.url, "embedded daemon listening");
+                app.manage(info);
+                features::windows::focus_first_page(app.handle());
+            }
             #[cfg(mobile)]
             let _ = app;
             Ok(())
@@ -79,7 +209,139 @@ pub fn run() {
             daemon_info,
             features::browser::browser_cmd,
             features::windows::windows_cmd,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running Workspace");
+        ]);
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(handle_window_event);
+
+    builder
+        .build(tauri::generate_context!())
+        .expect("error while building Workspace")
+        // Quit (Cmd+Q, the app menu) is not intercepted: it ends the process,
+        // and the embedded daemon with it.
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } = event
+            {
+                handle_reopen(app, has_visible_windows);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_main_hides_it_where_the_app_can_be_reopened() {
+        assert_eq!(on_close("main", true, false), CloseAction::Hide);
+        assert_eq!(
+            on_close("main", true, true),
+            CloseAction::LeaveFullscreenThenHide
+        );
+    }
+
+    #[test]
+    fn closing_main_closes_where_nothing_could_bring_it_back() {
+        assert_eq!(on_close("main", false, false), CloseAction::Close);
+        assert_eq!(on_close("main", false, true), CloseAction::Close);
+    }
+
+    #[test]
+    fn other_windows_always_close() {
+        for label in ["panel:terminal", "panel:main", "widget:agents", "Main", ""] {
+            for fullscreen in [false, true] {
+                assert_eq!(on_close(label, true, fullscreen), CloseAction::Close);
+                assert_eq!(on_close(label, false, fullscreen), CloseAction::Close);
+            }
+        }
+    }
+
+    #[test]
+    fn the_main_label_is_the_one_in_tauri_conf() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["app"]["windows"][0]["label"], MAIN_WINDOW);
+    }
+
+    #[test]
+    fn dock_click_reveals_a_hidden_or_lone_minimised_main_window() {
+        // Hidden behind a visible widget: the only way back to the shell.
+        assert!(reveal_main_on_reopen(false, true));
+        // Hidden, nothing else open.
+        assert!(reveal_main_on_reopen(false, false));
+        // Nothing on screen at all (main is minimised).
+        assert!(reveal_main_on_reopen(true, false));
+        // Already on screen: leave the window order alone.
+        assert!(!reveal_main_on_reopen(true, true));
+    }
+
+    /// The value of a top-level string key in an XML property list.
+    fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+        let rest = plist.split_once(&format!("<key>{key}</key>"))?.1;
+        let rest = rest.trim_start().strip_prefix("<string>")?;
+        Some(rest.split_once("</string>")?.0)
+    }
+
+    #[test]
+    fn info_plist_says_why_the_app_wants_the_microphone() {
+        // Without this key macOS denies `getUserMedia` outright, with no prompt.
+        let plist = include_str!("../Info.plist");
+        let reason = plist_string(plist, "NSMicrophoneUsageDescription").unwrap_or_default();
+        assert!(
+            reason.trim().len() >= 10,
+            "Info.plist needs a real NSMicrophoneUsageDescription, found {reason:?}"
+        );
+    }
+
+    #[cfg(desktop)]
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("workspace-{name}-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn daemon_that_cannot_use_its_data_dir_fails_at_launch() {
+        // A data dir underneath a regular file can never be created.
+        let dir = temp_dir("blocked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("not-a-directory");
+        std::fs::write(&file, b"").unwrap();
+
+        let error = start_embedded_daemon(file.join("data"))
+            .err()
+            .expect("an unusable data dir must fail the launch");
+        assert!(error.contains("embedded daemon"), "{error}");
+        assert!(error.contains("not-a-directory"), "{error}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn daemon_answers_on_the_url_it_reports() {
+        use std::io::{Read, Write};
+
+        let dir = temp_dir("daemon");
+        let info = start_embedded_daemon(dir.clone()).unwrap();
+        assert_eq!(info.token.len(), 32);
+
+        let address = info.url.strip_prefix("http://").unwrap();
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

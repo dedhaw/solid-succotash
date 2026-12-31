@@ -22,6 +22,15 @@ function webPermission(): Permission {
 
 const plugin = () => import("@tauri-apps/plugin-notification");
 
+/**
+ * The app run with `tauri dev` on macOS. There it is not a bundled app, so
+ * the plugin posts as the terminal it was started from and cannot tell what
+ * macOS allows: it always answers "granted".
+ */
+export function isMacDevBuild(): boolean {
+  return import.meta.env.DEV && isTauri() && /Mac/i.test(navigator.userAgent);
+}
+
 /** Whether system notifications may be shown. Never prompts. */
 export async function getPermission(): Promise<Permission> {
   if (!isTauri()) return webPermission();

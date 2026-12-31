@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -5,8 +6,19 @@ import { listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
 import { getDaemon, resetDaemon, setDaemon } from "../../lib/daemon";
 import feature from "./index";
-import { checkMachine, loadMachines, normaliseUrl, saveMachine } from "./machines";
+import { checkMachine, loadMachines, saveMachine } from "./machines";
 import type { PeersResponse, SelfInfo } from "./types";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+/** Pretends to be the desktop app, whose built-in daemon is at `url`. */
+function insideDesktopApp(url: string): () => void {
+  Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+  vi.mocked(invoke).mockResolvedValue({ url, token: "t" });
+  return () => {
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  };
+}
 
 const LOCAL = "http://127.0.0.1:7433";
 const BUILD_BOX = "http://100.64.10.2:7433";
@@ -182,6 +194,8 @@ describe("Machines panel", () => {
     expect(rows[0]).toHaveTextContent("Runs Workspace");
     expect(rows[1]).toHaveTextContent("Workspace not found");
     expect(rows[2]).toHaveTextContent("Offline");
+    // The mesh's full name tells look-alike machines apart.
+    expect(rows[0]).toHaveTextContent("build-box.example-net.ts.net · 100.64.10.2 · linux");
 
     // Installed but stopped providers explain themselves; missing ones are one quiet line.
     const netbird = screen.getByRole("region", { name: /NetBird/ });
@@ -306,18 +320,73 @@ describe("Machines panel", () => {
     await waitFor(() => expect(getDaemon()).toMatchObject({ url: BUILD_BOX, token: "s3cret" }));
   });
 
-  it("goes back to this Mac", async () => {
+  it("does not push Connect for a machine where Workspace was not found", async () => {
+    network();
+    render(<Panel />);
+    const user = userEvent.setup();
+    const tailscale = await screen.findByRole("region", { name: /Tailscale/ });
+    const row = within(tailscale).getAllByRole("listitem")[1] as HTMLElement;
+    expect(row).toHaveTextContent("pocket-phone");
+    expect(row).toHaveTextContent(/No Workspace daemon answered on port 7433\. Start workspaced/);
+    expect(within(row).queryByRole("button", { name: /^Connect/ })).not.toBeInTheDocument();
+
+    // Still possible, as a quiet second choice.
+    const anyway = within(row).getByRole("button", { name: "Try pocket-phone anyway" });
+    expect(anyway).toHaveClass("net-button-quiet");
+    await user.click(anyway);
+    expect(within(row).getByRole("form", { name: "Token for pocket-phone" })).toBeInTheDocument();
+
+    // Machines that run it, or were not asked, keep the plain button.
+    expect(screen.getByRole("button", { name: "Connect to build-box" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect to old-laptop" })).toBeInTheDocument();
+  });
+
+  it("in the desktop app, goes back to this Mac", async () => {
+    const leave = insideDesktopApp("http://127.0.0.1:50000");
+    try {
+      network({ [BUILD_BOX]: { health: "workspaced" } });
+      setDaemon({ url: BUILD_BOX, token: "s3cret" });
+      render(<Panel />);
+      const user = userEvent.setup();
+      const current = screen.getByRole("region", { name: "Connected machine" });
+      expect(current).toHaveTextContent(BUILD_BOX);
+
+      await user.click(await within(current).findByRole("button", { name: "Back to this Mac" }));
+      await waitFor(() => expect(getDaemon().url).toBe("http://127.0.0.1:50000"));
+      expect(current).toHaveTextContent("This Mac");
+      expect(localStorage.getItem("workspace.daemon")).toBeNull();
+      expect(within(current).queryByRole("button")).not.toBeInTheDocument();
+    } finally {
+      leave();
+    }
+  });
+
+  it("with no daemon of its own, offers Disconnect, never Back to this Mac", async () => {
     network({ [BUILD_BOX]: { health: "workspaced" } });
     setDaemon({ url: BUILD_BOX, token: "s3cret" });
     render(<Panel />);
     const user = userEvent.setup();
     const current = screen.getByRole("region", { name: "Connected machine" });
-    expect(current).toHaveTextContent(BUILD_BOX);
+    // Let the question "is there a built-in daemon?" be answered first.
+    await screen.findByRole("region", { name: /Tailscale|Machines on your network/ });
+    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Back to this Mac" })).not.toBeInTheDocument();
 
-    await user.click(within(current).getByRole("button", { name: "Back to this Mac" }));
+    await user.click(within(current).getByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(getDaemon().url).toBe(LOCAL));
-    expect(current).toHaveTextContent(LOCAL);
     expect(localStorage.getItem("workspace.daemon")).toBeNull();
+    // Nothing was chosen any more, so there is nothing left to undo.
+    expect(within(current).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("a browser tab on the local daemon is told so, and is not sent Back to this Mac", async () => {
+    network();
+    setDaemon({ url: LOCAL });
+    render(<Panel />);
+    const current = screen.getByRole("region", { name: "Connected machine" });
+    expect(await within(current).findByText(`Local daemon · ${LOCAL}`)).toBeInTheDocument();
+    await screen.findByRole("region", { name: /Tailscale/ });
+    expect(screen.queryByRole("button", { name: "Back to this Mac" })).not.toBeInTheDocument();
   });
 
   it("still offers manual connect when discovery is unavailable", async () => {
@@ -342,22 +411,6 @@ describe("Machines panel with an unexpected daemon", () => {
       "unexpected answer",
     );
     expect(screen.getByRole("form", { name: "Connect to an address" })).toBeInTheDocument();
-  });
-});
-
-describe("normaliseUrl", () => {
-  it("fills in what people leave out", () => {
-    expect(normaliseUrl(" 100.64.0.2 ")).toBe("http://100.64.0.2:7433");
-    expect(normaliseUrl("build-box:9000")).toBe("http://build-box:9000");
-    expect(normaliseUrl("fd7a:115c:a1e0::a02")).toBe("http://[fd7a:115c:a1e0::a02]:7433");
-    expect(normaliseUrl("https://box.example/")).toBe("https://box.example");
-    expect(normaliseUrl("http://box.example:7433///")).toBe("http://box.example:7433");
-  });
-
-  it("rejects what cannot be a daemon address", () => {
-    for (const bad of ["", "   ", "ftp://box", "http://user:pw@box", "http://", "a b"]) {
-      expect(normaliseUrl(bad), bad).toBeNull();
-    }
   });
 });
 

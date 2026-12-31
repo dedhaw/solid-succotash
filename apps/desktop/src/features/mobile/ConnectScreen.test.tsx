@@ -27,14 +27,46 @@ async function fill(address: string, token: string) {
 }
 
 describe("connect screen", () => {
-  it("asks for a machine on first run, with a hint to turn on the VPN", async () => {
+  it("asks for a machine on a phone's first run, with a hint to turn on the VPN", async () => {
+    const leaveTauri = insideTauri();
+    try {
+      vi.mocked(invoke).mockRejectedValue("this build has no embedded daemon");
+      const dialog = await renderScreen();
+      expect(dialog).toHaveAccessibleName("Connect to your machine");
+      expect(screen.getByText(/Turn on your VPN/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Address")).toHaveValue("");
+      expect(screen.getByLabelText("Token")).toHaveAttribute("type", "password");
+      // Nothing to fall back to, so there is no way to wave it away.
+      expect(screen.queryByRole("button", { name: "Keep waiting" })).not.toBeInTheDocument();
+    } finally {
+      leaveTauri();
+    }
+  });
+
+  it("in a browser tab on the default local address, says to start the daemon, not the VPN", async () => {
     const dialog = await renderScreen();
-    expect(dialog).toHaveAccessibleName("Connect to your machine");
-    expect(screen.getByText(/Turn on your VPN/)).toBeInTheDocument();
+    expect(dialog).toHaveAccessibleName("Can't reach the daemon on this machine");
+    expect(dialog).toHaveTextContent(
+      /http:\/\/127\.0\.0\.1:7433 isn't answering\. Start workspaced/,
+    );
+    expect(screen.queryByText(/Turn on your VPN/)).not.toBeInTheDocument();
+    // Another machine can still be entered, starting from an empty form.
     expect(screen.getByLabelText("Address")).toHaveValue("");
-    expect(screen.getByLabelText("Token")).toHaveAttribute("type", "password");
-    // Nothing to fall back to, so there is no way to wave it away.
-    expect(screen.queryByRole("button", { name: "Keep waiting" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keep waiting" })).toBeInTheDocument();
+  });
+
+  it("gives no VPN advice for a chosen daemon on this machine", async () => {
+    setDaemon({ url: "http://127.0.0.1:7650" });
+    const dialog = await renderScreen();
+    expect(dialog).toHaveAccessibleName("Can't reach the daemon on this machine");
+    expect(screen.queryByText(/Turn on your VPN/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Address")).toHaveValue("http://127.0.0.1:7650");
+  });
+
+  it("keeps the VPN advice for a chosen machine elsewhere", async () => {
+    setDaemon({ url: DAEMON, token: "secret" });
+    await renderScreen();
+    expect(screen.getByText(/Turn on your VPN/)).toBeInTheDocument();
   });
 
   it("saves the daemon once it answers and accepts the token", async () => {

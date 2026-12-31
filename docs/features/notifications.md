@@ -10,7 +10,7 @@ Slot name: `notify` in the daemon and core, `notifications` in the UI.
 
 | Source | When | Level |
 |---|---|---|
-| `agents` | `agents` / `finished`. Names the provider and the worktree folder; the body has the full worktree path. | `success` for exit code 0, `error` for any other code (body starts with `Exit code N`), `info` when there is no exit code (stopped). |
+| `agents` | `agents` / `finished`. Names the provider and the worktree folder; the body has the full worktree path. | `success` for exit code 0, `error` for any other code (body starts with `Exit code N`), `info` when there is no exit code (stopped). A stopped agent is the user's own doing, so it is only added to the history: no toast, no system notification, no sound. |
 | `terminal` | `terminal` / `exited` for a terminal that is not an agent session. Off by default; can be "only when it fails" or "always". A terminal that was killed (no exit code) never notifies. | `success` for 0, `error` otherwise. |
 | `external` | Someone called `POST /api/notify`. | Whatever the caller chose. |
 | `test` | The "Send test notification" button, `POST /api/notify/test`. | `info` |
@@ -77,9 +77,12 @@ Wire types: `crates/protocol/src/notify.rs`, mirrored in
 |---|---|---|
 | `notify` | `notification` | `{ id, title, body, level, source }` (the contract in `docs/architecture.md`) |
 | `notify` | `settings` | `Settings`, published when a setting changes. **Added by this feature.** |
+| `notify` | `history` | `{ unread }`, published when the history changes without a new announcement: one or all marked read, cleared, or an entry recorded quietly (a stopped agent). Not published when nothing changed. **Added by this feature.** |
 
-Any feature can listen for `notify` / `notification`, for example to show a
-badge. To raise one from Rust, call `core.notify.create(NewNotification { .. })`.
+`notification` means "announce this" (and the history grew by one);
+`history` means "reload if you show the list or an unread count". A feature
+that shows a badge listens for both. To raise a notification from Rust, call
+`core.notify.create(NewNotification { .. })`.
 
 ## Storage
 
@@ -94,7 +97,7 @@ device; permission to show system notifications belongs to each device.
   For each notification it shows a toast (6 s, 12 s for failures, or until
   dismissed; at most four at once) and a system notification: through
   `@tauri-apps/plugin-notification` inside the app, through the web
-  `Notification` API in a browser tab.
+  `Notification` API in a browser tab. A `history` event is never announced.
 - Inside the app, permission is requested the first time it is needed, once.
   A browser only allows asking after a click, so there it is asked from the
   settings panel. If permission is refused the toast still appears.
@@ -103,7 +106,15 @@ device; permission to show system notifications belongs to each device.
   whose clock is far off a remote daemon's would miss system notifications.
 - Settings > Notifications has the toggles, the permission state with an
   "Allow notifications" button, "Send test notification", and the history
-  with "Mark all read" and "Clear".
+  with "Mark all read" and "Clear". The list and unread count follow
+  `notification` and `history` events, so marking read or clearing on one
+  device shows on the others.
+- When the event stream (re)opens (`connection` / `open`), the panel reloads
+  settings and history and `Background` reloads the sound setting, because
+  events sent while it was down are not replayed. Reloading announces nothing.
+- Under `tauri dev` on macOS the app is not a bundle: the plugin always
+  reports permission as granted and banners post as the terminal that started
+  it. The panel says so there instead of "Allowed on this device."
 
 ## Limits worth knowing
 

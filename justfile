@@ -10,7 +10,7 @@ setup:
     @command -v cargo >/dev/null || { echo "Rust is missing. Install it from https://rustup.rs"; exit 1; }
     @command -v npm >/dev/null || { echo "Node.js is missing. Install it from https://nodejs.org"; exit 1; }
     rustup component add rustfmt clippy
-    npm install
+    npm ci
     cargo fetch
 
 # Run the desktop app (daemon embedded), with hot reload
@@ -29,16 +29,30 @@ daemon *args:
 relay *args:
     cargo run -p workspace-relay -- {{args}}
 
-# Run every test
+# Run the fast tests (what pull requests run)
 test: test-rust test-web
 
-# Run Rust tests
+# Run fast Rust tests
 test-rust:
     cargo test
 
-# Run UI tests
+# Run fast UI tests
 test-web:
     npm test
+
+# Run only the fast tests your change needs (compared with origin/main, or another base)
+test-changed base="origin/main":
+    scripts/affected.sh run {{base}}
+
+# Run only the slow tests (real timeouts, heavy git work)
+test-slow:
+    cargo test -- --ignored
+    npm run test:slow
+
+# Run fast and slow tests (what production checks run)
+test-all:
+    cargo test -- --include-ignored
+    npm run test:all
 
 # Lint Rust and TypeScript
 lint:
@@ -58,8 +72,23 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
-# Everything CI runs
+# Everything CI runs on a pull request
 check: fmt-check lint typecheck test
+
+# BDD: user journeys in a real browser against a real daemon, one microVM per
+# scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.
+
+# Run the BDD scenarios, e.g. `just bdd features/terminal.feature` (needs shuru)
+bdd *args:
+    ./scripts/bdd.sh {{args}}
+
+# Open the report of the last BDD run, or of the run id given
+bdd-report *run:
+    npx --no-install attest report --app tests/bdd {{run}}
+
+# Publish the last BDD run to SageOx
+bdd-publish:
+    ./scripts/bdd-publish.sh
 
 # Build the Mac app into target/release/bundle
 build:
@@ -91,6 +120,11 @@ _need-xcode:
 
 _need-android:
     @{ [ -d "${ANDROID_HOME:-}" ] && [ -d "${NDK_HOME:-}" ]; } || { echo "The Android SDK is missing. Install Android Studio with the SDK and NDK, then set ANDROID_HOME and NDK_HOME. See docs/features/mobile.md"; exit 1; }
+
+# Apply the branch rules in .github/branch-protection.json to main (needs repo admin)
+protect-main:
+    gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input .github/branch-protection.json --silent
+    @echo "main is protected: pull request required, 'All checks passed' must succeed."
 
 # Delete build output
 clean:

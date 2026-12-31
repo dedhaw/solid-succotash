@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandLayer, listCommands, runCommand } from "../../app/commands";
 import { useShell } from "../../app/store";
-import { resetDaemon } from "../../lib/daemon";
+import { resetDaemon, setDaemon } from "../../lib/daemon";
+import type { DaemonEvent } from "../../lib/events";
 import type { CodeEditorProps } from "./CodeEditor";
 import { EditorPanel } from "./EditorPanel";
 import { useEditor } from "./store";
@@ -18,6 +19,23 @@ vi.mock("./CodeEditor", () => ({
     />
   ),
 }));
+
+/** Handlers the panel registered with the event stream, by topic. */
+const handlers = new Map<string, Set<(event: DaemonEvent) => void>>();
+
+// The real stream opens a WebSocket; tests never touch the network.
+vi.mock("../../lib/events", () => ({
+  subscribe: (handler: (event: DaemonEvent) => void, topic = "*") => {
+    const set = handlers.get(topic) ?? new Set();
+    handlers.set(topic, set);
+    set.add(handler);
+    return () => set.delete(handler);
+  },
+}));
+
+function emit(topic: string, kind: string, payload: unknown = {}) {
+  for (const handler of handlers.get(topic) ?? []) handler({ topic, kind, payload, ts_ms: 1 });
+}
 
 interface Call {
   method: string;
@@ -353,7 +371,7 @@ describe("Editor panel", () => {
         new CustomEvent("workspace:open-file", { detail: { path: "/elsewhere/README.md" } }),
       );
     });
-    await screen.findByRole("tab", { name: "README.md" });
+    await screen.findByRole("tab", { name: "README.md in elsewhere" });
     expect(daemon.sent("GET", "/api/fs/file").map((call) => call.query)).toEqual([
       { root: "/repo", path: "src/main.rs" },
       { root: "/elsewhere", path: "README.md" },
@@ -402,6 +420,163 @@ describe("Editor panel", () => {
         show_ignored: "true",
       }),
     );
+  });
+
+  it("tells two files with the same name in two worktrees apart", async () => {
+    const daemon = repo();
+    render(<EditorPanel />);
+    await userEvent.click(await files().findByRole("button", { name: "README.md" }));
+    await userEvent.type(await screen.findByLabelText("Contents of README.md"), "one");
+    expect(screen.getByText("Files").parentElement).toHaveTextContent("Filesrepo");
+
+    // The sidebar (or another window) switches the active worktree.
+    act(() => useShell.setState({ activeWorktree: "/code/other" }));
+    await waitFor(() =>
+      expect(daemon.sent("GET", "/api/fs/tree").map((call) => call.query.root)).toContain(
+        "/code/other",
+      ),
+    );
+    expect(screen.getByText("Files").parentElement).toHaveTextContent("Filesother");
+    // The tab that is still open says it is the other worktree's file.
+    const first = screen.getByRole("tab", { name: "README.md in repo, unsaved changes" });
+    expect(first).toHaveTextContent("README.mdrepo");
+    expect(screen.getByRole("button", { name: "Close README.md in repo" })).toBeInTheDocument();
+
+    await userEvent.click(await files().findByRole("button", { name: "README.md" }));
+    const second = await screen.findByRole("tab", { name: "README.md" });
+    expect(second).toHaveAttribute("aria-selected", "true");
+    expect(second).not.toBe(first);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getByRole("tabpanel", { name: "README.md" })).toBeVisible();
+    // The hidden panel of the other file has its own name too.
+    expect(
+      screen.getAllByRole("tabpanel", { hidden: true }).map((el) => el.getAttribute("aria-label")),
+    ).toEqual(["README.md in repo", "README.md"]);
+
+    // Saving goes to the worktree the tab in front belongs to.
+    await userEvent.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(1));
+    expect(daemon.sent("PUT", "/api/fs/file").at(0)?.body?.root).toBe("/code/other");
+  });
+
+  /** Opens main.rs (left clean) and README.md (edited), as files of `/repo`. */
+  async function openCleanAndEdited() {
+    await openMain();
+    await userEvent.click(files().getByRole("button", { name: "README.md" }));
+    await userEvent.type(await screen.findByLabelText("Contents of README.md"), "mine");
+  }
+
+  it("closes a removed worktree's clean tabs and keeps edited ones with a way out", async () => {
+    let removed = false;
+    const gone = () => ({
+      status: 404,
+      json: { code: "not_found", message: "/repo does not exist" },
+    });
+    const daemon = repo({
+      "GET /api/fs/tree": ({ query }) =>
+        removed
+          ? gone()
+          : {
+              json: {
+                path: query.path ?? "",
+                entries: query.path
+                  ? [file("main.rs", "src/main.rs")]
+                  : [dir("src"), file("README.md")],
+                truncated: false,
+              },
+            },
+      "PUT /api/fs/file": gone,
+    });
+    render(<EditorPanel />);
+    await openCleanAndEdited();
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+
+    // The worktree is removed: the sidebar clears the selection and the
+    // daemon announces the change.
+    removed = true;
+    act(() => useShell.setState({ activeWorktree: null }));
+    await act(async () => emit("worktrees", "changed", { repo: "r1" }));
+
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+    expect(screen.getByRole("tab", { name: "README.md in repo, unsaved changes" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent(
+      "The worktree repo no longer exists, so README.md can’t be saved.",
+    );
+    // The text is still there, and saving is not attempted any more.
+    expect(screen.getByLabelText("Contents of README.md")).toHaveValue("# Hello\nmine");
+    await userEvent.keyboard("{Control>}s{/Control}");
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+    expect(within(notice).queryByRole("button", { name: "Overwrite" })).not.toBeInTheDocument();
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await userEvent.click(within(notice).getByRole("button", { name: "Copy text" }));
+    expect(writeText).toHaveBeenCalledWith("# Hello\nmine");
+    expect(await within(notice).findByText(/Copied\./)).toBeInTheDocument();
+
+    await userEvent.click(within(notice).getByRole("button", { name: "Discard changes" }));
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("finds out from a failed save that the worktree is gone", async () => {
+    repo({
+      "PUT /api/fs/file": () => ({
+        status: 404,
+        json: { code: "not_found", message: "/repo does not exist" },
+      }),
+    });
+    render(<EditorPanel />);
+    await openCleanAndEdited();
+    await userEvent.keyboard("{Control>}s{/Control}");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The worktree repo no longer exists, so README.md can’t be saved.",
+    );
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByLabelText("Contents of README.md")).toHaveValue("# Hello\nmine");
+  });
+
+  it("closes clean tabs and marks edited ones when the app switches daemon", async () => {
+    const daemon = repo();
+    render(<EditorPanel />);
+    await openCleanAndEdited();
+
+    act(() => setDaemon({ url: "http://other-machine.test:7433" }));
+
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent(
+      "README.md was opened on another daemon, so it can’t be saved from here.",
+    );
+    expect(within(notice).getByRole("button", { name: "Copy text" })).toBeInTheDocument();
+    // The other machine's copy of that path is never written.
+    await userEvent.keyboard("{Control>}s{/Control}");
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+
+    await userEvent.click(within(notice).getByRole("button", { name: "Discard changes" }));
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+  });
+
+  it("shows the tree first, the open file next, and a way back", async () => {
+    repo();
+    const { container } = render(<EditorPanel />);
+    const panel = container.querySelector(".editor");
+    expect(panel).toHaveAttribute("data-pane", "files");
+
+    await openMain();
+    expect(panel).toHaveAttribute("data-pane", "editor");
+    await userEvent.click(screen.getByRole("button", { name: "Back to files" }));
+    expect(panel).toHaveAttribute("data-pane", "files");
+
+    // Choosing the file again shows it; closing the last file shows the tree.
+    await userEvent.click(files().getByRole("button", { name: "main.rs" }));
+    expect(panel).toHaveAttribute("data-pane", "editor");
+    await userEvent.click(screen.getByRole("button", { name: "Close main.rs" }));
+    expect(panel).toHaveAttribute("data-pane", "files");
   });
 });
 

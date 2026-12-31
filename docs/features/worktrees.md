@@ -9,17 +9,26 @@ The **Worktrees** section of the sidebar lists each registered repository with
 its worktrees underneath.
 
 - Type a path into the box at the bottom and press **Add** to register a
-  repository. Any directory inside the repository works, including one of its
-  linked worktrees; the repository is registered once, as its main worktree.
+  repository. The path is absolute, or starts with `~/` for the home directory
+  of the user the daemon runs as. Any directory inside the repository works,
+  including one of its linked worktrees; the repository is registered once, as
+  its main worktree.
 - Click a worktree to make it the active one (shown in the top bar and used by
-  the other panels). The active worktree is highlighted.
+  the other panels). The active worktree is highlighted. If it stops being
+  listed (removed from another window or with git in a terminal, its
+  repository removed, or the app pointed at another daemon) nothing is active
+  any more.
 - **+** beside a repository opens a small form: a branch name, and optionally a
-  path. An existing branch is checked out; a new name creates a branch from the
-  repository's current HEAD. With no path, the worktree is created next to the
-  repository as `<repo>-<branch>`.
-- The bin icon beside a linked worktree removes it after a confirmation. If git
-  refuses (uncommitted changes, or the worktree is locked), its reason is shown
-  and the button becomes **Force remove**. The main worktree cannot be removed.
+  path. An existing branch is checked out. A branch that only a remote has
+  (exactly one remote) is checked out too, tracking it. Any other name creates
+  a branch from the repository's current HEAD. With no path, the worktree is
+  created next to the repository as `<repo>-<branch>`.
+- The bin icon beside a linked worktree removes it after a confirmation, which
+  says so if agents or terminals are still running in it. If git refuses
+  (uncommitted changes, or the worktree is locked), its reason is shown and the
+  button becomes **Force remove**. The main worktree cannot be removed.
+- The circular-arrow button beside **Add** reloads the list. It is rarely
+  needed: see "Keeping the list current" below.
 - **x** beside a repository removes it from the list. Nothing on disk changes.
 - A dot marks a worktree with uncommitted changes. A numbered badge shows how
   many agents are running in it.
@@ -71,11 +80,19 @@ type RepoWorktrees = { repo: Repo; worktrees: Worktree[]; error: string | null }
 type CreateWorktree = {
   repo: string;
   branch: string;
-  new_branch?: boolean;  // true: must create. false: must exist. omitted: create if missing
+  new_branch?: boolean;  // true: must create. false: must exist. omitted: see below
   base?: string;         // start point of a new branch; default HEAD of the main worktree
-  path?: string;         // absolute; default <repo parent>/<repo name>-<branch>
+  path?: string;         // absolute or ~/…; default <repo parent>/<repo name>-<branch>
 };
 ```
+
+With `new_branch` omitted, a local branch of that name is checked out. If there
+is none, no `base` was given, and exactly one remote has the branch, a local
+branch tracking it is created (`git worktree add --track -b <branch> <path>
+<remote>/<branch>`). Otherwise the branch is created from `base` or HEAD.
+
+Every path in a request may start with `~` or `~/`, meaning the home directory
+of the user the daemon runs as. `~name/…` and relative paths are `400 invalid`.
 
 Notes for callers:
 
@@ -96,14 +113,35 @@ Published on topic `worktrees`, as listed in `docs/architecture.md`:
 |---|---|---|
 | `changed` | `{ repo }` (the repository's path) | a repository was added or removed, or a worktree was created or removed, through this API |
 
-Changes made outside the daemon (running `git worktree add` in a terminal) are
-not detected; the panel shows them on its next reload.
+Changes made outside the daemon (an agent editing files, `git worktree add` in
+a terminal) are not detected and publish nothing.
+
+## Keeping the list current
+
+Because the daemon does not watch git, the panel asks again whenever something
+has probably changed: on a `worktrees` event, when an agent finishes (`agents`
+/ `finished`), when a terminal's process exits (`terminal` / `exited`), when
+the event stream reconnects (`connection` / `open`), when the window gets the
+focus back or becomes visible, when the daemon comes online or is switched, and
+when the refresh button is pressed. Triggers that arrive while a request is in
+flight share one follow-up request.
+
+So the dirty dot and worktrees created with git directly appear without a
+restart, but not at the instant they happen: an edit made in a terminal that
+is still running shows up at the next of the moments above.
+
+After every successful reload the active worktree is checked against the list
+and cleared if it is not there (or its directory is gone). It is left alone
+while the list has not loaded, when loading failed, while the app is still
+connecting to its daemon, and when the repository it belonged to cannot be
+read at the moment.
 
 ## What other features can use
 
 - **The active worktree** is `useShell((s) => s.activeWorktree)`: an absolute
-  path on the daemon's machine, or null. This feature sets it on click, after
-  creating a worktree, and clears it when the active worktree is removed.
+  path on the daemon's machine, or null. This feature sets it on click and
+  after creating a worktree, and clears it when that worktree is no longer
+  listed, however it went away.
 - **From Rust**, `core.worktrees` offers `repos()`, `add_repo(path)`,
   `remove_repo(id)`, `list(repo)`, `worktrees(repo)`, `create(request)`,
   `remove(request)` and `repo_root(path)` (the repository containing a path, or
@@ -112,6 +150,11 @@ not detected; the panel shows them on its next reload.
   `status` is `running` are counted by their `worktree` path, and re-read on
   every `agents` event. If that endpoint is missing or fails, no badges are
   shown and nothing is reported.
+- **The "still running" note** on removal counts those agents plus running
+  terminals from `GET /api/terminal` whose `cwd` is the worktree or inside it,
+  leaving out each agent's own terminal (`terminal_id`). It is a warning, not
+  a guard: removal is not blocked, and open editor tabs are the editor's
+  business.
 
 ## Safety
 
@@ -127,10 +170,12 @@ not detected; the panel shows them on its next reload.
 
 - `crates/core/src/worktrees/`: parser cases in `porcelain.rs`; `tests.rs`
   drives the service against real repositories in temp directories (detached,
-  locked, prunable, bare, dirty, forced removal, bad input).
+  locked, prunable, bare, dirty, forced removal, bad input, remote-only
+  branches, `~` paths).
 - `crates/daemon/tests/worktrees.rs`: the routes end to end.
 - `apps/desktop/src/features/worktrees/Panel.test.tsx`: the panel against a
-  fake daemon.
+  fake daemon, including every reload trigger and when the active worktree is
+  and is not cleared.
 
 Requires git 2.36 or newer on the daemon's machine (for
 `git worktree list --porcelain -z`).

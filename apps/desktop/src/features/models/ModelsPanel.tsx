@@ -51,6 +51,9 @@ const EXAMPLES: Record<Backend["kind"], Partial<Draft>> = {
   },
 };
 
+/** The short example under the arguments box, one argument per line. */
+const HINT_ARGS = ["-m", "/path/to/model.bin", "-f", "{input}", "-nt", "-np"];
+
 function toDraft(backend: Backend): Draft {
   const timeout = backend.timeout_secs === undefined ? "" : String(backend.timeout_secs);
   if (backend.kind === "command") {
@@ -100,6 +103,46 @@ function fromDraft(draft: Draft): Backend {
   };
 }
 
+/**
+ * Splits text the way a shell would split a command line: on spaces, keeping
+ * quoted parts together. Only used to offer a fix; nothing is run through it.
+ */
+function words(text: string): string[] {
+  const found: string[] = [];
+  for (const match of text.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)) {
+    found.push(match[0].replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
+  }
+  return found;
+}
+
+/**
+ * Whether a line of the arguments box looks like several arguments typed the
+ * way they would be in a terminal. Each line is passed to the program as one
+ * argument, so `-m model.bin` on a line can never work.
+ */
+function looksJoined(line: string, onlyLine: boolean): boolean {
+  const trimmed = line.trim();
+  return /\s/.test(trimmed) && (onlyLine || trimmed.startsWith("-"));
+}
+
+function argLines(text: string): string[] {
+  return text.split("\n").filter((line) => line.trim().length > 0);
+}
+
+/** The lines that look like several arguments in one. */
+export function joinedArgLines(text: string): string[] {
+  const lines = argLines(text);
+  return lines.filter((line) => looksJoined(line, lines.length === 1)).map((line) => line.trim());
+}
+
+/** The arguments box with those lines split, one argument per line. */
+export function splitJoinedArgs(text: string): string {
+  const lines = argLines(text);
+  return lines
+    .flatMap((line) => (looksJoined(line, lines.length === 1) ? words(line) : [line.trim()]))
+    .join("\n");
+}
+
 function summary(backend: Backend): string {
   return backend.kind === "command"
     ? `Command: ${[backend.program, ...backend.args].join(" ")}`
@@ -135,6 +178,7 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
   const [draft, setDraft] = useState<Draft>(initial);
   const id = useId();
   const set = (patch: Partial<Draft>) => setDraft((current) => ({ ...current, ...patch }));
+  const joined = draft.kind === "command" ? joinedArgLines(draft.args) : [];
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSave(fromDraft(draft));
@@ -187,11 +231,27 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
               aria-describedby={`${id}-args-help`}
             />
             <p id={`${id}-args-help`} className="models-hint">
-              One argument per line. <code>{"{input}"}</code> becomes the path of the audio file (16
-              kHz WAV when recorded here) and <code>{"{language}"}</code> the language, or{" "}
-              <code>auto</code>. Whatever the program prints is the transcript. For whisper.cpp:{" "}
-              <code>whisper-cli -m model.bin -f {"{input}"} -nt -np</code>
+              One argument per line, without the program's name. <code>{"{input}"}</code> becomes
+              the path of the audio file (16 kHz WAV when recorded here) and{" "}
+              <code>{"{language}"}</code> the language, or <code>auto</code>. Whatever the program
+              prints is the transcript. For whisper.cpp:
             </p>
+            <pre className="models-example">{HINT_ARGS.join("\n")}</pre>
+            {joined.length > 0 ? (
+              <div role="status" className="models-warning">
+                <p>
+                  <code>{joined[0]}</code> is on one line, so the program would get it as a single
+                  argument. Put each argument on its own line.
+                </p>
+                <button
+                  type="button"
+                  className="models-button"
+                  onClick={() => set({ args: splitJoinedArgs(draft.args) })}
+                >
+                  Split into one per line
+                </button>
+              </div>
+            ) : null}
           </div>
         </>
       ) : (

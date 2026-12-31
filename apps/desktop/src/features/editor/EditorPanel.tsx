@@ -1,11 +1,13 @@
-import { Eye, EyeOff, FilePlus, RefreshCw, X } from "lucide-react";
+import { ChevronLeft, Eye, EyeOff, FilePlus, RefreshCw, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { useIsFront, useShell } from "../../app/store";
+import { getDaemon, onDaemonChange } from "../../lib/daemon";
+import { subscribe } from "../../lib/events";
 import { createEntry, locate } from "./api";
 import { CodeEditor } from "./CodeEditor";
 import { FileTree } from "./FileTree";
-import { isDirty, type Tab, useEditor } from "./store";
+import { isDirty, rootName, sameRoot, type Tab, useEditor } from "./store";
 import "./editor.css";
 
 /** Detail of the `workspace:open-file` window event. */
@@ -62,9 +64,63 @@ function NewFile({ root, onDone }: { root: string; onDone: (created: string | nu
   );
 }
 
+/**
+ * How a tab is named. A file from the active worktree goes by its name; any
+ * other one also says where it lives, so two files with the same name in two
+ * worktrees can be told apart.
+ */
+function tabLabel(tab: Tab, worktree: string | null): string {
+  return isForeign(tab, worktree) ? `${tab.name} in ${rootName(tab.root)}` : tab.name;
+}
+
+function isForeign(tab: Tab, worktree: string | null): boolean {
+  return tab.gone !== null || !sameRoot(tab.root, worktree);
+}
+
+/** Shown on a tab that has unsaved text and nowhere left to save it. */
+function GoneNotice({ tab }: { tab: Tab }) {
+  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(tab.content);
+      setCopied("yes");
+    } catch {
+      // No clipboard access (an insecure page, or permission refused).
+      setCopied("failed");
+    }
+  };
+
+  return (
+    <div className="editor-notice danger" role="alert">
+      <span>
+        {tab.gone === "daemon"
+          ? `${tab.name} was opened on another daemon, so it can’t be saved from here.`
+          : `The worktree ${rootName(tab.root)} no longer exists, so ${tab.name} can’t be saved.`}{" "}
+        Copy your unsaved text to keep it, or discard it.
+        {copied === "yes" ? " Copied." : null}
+        {copied === "failed"
+          ? " Copying was not allowed; select the text below and copy it yourself."
+          : null}
+      </span>
+      <button type="button" className="editor-button primary" onClick={copy}>
+        Copy text
+      </button>
+      <button
+        type="button"
+        className="editor-button"
+        onClick={() => useEditor.getState().close(tab.id, true)}
+      >
+        Discard changes
+      </button>
+    </div>
+  );
+}
+
 function NoticeBar({ tab }: { tab: Tab }) {
   const { save, close, cancelClose, reload, dismissNotice } = useEditor.getState();
 
+  if (tab.gone) return <GoneNotice tab={tab} />;
   if (tab.confirmClose) {
     return (
       <div className="editor-notice" role="alert">
@@ -168,6 +224,8 @@ export function EditorPanel() {
   const [showIgnored, setShowIgnored] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [creating, setCreating] = useState(false);
+  // A narrow screen shows the tree or the open files, not both (editor.css).
+  const [pane, setPane] = useState<"files" | "editor">("files");
   const panel = useRef<HTMLDivElement>(null);
 
   // Other features ask for a file with a window event; see docs/features/editor.md.
@@ -176,7 +234,9 @@ export function EditorPanel() {
       const detail = (event as CustomEvent<OpenFileDetail | null>).detail;
       if (typeof detail?.path !== "string" || !detail.path.startsWith("/")) return;
       const { root, path } = locate(detail.path, useShell.getState().activeWorktree);
-      if (path) useEditor.getState().open(root, path);
+      if (!path) return;
+      setPane("editor");
+      useEditor.getState().open(root, path);
     };
     window.addEventListener("workspace:open-file", onOpenFile);
     return () => window.removeEventListener("workspace:open-file", onOpenFile);
@@ -220,7 +280,39 @@ export function EditorPanel() {
     if (activeId) useEditor.getState().revalidate(activeId);
   }, [activeId]);
 
-  const { open, activate, close, save } = useEditor.getState();
+  // A tab outlives the worktree it was opened from only while it has unsaved
+  // text. The daemon says when the set of worktrees changed; the sidebar (or
+  // another window) says when the active one did.
+  useEffect(() => {
+    const check = () => {
+      useEditor.getState().checkRoots();
+    };
+    const stops = [subscribe(check, "worktrees"), subscribe(check, "connection")];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the active worktree changing is the signal; the check reads the tabs.
+  useEffect(() => {
+    useEditor.getState().checkRoots();
+  }, [worktree]);
+
+  // Paths of open files belong to the machine they were opened on.
+  useEffect(() => {
+    let url = getDaemon().url;
+    return onDaemonChange((target) => {
+      if (target.url === url) return;
+      url = target.url;
+      useEditor.getState().daemonChanged();
+    });
+  }, []);
+
+  const { activate, close, save } = useEditor.getState();
+  const open = (root: string, path: string) => {
+    setPane("editor");
+    useEditor.getState().open(root, path);
+  };
 
   const cycle = (delta: -1 | 1) => {
     const index = tabs.findIndex((tab) => tab.id === activeId);
@@ -317,10 +409,17 @@ export function EditorPanel() {
   useCommands(commands);
 
   return (
-    <div className="editor" ref={panel}>
+    <div className="editor" ref={panel} data-pane={tabs.length > 0 ? pane : "files"}>
       <aside className="editor-files">
         <div className="editor-files-bar">
-          <span className="editor-files-title">Files</span>
+          <span className="editor-files-title">
+            Files
+            {worktree ? (
+              <span className="editor-files-worktree" title={worktree}>
+                {rootName(worktree)}
+              </span>
+            ) : null}
+          </span>
           <button
             type="button"
             className="icon-button"
@@ -383,37 +482,51 @@ export function EditorPanel() {
       <section className="editor-main" aria-label="Editor">
         {tabs.length > 0 ? (
           <div className="editor-tabs">
+            <button
+              type="button"
+              className="icon-button editor-back"
+              onClick={() => setPane("files")}
+            >
+              <ChevronLeft size={16} aria-hidden="true" />
+              <span className="sr-only">Back to files</span>
+            </button>
             <div className="editor-tablist" role="tablist" aria-label="Open files">
-              {tabs.map((tab) => (
-                <div
-                  key={tab.id}
-                  className={tab.id === activeId ? "editor-tab active" : "editor-tab"}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tab.id === activeId}
-                    aria-label={isDirty(tab) ? `${tab.name}, unsaved changes` : tab.name}
-                    title={`${tab.root}/${tab.path}`}
-                    onClick={() => activate(tab.id)}
+              {tabs.map((tab) => {
+                const label = tabLabel(tab, worktree);
+                return (
+                  <div
+                    key={tab.id}
+                    className={tab.id === activeId ? "editor-tab active" : "editor-tab"}
                   >
-                    {tab.name}
-                    {isDirty(tab) ? (
-                      <span className="editor-dirty" aria-hidden="true">
-                        ●
-                      </span>
-                    ) : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button editor-tab-close"
-                    onClick={() => close(tab.id)}
-                  >
-                    <X size={12} aria-hidden="true" />
-                    <span className="sr-only">Close {tab.name}</span>
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={tab.id === activeId}
+                      aria-label={isDirty(tab) ? `${label}, unsaved changes` : label}
+                      title={`${tab.root}/${tab.path}`}
+                      onClick={() => activate(tab.id)}
+                    >
+                      {tab.name}
+                      {isForeign(tab, worktree) ? (
+                        <span className="editor-tab-root">{rootName(tab.root)}</span>
+                      ) : null}
+                      {isDirty(tab) ? (
+                        <span className="editor-dirty" aria-hidden="true">
+                          ●
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button editor-tab-close"
+                      onClick={() => close(tab.id)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                      <span className="sr-only">Close {label}</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
             <span className="editor-status" role="status">
               {active?.saving ? "Saving…" : ""}
@@ -437,7 +550,9 @@ export function EditorPanel() {
             key={tab.id}
             className="editor-doc"
             role="tabpanel"
-            aria-label={tab.path}
+            aria-label={
+              isForeign(tab, worktree) ? `${tab.path} in ${rootName(tab.root)}` : tab.path
+            }
             hidden={tab.id !== activeId}
           >
             <Document tab={tab} />

@@ -248,6 +248,7 @@ async fn creating_a_worktree_makes_a_new_branch_in_a_sibling_directory() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn creating_a_worktree_can_use_an_existing_branch_a_base_and_a_chosen_path() {
     let fx = Fixture::new();
     let (dir, repo) = fx.registered("alpha").await;
@@ -280,6 +281,7 @@ async fn creating_a_worktree_can_use_an_existing_branch_a_base_and_a_chosen_path
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn create_reports_bad_input_and_git_failures_as_invalid() {
     let fx = Fixture::new();
     let (_dir, repo) = fx.registered("alpha").await;
@@ -361,6 +363,7 @@ async fn create_reports_bad_input_and_git_failures_as_invalid() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn dirty_detached_and_locked_worktrees_are_reported() {
     let fx = Fixture::new();
     let (dir, repo) = fx.registered("alpha").await;
@@ -404,6 +407,7 @@ async fn dirty_detached_and_locked_worktrees_are_reported() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn a_worktree_whose_directory_was_deleted_is_prunable() {
     let fx = Fixture::new();
     let (_dir, repo) = fx.registered("alpha").await;
@@ -456,6 +460,7 @@ async fn a_bare_repo_lists_as_bare_and_can_have_worktrees() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn removing_a_worktree_deletes_it_and_publishes_a_change() {
     let fx = Fixture::new();
     let (_dir, repo) = fx.registered("alpha").await;
@@ -472,6 +477,7 @@ async fn removing_a_worktree_deletes_it_and_publishes_a_change() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn removing_a_dirty_or_locked_worktree_needs_force() {
     let fx = Fixture::new();
     let (dir, repo) = fx.registered("alpha").await;
@@ -594,4 +600,150 @@ fn default_path_is_a_sibling_named_after_repo_and_branch() {
         PathBuf::from("/code/app-v1.2_x")
     );
     assert!(default_path(Path::new("/"), "x").is_err());
+}
+
+/// A clone of a fresh repository whose `origin` also has `branch`, one commit
+/// ahead of `main`. Returns the clone and that commit.
+fn clone_with_remote_branch(fx: &Fixture, branch: &str) -> (PathBuf, String) {
+    let origin = fx.repo("origin");
+    git(&origin, &["checkout", "--quiet", "-b", branch]);
+    std::fs::write(origin.join("remote.txt"), "only on the remote\n").unwrap();
+    git(&origin, &["add", "."]);
+    git(&origin, &["commit", "--quiet", "-m", "remote work"]);
+    let commit = git(&origin, &["rev-parse", "HEAD"]);
+    git(&origin, &["checkout", "--quiet", "main"]);
+
+    let clone = fx.root.join("clone");
+    git(
+        &fx.root,
+        &[
+            "clone",
+            "--quiet",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    (clone, commit)
+}
+
+#[tokio::test]
+async fn a_branch_that_only_a_remote_has_is_checked_out_and_tracked() {
+    let fx = Fixture::new();
+    let (clone, commit) = clone_with_remote_branch(&fx, "shared");
+    let repo = fx.service.add_repo(clone.to_str().unwrap()).await.unwrap();
+    assert_ne!(git(&clone, &["rev-parse", "HEAD"]), commit);
+
+    let created = fx.service.create(create(&repo, "shared")).await.unwrap();
+
+    assert_eq!(created.branch.as_deref(), Some("shared"));
+    assert_eq!(
+        created.head.as_deref(),
+        Some(commit.as_str()),
+        "the worktree is at the remote branch, not at main's HEAD"
+    );
+    assert_eq!(
+        git(
+            Path::new(&created.path),
+            &["rev-parse", "--abbrev-ref", "shared@{upstream}"]
+        ),
+        "origin/shared"
+    );
+    assert!(Path::new(&created.path).join("remote.txt").is_file());
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_remote_branch_is_not_used_when_a_new_branch_or_a_base_is_asked_for() {
+    let fx = Fixture::new();
+    let (clone, commit) = clone_with_remote_branch(&fx, "shared");
+    let repo = fx.service.add_repo(clone.to_str().unwrap()).await.unwrap();
+    let main = git(&clone, &["rev-parse", "HEAD"]);
+
+    // An explicit start point wins over a remote branch of the same name.
+    let based = fx
+        .service
+        .create(CreateWorktree {
+            base: Some("main".into()),
+            ..create(&repo, "shared")
+        })
+        .await
+        .unwrap();
+    assert_eq!(based.head.as_deref(), Some(main.as_str()));
+    assert_ne!(main, commit);
+
+    // Explicitly new: a fresh branch from HEAD, as before.
+    git(
+        &clone,
+        &["update-ref", "refs/remotes/origin/second", &commit],
+    );
+    let fresh = fx
+        .service
+        .create(CreateWorktree {
+            new_branch: Some(true),
+            ..create(&repo, "second")
+        })
+        .await
+        .unwrap();
+    assert_eq!(fresh.head.as_deref(), Some(main.as_str()));
+}
+
+#[tokio::test]
+#[ignore = "slow"]
+async fn a_branch_on_several_remotes_is_created_fresh_because_it_is_ambiguous() {
+    let fx = Fixture::new();
+    let (clone, commit) = clone_with_remote_branch(&fx, "shared");
+    let origin = fx.root.join("origin");
+    git(
+        &clone,
+        &["remote", "add", "second", origin.to_str().unwrap()],
+    );
+    git(&clone, &["fetch", "--quiet", "second"]);
+    let repo = fx.service.add_repo(clone.to_str().unwrap()).await.unwrap();
+
+    let created = fx.service.create(create(&repo, "shared")).await.unwrap();
+    assert_ne!(created.head.as_deref(), Some(commit.as_str()));
+    assert_eq!(
+        created.head.as_deref(),
+        Some(git(&clone, &["rev-parse", "HEAD"]).as_str())
+    );
+}
+
+#[test]
+fn a_leading_tilde_is_the_daemon_users_home_directory() {
+    let home = Path::new("/home/someone");
+    let expand = |path: &str| expand(path, "repository path", Some(home));
+
+    assert_eq!(expand("~/code/repo").unwrap(), home.join("code/repo"));
+    assert_eq!(expand("~").unwrap(), home);
+    assert_eq!(expand("~/").unwrap(), home);
+    assert_eq!(expand("  ~//code  ").unwrap(), home.join("code"));
+    assert_eq!(expand("/abs/olute").unwrap(), Path::new("/abs/olute"));
+    // Only a leading `~` means home.
+    assert_eq!(expand("/a/~/b").unwrap(), Path::new("/a/~/b"));
+
+    let message = invalid(expand("~other/code").unwrap_err());
+    assert!(message.contains("another user's"), "{message}");
+    let message = invalid(expand("code/repo").unwrap_err());
+    assert!(message.contains("absolute"), "{message}");
+    let message = invalid(super::expand("~/code", "repository path", None).unwrap_err());
+    assert!(message.contains("home directory is unknown"), "{message}");
+}
+
+#[tokio::test]
+async fn a_tilde_path_is_accepted_when_adding_a_repository() {
+    let fx = Fixture::new();
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    // Nothing is created in the real home directory: the path is expanded,
+    // found missing, and reported by its expanded name.
+    let name = format!("workspace-test-missing-{}", uuid::Uuid::new_v4().simple());
+    let message = invalid(fx.service.add_repo(&format!("~/{name}")).await.unwrap_err());
+    assert_eq!(
+        message,
+        format!(
+            "{} is not a directory on this machine",
+            home.join(&name).display()
+        )
+    );
 }

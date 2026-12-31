@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useShell } from "../../app/store";
+import { isTauri } from "../../lib/daemon";
+import { isLoopbackUrl } from "../network/address";
 import { ConnectForm } from "./ConnectForm";
 import { hasChosenDaemon } from "./connect";
 import { useDaemonTarget, useEmbeddedDaemon } from "./hooks";
@@ -35,13 +37,28 @@ export function ConnectScreen() {
   if (embedded !== null || !unreachable || dismissed) return null;
 
   const chosen = hasChosenDaemon();
+  // The daemon is expected on this very device: the user picked a loopback
+  // address, or this is a browser tab left on the default one. (In the phone
+  // app the default address is only a placeholder; nothing was chosen yet.)
+  // A VPN has no part in reaching it, so the advice below is different.
+  const local = isLoopbackUrl(target.url) && (chosen || !isTauri());
   return (
     <div className="connect-screen" role="dialog" aria-modal="true" aria-labelledby="connect-title">
       <div className="connect-card">
         <h1 id="connect-title">
-          {chosen ? "Can't reach your machine" : "Connect to your machine"}
+          {local
+            ? "Can't reach the daemon on this machine"
+            : chosen
+              ? "Can't reach your machine"
+              : "Connect to your machine"}
         </h1>
-        {chosen ? (
+        {local ? (
+          <p>
+            <span className="connect-target">{target.url}</span> isn't answering. Start{" "}
+            <code>workspaced</code> on this machine; Workspace keeps trying and reconnects by itself
+            when it is up. Or connect to a different machine below.
+          </p>
+        ) : chosen ? (
           <p>
             <span className="connect-target">{target.url}</span> isn't answering. Workspace keeps
             trying; it reconnects by itself when the machine is back.
@@ -52,17 +69,19 @@ export function ConnectScreen() {
             Mac or server.
           </p>
         )}
-        <p className="connect-vpn">
-          Turn on your VPN (Tailscale, ZeroTier, NetBird or similar) on this device first. The
-          daemon is only reachable through it.
-        </p>
+        {local ? null : (
+          <p className="connect-vpn">
+            Turn on your VPN (Tailscale, ZeroTier, NetBird or similar) on this device first. The
+            daemon is only reachable through it.
+          </p>
+        )}
         <ConnectForm
           // Start again from what is saved whenever the target changes.
           key={target.url}
           initialAddress={chosen ? target.url : ""}
           initialToken={chosen ? (target.token ?? "") : ""}
           focusOnMount={!chosen}
-          onCancel={chosen ? () => setDismissed(true) : undefined}
+          onCancel={chosen || local ? () => setDismissed(true) : undefined}
           cancelLabel="Keep waiting"
         />
         <details className="connect-help">

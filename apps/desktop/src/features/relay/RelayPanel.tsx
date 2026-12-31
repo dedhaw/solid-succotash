@@ -1,5 +1,5 @@
-import { type FormEvent, useCallback, useEffect, useId, useState } from "react";
-import { api } from "../../lib/daemon";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import { api, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import type { ConnectRequest, RelayState, RelayStatus } from "./types";
 import "./relay.css";
@@ -9,6 +9,17 @@ const STATE_LABEL: Record<RelayState, string> = {
   connecting: "Connecting…",
   connected: "Connected",
 };
+
+/** Stands in for the token until the user asks to see it. */
+const MASKED_TOKEN = "•".repeat(12);
+
+const COPIED: Record<CopyTarget, string> = {
+  url: "Copied the URL.",
+  token: "Copied the token.",
+  command: "Copied the command, with the token in it.",
+};
+
+type CopyTarget = "url" | "token" | "command";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -31,32 +42,75 @@ export function RelayPanel() {
   const [relayUrl, setRelayUrl] = useState("");
   const [urlTouched, setUrlTouched] = useState(false);
   const [secret, setSecret] = useState("");
-  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
+  const [copied, setCopied] = useState<{ what: CopyTarget; ok: boolean } | null>(null);
+  const [daemon, setDaemonTarget] = useState(getDaemon);
+  const [revealed, setRevealed] = useState(false);
+
+  // Counts status events, so a response can tell that one overtook it.
+  const eventsSeen = useRef(0);
+
+  /**
+   * Shows the status a request returns, unless a status event arrived while
+   * the request was in flight. The event may be the newer of the two (a relay
+   * that refuses the connection does so before `connect` has even answered),
+   * and the daemon sends no further event until something changes again. So
+   * the response is dropped and the status asked for afresh.
+   */
+  const settle = useCallback(async (request: () => Promise<RelayStatus>) => {
+    let ask = request;
+    for (let attempt = 0; ; attempt++) {
+      const seen = eventsSeen.current;
+      const next = await ask();
+      if (eventsSeen.current === seen || attempt === 3) {
+        setStatus(next);
+        return;
+      }
+      ask = () => api<RelayStatus>("/api/relay/status");
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoadError(null);
     try {
-      setStatus(await api<RelayStatus>("/api/relay/status"));
+      await settle(() => api<RelayStatus>("/api/relay/status"));
     } catch (error) {
       setLoadError(message(error));
     }
-  }, []);
+  }, [settle]);
 
   useEffect(() => {
     void load();
     // The daemon publishes the full status on every change.
-    return subscribe((event) => {
-      if (event.kind === "status" && isStatus(event.payload)) setStatus(event.payload);
+    const unsubscribe = subscribe((event) => {
+      if (event.kind !== "status" || !isStatus(event.payload)) return;
+      eventsSeen.current += 1;
+      setStatus(event.payload);
     }, "relay");
+    // Changes made while the event stream was down were never delivered.
+    const unsubscribeOpen = subscribe((event) => {
+      if (event.kind === "open") void load();
+    }, "connection");
+    return () => {
+      unsubscribe();
+      unsubscribeOpen();
+    };
   }, [load]);
+
+  useEffect(() => onDaemonChange(setDaemonTarget), []);
 
   // Until the user types, the field shows what the daemon remembers.
   const urlValue = urlTouched ? relayUrl : (status?.relay_url ?? "");
 
-  // "Copied" is a brief confirmation, and stale once the URL changes.
+  // "Copied" is a brief confirmation, and stale once the URL or token changes.
+  // A token is only ever on screen because the user just asked for it.
   const publicUrl = status?.public_url ?? null;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when the URL changes
-  useEffect(() => setCopied(null), [publicUrl]);
+  const token = daemon.token || null;
+  const connected = status?.state === "connected";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when any of these changes
+  useEffect(() => {
+    setCopied(null);
+    setRevealed(false);
+  }, [publicUrl, token, connected]);
 
   async function connect(event: FormEvent) {
     event.preventDefault();
@@ -66,7 +120,7 @@ export function RelayPanel() {
     setBusy(true);
     setActionError(null);
     try {
-      setStatus(await api<RelayStatus>("/api/relay/connect", { method: "POST", body }));
+      await settle(() => api<RelayStatus>("/api/relay/connect", { method: "POST", body }));
       // The daemon holds it now; do not keep a copy in the page.
       setSecret("");
       setUrlTouched(false);
@@ -81,7 +135,7 @@ export function RelayPanel() {
     setBusy(true);
     setActionError(null);
     try {
-      setStatus(await api<RelayStatus>("/api/relay/disconnect", { method: "POST" }));
+      await settle(() => api<RelayStatus>("/api/relay/disconnect", { method: "POST" }));
     } catch (error) {
       setActionError(message(error));
     } finally {
@@ -89,12 +143,15 @@ export function RelayPanel() {
     }
   }
 
-  async function copy(text: string) {
+  async function copy(what: CopyTarget, text: string) {
     try {
+      // Missing altogether on a page served over plain HTTP.
       await navigator.clipboard.writeText(text);
-      setCopied("yes");
+      setCopied({ what, ok: true });
     } catch {
-      setCopied("failed");
+      setCopied({ what, ok: false });
+      // Put it on screen so it can be selected and copied by hand.
+      if (what !== "url") setRevealed(true);
     }
   }
 
@@ -123,10 +180,10 @@ export function RelayPanel() {
   }
 
   const active = status.state !== "disconnected";
-  const connected = status.state === "connected";
-  const example = publicUrl
-    ? `curl -H "Authorization: Bearer $WORKSPACE_TOKEN" \\\n  ${publicUrl}/api/agents/sessions`
-    : "";
+  // With a token the example is the real command; without one it names the
+  // variable the daemon was started with.
+  const example = (bearer: string) =>
+    `curl -H "Authorization: Bearer ${bearer}" \\\n  ${publicUrl}/api/agents/sessions`;
 
   return (
     <section className="relay" aria-label="Relay">
@@ -181,7 +238,7 @@ export function RelayPanel() {
             {status.secret_env
               ? `Read from the daemon's ${status.secret_env} environment variable. Type one here to use it instead.`
               : status.has_secret
-                ? "The daemon is holding the secret you gave it. Leave this blank to reuse it."
+                ? "The daemon is holding the last secret you gave it. Leave this blank to reuse it, or type another to replace it."
                 : "The relay's WORKSPACE_RELAY_SECRET. Kept in the daemon's memory, never saved to disk."}
           </span>
         </div>
@@ -217,23 +274,79 @@ export function RelayPanel() {
 
       {connected && publicUrl ? (
         <div className="relay-card">
-          <h3>URL for cloud agents</h3>
+          <h3>What a cloud agent needs</h3>
           <p className="relay-muted">
-            Use this in place of the daemon's address. Treat it as private: it is half of what a
-            caller needs, the daemon's token is the other half.
+            Two things: this URL, used in place of the daemon's address, and the daemon's token,
+            sent with every request. Treat both as private.
           </p>
+          <h4>URL for cloud agents</h4>
           <div className="relay-url">
             <code>{publicUrl}</code>
-            <button type="button" className="relay-button" onClick={() => void copy(publicUrl)}>
+            <button
+              type="button"
+              className="relay-button"
+              onClick={() => void copy("url", publicUrl)}
+            >
               Copy URL
             </button>
           </div>
-          <span className="relay-hint" role="status">
-            {copied === "yes" ? "Copied." : null}
-            {copied === "failed" ? "Could not copy. Select the URL and copy it by hand." : null}
+          <h4>Daemon token</h4>
+          {token ? (
+            <div className="relay-url">
+              <code data-testid="relay-token">{revealed ? token : MASKED_TOKEN}</code>
+              <button
+                type="button"
+                className="relay-button"
+                aria-pressed={revealed}
+                onClick={() => setRevealed(!revealed)}
+              >
+                {revealed ? "Hide token" : "Reveal token"}
+              </button>
+              <button
+                type="button"
+                className="relay-button"
+                onClick={() => void copy("token", token)}
+              >
+                Copy token
+              </button>
+            </div>
+          ) : (
+            <p className="relay-muted">
+              This app was not given the daemon's token. It is the WORKSPACE_TOKEN the daemon was
+              started with.
+            </p>
+          )}
+          {daemon.embedded ? (
+            <p className="relay-warning">
+              This is the daemon built into the desktop app. Every time the app restarts it gets a
+              new token and drops this relay connection, so you have to connect again here and give
+              the agent the new token. For a token that stays the same, run the headless daemon
+              (workspaced) with WORKSPACE_TOKEN set and connect that one.
+            </p>
+          ) : null}
+          <h4>Example</h4>
+          <pre className="relay-example">
+            {example(token ? (revealed ? token : MASKED_TOKEN) : "$WORKSPACE_TOKEN")}
+          </pre>
+          {token ? (
+            <div className="relay-actions">
+              <button
+                type="button"
+                className="relay-button"
+                onClick={() => void copy("command", example(token))}
+              >
+                Copy command
+              </button>
+            </div>
+          ) : null}
+          <span className={copied?.ok === false ? "relay-error" : "relay-hint"} role="status">
+            {copied?.ok ? COPIED[copied.what] : null}
+            {copied?.ok === false
+              ? copied.what === "url"
+                ? "Could not copy. Select the URL and copy it by hand."
+                : "Could not copy. The token is now shown: select it and copy it by hand."
+              : null}
           </span>
-          <h3>Example</h3>
-          <pre className="relay-example">{example}</pre>
           <p className="relay-hint">
             Requests and responses only. Live terminal output and the event stream use WebSockets,
             which the relay does not carry yet.

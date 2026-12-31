@@ -345,6 +345,7 @@ async fn long_stderr_is_trimmed_to_its_end() {
 }
 
 #[tokio::test]
+#[ignore = "slow"]
 async fn command_timeout_kills_the_program_and_cleans_up() {
     let tmp = tempfile::tempdir().unwrap();
     let service = service(tmp.path());
@@ -390,6 +391,77 @@ async fn a_missing_program_is_named() {
     assert!(leftover_audio(tmp.path()).is_empty());
 }
 
+/// A Mac app started from Finder has a `PATH` without Homebrew or the user's
+/// bin directories. A bare program name must still be found there, and the
+/// program must be able to find its own helpers (`ffmpeg`) the same way.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bare_program_name_is_found_on_the_extended_search_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Stands in for /opt/homebrew/bin: searched, but not on the daemon's PATH.
+    let bin = tmp.path().join("extra-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let name = "workspace-test-stt-off-path";
+    // A link to the shell rather than a script of our own: nothing we wrote
+    // is executed, so no "text file busy" from a parallel test's fork.
+    std::os::unix::fs::symlink("/bin/sh", bin.join(name)).unwrap();
+    let on_path = std::env::var_os("PATH").unwrap_or_default();
+    assert!(!std::env::split_paths(&on_path).any(|dir| dir == bin));
+    let print_path = tmp.path().join("print-path.sh");
+    std::fs::write(&print_path, "printf %s \"$PATH\"").unwrap();
+    let backend = Backend {
+        name: "off-path".into(),
+        timeout_secs: Some(20),
+        kind: BackendKind::Command {
+            program: name.into(),
+            args: vec![print_path.to_string_lossy().into_owned(), "{input}".into()],
+        },
+    };
+
+    // With the daemon's own PATH only, the program is missing.
+    let plain = Service::with_search_path(
+        Context {
+            events: EventBus::new(),
+            data_dir: tmp.path().join("plain"),
+        },
+        "/usr/bin:/bin".into(),
+    );
+    plain.set_config(selecting(backend.clone())).await.unwrap();
+    let error = plain.transcribe(b"x", "audio/wav", None).await.unwrap_err();
+    assert!(matches!(error, ModelError::ProgramNotFound(_)), "{error}");
+
+    let search_path =
+        std::env::join_paths([Path::new("/usr/bin"), Path::new("/bin"), &bin]).unwrap();
+    let extended = Service::with_search_path(
+        Context {
+            events: EventBus::new(),
+            data_dir: tmp.path().join("extended"),
+        },
+        search_path.clone(),
+    );
+    extended.set_config(selecting(backend)).await.unwrap();
+    let transcript = extended.transcribe(b"x", "audio/wav", None).await.unwrap();
+    // The child's PATH is the search path, not the one the daemon inherited.
+    assert_eq!(transcript.text, search_path.to_string_lossy());
+}
+
+#[test]
+fn a_program_given_with_a_directory_is_not_searched_for() {
+    let nowhere = std::ffi::OsStr::new("/nonexistent-dir");
+    assert_eq!(
+        command::resolve("/opt/tools/whisper-cli", nowhere).unwrap(),
+        Path::new("/opt/tools/whisper-cli")
+    );
+    assert_eq!(
+        command::resolve("./whisper-cli", nowhere).unwrap(),
+        Path::new("./whisper-cli")
+    );
+    assert!(matches!(
+        command::resolve("whisper-cli", nowhere),
+        Err(ModelError::ProgramNotFound(name)) if name == "whisper-cli"
+    ));
+}
+
 #[tokio::test]
 async fn captured_output_is_capped_without_blocking_the_program() {
     let tmp = tempfile::tempdir().unwrap();
@@ -405,6 +477,7 @@ async fn captured_output_is_capped_without_blocking_the_program() {
         &[script.to_string_lossy().into_owned()],
         Path::new("/unused"),
         None,
+        std::ffi::OsStr::new("/usr/bin:/bin"),
         Duration::from_secs(20),
         1000,
     )
