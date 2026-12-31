@@ -44,7 +44,7 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
     // Measured against the workspace whose stage the tab is in: the selected
     // one for a tab on screen.
     const home = tabHome(state, tab.id) ?? state.workspaceId;
-    return own && own.id !== home ? own.branch : undefined;
+    return own && own.id !== home ? own.name : undefined;
   });
   const providers = useAgentData((state) => state.providers);
   const models = useAgentData((state) => state.models);

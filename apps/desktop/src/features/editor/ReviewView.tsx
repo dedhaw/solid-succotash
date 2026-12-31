@@ -9,7 +9,7 @@ import { ChevronRight } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CodeIcon } from "../../app/icons/ws";
 import { Loader } from "../../app/ui/Loader";
-import { useWorkspace } from "../../app/workspace/store";
+import { useWorkspace, type Workspace } from "../../app/workspace/store";
 import { type ChangeStatus, type FileChange, splitPath } from "../environment/changes";
 import { type DiffRow, SIGNS } from "../environment/diff";
 import type { TabViewProps } from "../tabs";
@@ -285,12 +285,19 @@ function withoutFlag(flags: Flags, path: string): Flags {
   return next;
 }
 
+/** The branch of the worktree at `root`, in whichever of the open repository's workspaces holds it. */
+function branchOfRoot(workspaces: readonly Workspace[], root: string): string | null {
+  for (const workspace of workspaces) {
+    const own = workspace.worktrees.find((worktree) => sameRoot(worktree.path, root));
+    if (own) return own.branch;
+  }
+  return workspaces.find((each) => sameRoot(each.path, root))?.branch ?? null;
+}
+
 export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree: string }) {
   const { changes, error, asking, ask } = useReviewFeed(worktree, visible);
   const files = changes?.files ?? NONE;
-  const branch = useWorkspace(
-    (state) => state.workspaces.find((each) => sameRoot(each.path, worktree))?.branch ?? null,
-  );
+  const branch = useWorkspace((state) => branchOfRoot(state.workspaces, worktree));
   const where = branch ?? rootName(worktree);
 
   // Kept by path for as long as the tab is open: a refresh changes none of it.
@@ -490,9 +497,7 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
 
 /** In the tab strip: "Changes" and the branch they are on. */
 export function ReviewTabLabel({ worktree }: { worktree: string }) {
-  const branch = useWorkspace(
-    (state) => state.workspaces.find((each) => sameRoot(each.path, worktree))?.branch ?? null,
-  );
+  const branch = useWorkspace((state) => branchOfRoot(state.workspaces, worktree));
   return (
     <>
       <span className="st-tab-icon">

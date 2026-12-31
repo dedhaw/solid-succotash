@@ -9,16 +9,15 @@ import { createPortal } from "react-dom";
 import { type Command, useCommands } from "../../app/commands";
 import { BranchIcon } from "../../app/icons/ws";
 import { LoaderMark } from "../../app/ui/Loader";
-import { useWorkspace } from "../../app/workspace/store";
+import { selectWorktree, useWorkspace, workspaceOfPath } from "../../app/workspace/store";
 import { refreshWorktrees } from "../../app/workspace/sync";
 import { createWorktree } from "../worktrees/api";
 
 /** Selects the workspace now, or as soon as the daemon's list has it. */
 function selectWhenListed(path: string): void {
   const select = () => {
-    const state = useWorkspace.getState();
-    if (!state.workspaces.some((workspace) => workspace.id === path)) return false;
-    state.selectWorkspace(path);
+    if (!workspaceOfPath(path, useWorkspace.getState().workspaces)) return false;
+    selectWorktree(path);
     return true;
   };
   if (select()) return;

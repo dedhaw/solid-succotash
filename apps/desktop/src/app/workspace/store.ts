@@ -615,7 +615,8 @@ function ownerOf(entry: RepoWorktrees, key: string): string {
   const groups = entry.workspaces;
   if (!Array.isArray(groups) || groups.some((group) => group.id === key)) return key;
   const holder = groups.find(
-    (group) => Array.isArray(group.worktrees) && group.worktrees.some((path) => samePath(path, key)),
+    (group) =>
+      Array.isArray(group.worktrees) && group.worktrees.some((path) => samePath(path, key)),
   );
   if (holder) return holder.id;
   const worktree = entry.worktrees.find((other) => samePath(other.path, key));
@@ -669,7 +670,8 @@ function makeCurrent(workspaceId: string, path: string): void {
   const stage = state.parked[workspaceId];
   if (!stage) return;
   const pinned = pinWorktree(stage, before);
-  if (pinned !== stage) useWorkspace.setState({ parked: { ...state.parked, [workspaceId]: pinned } });
+  if (pinned !== stage)
+    useWorkspace.setState({ parked: { ...state.parked, [workspaceId]: pinned } });
 }
 
 /** A path without its trailing slashes (the root keeps its own). */
@@ -1344,7 +1346,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       makeCurrent(workspaceId, worktree.path);
       refreshWorkspaces();
       const active = useShell.getState().activeWorktree;
-      if (get().workspaceId === workspaceId && (active === null || !samePath(active, worktree.path))) {
+      if (
+        get().workspaceId === workspaceId &&
+        (active === null || !samePath(active, worktree.path))
+      ) {
         useShell.getState().setActiveWorktree(worktree.path);
       }
     },
@@ -2044,7 +2049,12 @@ function rekeyStages(): void {
       workspaceId: id,
       parked: withoutStage(next.parked, id),
     };
-    if (other) next = putTabs(next, id, tabsOf(other).filter((tab) => !emptyAgent(tab)));
+    if (other)
+      next = putTabs(
+        next,
+        id,
+        tabsOf(other).filter((tab) => !emptyAgent(tab)),
+      );
     carryKey(selected, id);
   }
   for (const [key, stage] of Object.entries(next.parked)) {

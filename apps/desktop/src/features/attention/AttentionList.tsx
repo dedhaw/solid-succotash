@@ -12,9 +12,9 @@ import {
   describeWorktree,
   draftOfChat,
   isWorkspace,
-  samePath,
   tabWorkspace,
   useWorkspace,
+  workspaceOfPath,
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { answerPermission, type PermissionDecision } from "../agents/chat";
@@ -40,7 +40,7 @@ export function goToAgent(item: Pick<AttentionItem, "sessionId" | "home">): bool
   const here =
     (open ? tabWorkspace(store, open.tab) : undefined) ??
     listed(draftOfChat(item.sessionId)) ??
-    store.workspaces.find((workspace) => !workspace.draft && samePath(workspace.path, item.home));
+    workspaceOfPath(item.home, store.workspaces);
   if (here) store.selectWorkspace(here.id);
   // Another repository: the shell opens it when the active worktree changes.
   // Only a worktree the daemon lists as a workspace: not one that is gone or kept out of the app.

@@ -188,7 +188,7 @@ function WorkspaceRow({
           )}
         </span>
         <span className="sb-text">
-          <span className="sb-branch">{workspace.branch}</span>
+          <span className="sb-branch">{workspace.name}</span>
           {opener ? <span className="sr-only">, opened by {opener}</span> : null}
           <span className="sb-subline">
             <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
@@ -220,7 +220,7 @@ function WorkspaceRow({
             <button
               type="button"
               className="ws-iconbtn sb-act sb-act-close"
-              aria-label={`Close workspace ${workspace.branch}`}
+              aria-label={`Close workspace ${workspace.name}`}
               title="Close workspace"
               onClick={() => void closeWorkspace(workspace)}
             >
