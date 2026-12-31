@@ -120,7 +120,8 @@ is not shown has none (the field is absent).
 - A worktree that is removed or hidden leaves its workspace, and a workspace
   left empty is deleted. As with `shown`, membership is about the worktree,
   not the path: another worktree made later at the same path joins nothing by
-  inheritance.
+  inheritance. Listing takes a moment, so a worktree that joined after a
+  listing began is not taken out for being missing from it.
 - A shown worktree in no workspace (shown before there were workspaces, or by
   an older daemon) gets one of its own the next time it is listed.
 - Every change publishes `worktrees`/`changed` `{ repo }`.
