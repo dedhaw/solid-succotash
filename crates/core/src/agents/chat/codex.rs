@@ -281,6 +281,8 @@ struct CodexCodec {
     interrupted: HashSet<String>,
     /// The turns that were cut short, with what sub-agents do for them.
     cut_turns: HashSet<String>,
+    /// When the usage limits start over that Codex last said are used up.
+    limit_resets: Option<u64>,
 }
 
 impl CodexCodec {
@@ -303,6 +305,7 @@ impl CodexCodec {
             items: HashMap::new(),
             changes: HashMap::new(),
             tools: HashMap::new(),
+            limit_resets: None,
             requests: HashMap::new(),
             reasons: HashMap::new(),
             beginning: Beginning::default(),
@@ -844,7 +847,17 @@ impl CodexCodec {
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
             // The account's, so it names no conversation.
             "account/rateLimits/updated" => {
-                let limits = limits(&params["rateLimits"]);
+                let from = &params["rateLimits"];
+                let limits = limits(from);
+                if !limits.is_empty() {
+                    // More than one can be used up: all have to start over.
+                    let used_up = limits.iter().filter(|limit| limit.status == "rejected");
+                    self.limit_resets = used_up
+                        .map(|limit| limit.resets_at_ms)
+                        .collect::<Option<Vec<_>>>()
+                        .and_then(|times| times.into_iter().max())
+                        .filter(|_| waiting_helps(&from["rateLimitReachedType"]));
+                }
                 return Vec::from_iter((!limits.is_empty()).then_some(Update::Limits(limits)));
             }
             _ => {}
@@ -959,6 +972,12 @@ impl CodexCodec {
             output_tokens: None,
             num_turns: None,
         });
+        // Codex says before this when the limit resets.
+        if turn["error"]["codexErrorInfo"] == "usageLimitExceeded" {
+            updates.push(Update::LimitReached {
+                resets_at_ms: self.limit_resets,
+            });
+        }
         self.busy = false;
         self.turn = None;
         self.interrupt_wanted = false;
@@ -1875,6 +1894,12 @@ fn limits(from: &Value) -> Vec<RateLimit> {
         });
     }
     limits
+}
+
+/// Whether a used up limit is a matter of time (`RateLimitReachedType`), and
+/// not of credits or of what a workspace's owner allows.
+fn waiting_helps(reached: &Value) -> bool {
+    reached.is_null() || reached == "rate_limit_reached"
 }
 
 /// Codex replaces the conversation so far with a summary, to make room.

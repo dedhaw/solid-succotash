@@ -413,6 +413,44 @@ fn the_accounts_usage_limits_are_told() {
 }
 
 #[test]
+fn a_turn_that_a_usage_limit_refused_says_when_it_resets() {
+    let window = |used: u32, resets: u64| json!({ "usedPercent": used, "windowDurationMins": 300, "resetsAt": resets });
+    // As Codex 0.180.0 ends such a turn.
+    let refused = |info: &str| {
+        let error = json!({ "message": "You’ve hit your usage limit.", "codexErrorInfo": info });
+        let turn = json!({ "id": "turn-1", "status": "failed", "error": error });
+        said("turn/completed", json!({ "turn": turn }))
+    };
+    let used_up =
+        json!({ "primary": window(100, 1_798_741_141), "secondary": window(31, 1_799_137_541) });
+    let both = json!({ "primary": window(100, 5), "secondary": window(100, 9) });
+    let near = json!({ "primary": window(99, 5) });
+    let mut credits = used_up.clone();
+    credits["rateLimitReachedType"] = "workspace_member_credits_depleted".into();
+    let ended = |limits: &Value, info: &str| {
+        let mut codec = working();
+        let params = json!({ "rateLimits": limits });
+        let line = json!({ "method": "account/rateLimits/updated", "params": params });
+        codec.decode(&line.to_string());
+        let updates = codec.decode(&refused(info));
+        let end = updates
+            .iter()
+            .position(|one| matches!(one, Update::TurnEnd { ok: false, .. }));
+        match updates.get(end.unwrap() + 1) {
+            Some(Update::LimitReached { resets_at_ms }) => Some(*resets_at_ms),
+            _ => None,
+        }
+    };
+    let limit = "usageLimitExceeded";
+    assert_eq!(ended(&used_up, limit), Some(Some(1_798_741_141_000)));
+    assert_eq!(ended(&both, limit), Some(Some(9000)));
+    // Not guessed, and nothing to wait for.
+    assert_eq!(ended(&near, limit), Some(None));
+    assert_eq!(ended(&credits, limit), Some(None));
+    assert_eq!(ended(&used_up, "serverOverloaded"), None);
+}
+
+#[test]
 fn it_says_that_the_conversation_is_compacted() {
     let mut codec = working();
     let item = json!({ "item": { "type": "contextCompaction", "id": "01a2cd15" } });
