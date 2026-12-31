@@ -224,10 +224,12 @@ describe("watchChat", () => {
     api.mockRejectedValueOnce(failure);
     const onChange = vi.fn();
     const onError = vi.fn();
-    chat.watchChat("nope", onChange, onError);
+    const stop = chat.watchChat("nope", onChange, onError);
     await settle();
     expect(onError).toHaveBeenCalledWith(failure);
     expect(onChange).not.toHaveBeenCalled();
+    // Or it asks again half a second later, in the middle of another test.
+    stop();
   });
 });
 
