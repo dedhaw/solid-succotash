@@ -9,7 +9,7 @@ import { resetDaemon } from "../../lib/daemon";
 import type { CanvasHandle, DiagramCanvasProps } from "./DiagramCanvas";
 import { DiagramsPanel } from "./DiagramsPanel";
 import { openDiagram, refToFile } from "./ref";
-import { SCRATCH_KEY } from "./ScratchDiagram";
+import { SCRATCH_KEY, SCRATCH_SAVE_DELAY_MS } from "./ScratchDiagram";
 import tabKind from "./tab";
 
 /** What the frame asked of the canvas: the zoom strip and Export go through this. */
@@ -190,6 +190,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -1026,8 +1027,13 @@ describe("DiagramsPanel without a worktree", () => {
     const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.change(canvas, { target: { value: "mine" } });
-    const alert = await screen.findByRole("alert", {}, SAVE_WAIT);
+    act(() => vi.advanceTimersByTime(SCRATCH_SAVE_DELAY_MS));
+    // The status word fades over to the new one.
+    act(() => vi.advanceTimersByTime(500));
+    vi.useRealTimers();
+    const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("This device's storage is full or unavailable.");
     await waitFor(() => expect(status()).toHaveTextContent("Not saved"));
 

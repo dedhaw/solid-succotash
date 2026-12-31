@@ -651,9 +651,12 @@ describe("the review tab", () => {
     diffs["src/b.ts"] = answer("src/b.ts", "@@ -1 +1 @@\n-was\n+newer\n");
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await section("src/b.ts").findByText("newer")).toBeInTheDocument();
+    const asked = diffCalls("src/b.ts").length;
     await act(async () => release(answer("src/b.ts", "@@ -1 +1 @@\n-was\n+older\n")));
     expect(section("src/b.ts").getByText("newer")).toBeInTheDocument();
     expect(section("src/b.ts").queryByText("older")).toBeNull();
+    // Dropped, not shown for a moment and then asked for once more.
+    expect(diffCalls("src/b.ts")).toHaveLength(asked);
   });
 
   it("asks for nothing while its tab is hidden", async () => {

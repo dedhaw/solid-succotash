@@ -1,16 +1,18 @@
-import { language, syntaxTree } from "@codemirror/language";
+import { language } from "@codemirror/language";
 import { EditorState, type Extension } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { languageByName, languageFor, languageLabel } from "./language";
 
-const state = (extension: Extension, doc = "") =>
-  EditorState.create({ doc, extensions: [extension] });
-const grammar = (extension: Extension) => state(extension).facet(language)?.name;
+const languageOf = (extension: Extension) =>
+  EditorState.create({ extensions: [extension] }).facet(language);
+const grammar = (extension: Extension) => languageOf(extension)?.name;
 
 /** Whether the grammar a path gets can read this code. */
 function reads(path: string, code: string): boolean {
-  let clean = true;
-  syntaxTree(state(languageFor(path), code)).iterate({
+  // The whole text at once: an editor's own tree is parsed against the clock.
+  const tree = languageOf(languageFor(path))?.parser.parse(code);
+  let clean = tree !== undefined;
+  tree?.iterate({
     enter: (node) => {
       if (node.type.isError) clean = false;
     },
