@@ -333,12 +333,15 @@ impl Service {
         let cut_off = !meta.ended;
         if meta.shell && cut_off {
             let cwd = PathBuf::from(&meta.cwd);
-            let (cwd, note) = if cwd.is_absolute() && cwd.is_dir() {
-                (Some(cwd), "restored: new shell".to_string())
+            // The line is left out above a shell that had shown nothing yet,
+            // unless it has something to explain: why this is another folder.
+            let (cwd, note, always) = if cwd.is_absolute() && cwd.is_dir() {
+                (Some(cwd), "restored: new shell".to_string(), false)
             } else {
                 (
                     None,
                     format!("restored: new shell (\"{}\" is gone)", meta.cwd),
+                    true,
                 )
             };
             let started = self.start(
@@ -354,7 +357,7 @@ impl Service {
                 Place::Again {
                     id: meta.id.clone(),
                     seq: Some(meta.seq),
-                    scrollback: with_note(scrollback.clone(), &note),
+                    scrollback: with_note(scrollback.clone(), &note, always),
                 },
             );
             match started {
@@ -586,7 +589,9 @@ impl Service {
             },
         );
 
-        let name = |role: &str| format!("terminal-{role}-{}", &shared.id[..8]);
+        // Ids are usually UUIDs, but one given to `respawn` can be shorter.
+        let short_id = shared.id.get(..8).unwrap_or(&shared.id);
+        let name = |role: &str| format!("terminal-{role}-{short_id}");
         let spawned = [
             std::thread::Builder::new().name(name("read")).spawn({
                 let shared = shared.clone();
@@ -647,7 +652,10 @@ impl Spawner for Service {
             }
         };
         let (seq, scrollback) = match previous {
-            Some((seq, scrollback)) => (Some(seq), with_note(scrollback, "restored: continuing")),
+            Some((seq, scrollback)) => (
+                Some(seq),
+                with_note(scrollback, "restored: continuing", false),
+            ),
             None => (None, Vec::new()),
         };
         let mut spec = spawn_spec(request);
@@ -679,18 +687,24 @@ fn spawn_spec(request: SpawnRequest) -> Spec {
 }
 
 /// Old output followed by a dim line saying what happened, for a terminal
-/// that gets a new process. Nothing at all when there was no old output, and
-/// nothing more when the output already ends with that line (restarted again
-/// before the last process printed anything).
-fn with_note(mut scrollback: Vec<u8>, note: &str) -> Vec<u8> {
+/// that gets a new process. Without old output there is no line, unless
+/// `always`: then the line stands alone. Nothing is added when the output
+/// already ends with the line (restarted again before the last process
+/// printed anything).
+fn with_note(mut scrollback: Vec<u8>, note: &str, always: bool) -> Vec<u8> {
+    let line = format!("\x1b[2m[{note}]\x1b[0m\r\n");
     if scrollback.is_empty() {
+        if always {
+            scrollback.extend_from_slice(line.as_bytes());
+        }
         return scrollback;
     }
-    let mut addition = RESTORE_RESET.as_bytes().to_vec();
-    addition.extend_from_slice(format!("\r\n\x1b[2m[{note}]\x1b[0m\r\n").as_bytes());
-    if !scrollback.ends_with(&addition) {
-        scrollback.extend_from_slice(&addition);
+    if scrollback.ends_with(line.as_bytes()) {
+        return scrollback;
     }
+    scrollback.extend_from_slice(RESTORE_RESET.as_bytes());
+    scrollback.extend_from_slice(b"\r\n");
+    scrollback.extend_from_slice(line.as_bytes());
     scrollback
 }
 
@@ -847,10 +861,21 @@ fn read_output(mut reader: Box<dyn Read + Send>, shared: &Shared, _drained: mpsc
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
-                lock(&shared.state).scrollback.push(&buffer[..read]);
+                let first_unsaved = {
+                    let mut state = lock(&shared.state);
+                    state.scrollback.push(&buffer[..read]);
+                    // Marked unsaved under the same lock as the output itself
+                    // and before anyone is told about it. A save that runs at
+                    // any moment therefore either includes these bytes or
+                    // leaves the mark in place; it can never skip output that
+                    // a client has already been shown.
+                    !shared.dirty.swap(true, Ordering::AcqRel)
+                };
+                if first_unsaved {
+                    // Only a wake-up: the write happens on another thread.
+                    shared.store.wake();
+                }
                 shared.changed.send_replace(());
-                // Only sets a flag: the write happens on another thread.
-                shared.store.touch(&shared.dirty);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             // Linux reports a closed pty as EIO rather than end-of-file.

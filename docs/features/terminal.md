@@ -210,7 +210,7 @@ a terminal id attaches as before and gets the scrollback replayed.
 
 | What it was | How it comes back |
 |---|---|
-| The user's shell (`shell: true`), running | A **new shell** under the same id, in the same directory, with the old output above a dim `[restored: new shell]` line. If the directory no longer exists it starts in the home directory and the line says so. If no shell can be started, it comes back ended. |
+| The user's shell (`shell: true`), running | A **new shell** under the same id, in the same directory, with the old output above a dim `[restored: new shell]` line. If the directory no longer exists it starts in the home directory and the line says so. A shell that had shown nothing gets no line, except that one. If no shell can be started, it comes back ended. |
 | A shell that had ended | Ended, with its output and exit code. |
 | A command (`program` given: an agent, a sign-in, anything else), ended | Ended, with its output and exit code. |
 | A command that was still running | **Ended**, with its output and a null exit code, as if killed. It is never run again by this feature. An agent session continues its own (see `agents.md`). |
@@ -237,6 +237,10 @@ When things are written:
 - Output: 500 ms after it arrives, by a thread of its own (`terminal-save`).
   The thread reading the pty only sets a flag. So a crash or a force-quit
   loses at most the last half second of output, and still restores.
+  The flag is set under the lock that guards the output, before any client
+  is told about it, and cleared under the same lock when the copy to write
+  is taken: a save at any moment includes everything a client has been
+  shown, or leaves the flag set for the next one.
 - `Service::shutdown()` (called through `Core::shutdown()` when the app quits
   or `workspaced` gets Ctrl+C) writes what is pending and then stops saving
   for good. The daemon going away kills every process; without this those
