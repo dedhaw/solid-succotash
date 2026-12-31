@@ -44,7 +44,8 @@ does not have: the iPhone app says that it has no daemon, web views or windows
 
 ### Negative
 - To iOS it is a new app. One installed before this stays beside it, with its
-  saved machines and tokens, until it is deleted. The new one has to be paired
+  saved machines, until it is deleted. iOS may keep the tokens it had in the
+  Keychain even then; the new app cannot read them. The new one has to be paired
   again. While both are installed, iOS chooses which of them opens a
   `workspace://pair` link.
 - The two Vite configurations are nearly the same, and a new native command the

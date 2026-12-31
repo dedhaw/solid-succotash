@@ -46,8 +46,8 @@ or renamed without changing the rule that requires it.
 - Every feature SHOULD keep at least one fast test of its main path.
 - A `cargo` or `npm` command in a workflow MUST also run in `make check` or
   `make check-all`.
-- Whoever changes `apps/desktop/src-tauri` MUST run `make test-desktop`, because
-  the pull request will not.
+- Whoever changes `apps/desktop/src-tauri` MUST run `make test-desktop`, and for
+  `apps/mobile/src-tauri` `make test-mobile`, because the pull request will not.
 - A deploy step, when there is one, MUST wait for the jobs in
   `.github/workflows/production.yml`.
 
