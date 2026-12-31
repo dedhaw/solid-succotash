@@ -42,6 +42,18 @@
 //!   full name in `response.model`, or `error` for a model it does not know
 //!   (checked by sending both, without a turn).
 //!
+//! - A `control_request` with subtype `apply_flag_settings` and `settings:
+//!   { "effortLevel": "low" }` changes the effort of the running process from
+//!   its next request to the model on; `null` goes back to the default, also
+//!   from a level given with `--effort`. Nothing is written to a settings
+//!   file. The answer is `success` also for a level that does not exist,
+//!   which is then ignored: a level has to be checked before it is sent. A
+//!   `get_settings` request is answered with, among much else,
+//!   `applied.effort`: the level in use, null for a model without levels.
+//!   `--effort` with a level the model lacks takes the nearest it has.
+//!   (Checked with a stand-in API that noted each request's
+//!   `output_config.effort`. `--resume` does not bring the level back.)
+//!
 //! - A tool's result is a `user` line with a `tool_result` block and, for
 //!   the agent's own calls, a `tool_use_result` beside it: `stdout` and
 //!   `stderr` for `Bash`, `structuredPatch` for `Edit`, `type: "create"` and
@@ -104,6 +116,7 @@ use workspace_protocol::agents::{
     RateLimit, ToolKind, ToolStatus,
 };
 
+use super::super::models::is_effort_level;
 use super::{ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
@@ -226,6 +239,14 @@ impl ChatAdapter for ClaudeAdapter {
         true
     }
 
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &["low", "medium", "high", "xhigh", "max"]
+    }
+
+    fn effort_args(&self, effort: &str) -> Vec<String> {
+        vec!["--effort".to_string(), effort.to_string()]
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         Box::new(ClaudeCodec::new(worktree))
     }
@@ -301,6 +322,11 @@ pub struct ClaudeCodec {
     /// The mode the CLI last named, when it is one the app does not offer.
     other_mode: Option<String>,
     context_requests: u64,
+    effort_requests: u64,
+    /// Which level is in use has been asked for.
+    effort_asked: bool,
+    /// The level of each change of effort not yet answered, by request id.
+    effort_changes: HashMap<String, Option<String>>,
     /// The session's total cost as of the last `result` line.
     last_total_cost: Option<f64>,
 }
@@ -336,6 +362,9 @@ impl ClaudeCodec {
             compacting: false,
             other_mode: None,
             context_requests: 0,
+            effort_requests: 0,
+            effort_asked: false,
+            effort_changes: HashMap::new(),
             last_total_cost: None,
         }
     }
@@ -435,6 +464,31 @@ impl ClaudeCodec {
                     percent: percent as u32,
                 }));
             }
+            // Asked for after each turn; the level of a chat nobody has
+            // changed is asked for once, after its first.
+            if !self.effort_asked {
+                updates.push(self.ask_effort());
+            }
+            return;
+        }
+        if request_id.starts_with("effort-in-use-") {
+            // Only this one word is read: the rest is the user's settings.
+            if !refused {
+                updates.push(Update::EffortInUse(
+                    response["response"]["applied"]["effort"]
+                        .as_str()
+                        .filter(|level| is_effort_level(level))
+                        .map(str::to_string),
+                ));
+            }
+            return;
+        }
+        if let Some(effort) = self.effort_changes.remove(request_id) {
+            updates.push(Update::EffortChange {
+                effort,
+                accepted: !refused,
+            });
+            updates.push(self.ask_effort());
             return;
         }
         if request_id.starts_with("mode-") && refused {
@@ -449,10 +503,28 @@ impl ClaudeCodec {
                 model,
                 accepted: !refused,
             });
+            if !refused {
+                // Another model can have another default.
+                updates.push(self.ask_effort());
+            }
             if let (false, Some(now)) = (refused, response["response"]["model"].as_str()) {
                 updates.push(Update::Model(now.to_string()));
             }
         }
+    }
+
+    /// Asks which effort level is in use now.
+    fn ask_effort(&mut self) -> Update {
+        self.effort_requests += 1;
+        self.effort_asked = true;
+        Update::Send(
+            json!({
+                "type": "control_request",
+                "request_id": format!("effort-in-use-{}", self.effort_requests),
+                "request": { "subtype": "get_settings" },
+            })
+            .to_string(),
+        )
     }
 
     fn new_text_key(&mut self) -> String {
@@ -1537,6 +1609,24 @@ impl ChatCodec for ClaudeCodec {
                 "type": "control_request",
                 "request_id": request_id,
                 "request": request,
+            })
+            .to_string(),
+        )
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>) -> Option<String> {
+        self.effort_requests += 1;
+        let request_id = format!("effort-{}", self.effort_requests);
+        self.effort_changes
+            .insert(request_id.clone(), effort.map(str::to_string));
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": {
+                    "subtype": "apply_flag_settings",
+                    "settings": { "effortLevel": effort },
+                },
             })
             .to_string(),
         )
@@ -4247,8 +4337,73 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_effort_goes_to_the_running_process_and_only_the_level_is_read_back() {
+        let mut codec = codec();
+        let line = codec.set_effort(Some("low")).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            request["request"],
+            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low" } })
+        );
+        let answer = |id: &Value, subtype: &str, response: Value| {
+            json!({ "type": "control_response",
+            "response": { "subtype": subtype, "request_id": id, "response": response } })
+        };
+        let updates = decode(
+            &mut codec,
+            answer(&request["request_id"], "success", Value::Null),
+        );
+        let [Update::EffortChange {
+            effort,
+            accepted: true,
+        }, Update::Send(asked)] = &updates[..]
+        else {
+            panic!("expected the change and a question, got {updates:?}");
+        };
+        assert_eq!(effort.as_deref(), Some("low"));
+        let asked: Value = serde_json::from_str(asked).unwrap();
+        assert_eq!(asked["request"], json!({ "subtype": "get_settings" }));
+        for (applied, level) in [
+            (json!({ "effort": "low", "model": "m" }), Some("low")),
+            (json!({ "effort": null }), None),
+            (json!({ "effort": "not a level" }), None),
+            (Value::Null, None),
+        ] {
+            let settings = json!({ "applied": applied,
+                "effective": { "env": { "TOKEN": "must never be kept" } } });
+            assert_eq!(
+                decode(
+                    &mut codec,
+                    answer(&asked["request_id"], "success", settings)
+                ),
+                vec![Update::EffortInUse(level.map(str::to_string))]
+            );
+        }
+
+        // Null, not a missing field: back to the default.
+        let line = codec.set_effort(None).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            request["request"]["settings"],
+            json!({ "effortLevel": null })
+        );
+        let updates = decode(
+            &mut codec,
+            answer(&request["request_id"], "error", Value::Null),
+        );
+        assert!(matches!(
+            updates[0],
+            Update::EffortChange {
+                effort: None,
+                accepted: false
+            }
+        ));
+    }
+
+    #[test]
     fn the_context_and_the_limits_are_read_and_nothing_else_of_those_lines() {
         let mut codec = codec();
+        codec.effort_asked = true;
         let asked = decode(
             &mut codec,
             json!({ "type": "result", "subtype": "success", "is_error": false }),

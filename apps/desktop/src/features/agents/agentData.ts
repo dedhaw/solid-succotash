@@ -19,12 +19,16 @@ import {
   providerSupportsChat,
   watchChats,
 } from "./chat";
+import { effortLevels } from "./effort";
 import type { Provider, ProviderModels, Session } from "./types";
 
 /** The harness picked last, offered first in the next empty chat. */
 const LAST_KEY = "agents.harness";
 /** The model picked with it. Absent: the harness's own default. */
 const LAST_MODEL_KEY = "agents.model";
+
+/** The effort level picked last with a harness. Absent: its own default. */
+const lastEffortKey = (providerId: string) => `agents.effort.${providerId}`;
 
 /** The mode picked last, which the next empty chat starts in. */
 const LAST_MODE_KEY = "agents.mode";
@@ -34,6 +38,13 @@ export interface ModelPick {
   provider: string;
   /** Null: the harness's own default. */
   model: string | null;
+}
+
+/** An effort level picked for a tab, as `ModelPick`. */
+export interface EffortPicked {
+  provider: string;
+  /** Null: the harness's own default. */
+  effort: string | null;
 }
 
 /** Names to show before the daemon has answered, or if it does not list the provider. */
@@ -60,6 +71,8 @@ interface AgentData {
   picked: Record<string, string>;
   /** The model picked with it, by tab id. */
   pickedModel: Record<string, ModelPick>;
+  /** The effort level picked with them, by tab id. */
+  pickedEffort: Record<string, EffortPicked>;
   /**
    * Tab and worktree pairs (`freshKey`) that asked for a new chat: not given
    * an older one. It holds until the tab is bound to a chat again there.
@@ -97,6 +110,10 @@ interface AgentData {
   pick: (tabId: string, providerId: string, model?: string | null) => void;
   /** The model a tab's chat turned out to have. Not a choice: the last pick stays. */
   noteModel: (tabId: string, providerId: string, model: string | null) => void;
+  /** The person's choice of effort for a tab: kept for the tab, and as the last pick. */
+  pickEffort: (tabId: string, providerId: string, effort: string | null) => void;
+  /** The effort a tab's chat turned out to have, as `noteModel`. */
+  noteEffort: (tabId: string, providerId: string, effort: string | null) => void;
   setFresh: (tabId: string, worktree: string, fresh: boolean) => void;
   toggleMenu: (tabId: string) => void;
   closeMenu: () => void;
@@ -236,6 +253,7 @@ export const useAgentData = create<AgentData>((set, get) => ({
   sessions: null,
   picked: {},
   pickedModel: {},
+  pickedEffort: {},
   fresh: {},
   menu: null,
   staying: {},
@@ -352,6 +370,20 @@ export const useAgentData = create<AgentData>((set, get) => ({
     if (known?.provider === providerId && known.model === model) return;
     set({ pickedModel: { ...get().pickedModel, [tabId]: { provider: providerId, model } } });
   },
+  pickEffort: (tabId, providerId, effort) => {
+    get().noteEffort(tabId, providerId, effort);
+    try {
+      if (effort === null) localStorage.removeItem(lastEffortKey(providerId));
+      else localStorage.setItem(lastEffortKey(providerId), effort);
+    } catch {
+      // As above.
+    }
+  },
+  noteEffort: (tabId, providerId, effort) => {
+    const known = get().pickedEffort[tabId];
+    if (known?.provider === providerId && known.effort === effort) return;
+    set({ pickedEffort: { ...get().pickedEffort, [tabId]: { provider: providerId, effort } } });
+  },
   setFresh: (tabId, worktree, fresh) => {
     const key = freshKey(tabId, worktree);
     const next = { ...get().fresh };
@@ -382,6 +414,7 @@ export function resetAgentData(): void {
     sessions: null,
     picked: {},
     pickedModel: {},
+    pickedEffort: {},
     fresh: {},
     menu: null,
     staying: {},
@@ -448,6 +481,24 @@ export function modelFor(
   if (model === null || !listed || state.models === null) return model;
   const entry = state.models.find((candidate) => candidate.provider === providerId);
   return entry?.models.some((candidate) => candidate.id === model) ? model : null;
+}
+
+/**
+ * The effort of a tab's next chat with `model` of `providerId`: what was
+ * picked for the tab with that harness, else what was picked last anywhere
+ * with it. Null, the harness's own default, for a level the model lacks.
+ */
+export function effortFor(
+  tabId: string,
+  providerId: string,
+  model: string | null,
+  state: Pick<AgentData, "models" | "pickedEffort">,
+): string | null {
+  const ofTab = state.pickedEffort[tabId];
+  const effort = ofTab?.provider === providerId ? ofTab.effort : stored(lastEffortKey(providerId));
+  return effort !== null && effortLevels(state.models, providerId, model).includes(effort)
+    ? effort
+    : null;
 }
 
 /** The name to show for a model: the provider's name for it, else its id. */

@@ -22,6 +22,8 @@ use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
 use crate::agents::{Service, FAN_OUT_WINDOW_MS};
 use crate::{Context, Error, EventBus};
 
+mod effort;
+
 struct Harness {
     agents: Service,
     spawner: Arc<FakeSpawner>,
@@ -1190,6 +1192,8 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
     // Three agents run in the repository; only one made a worktree.
     let maker = h.start_in("b", Some("add a worktree")).await;
     h.until_status(&maker.id, ChatStatus::Done).await;
+    // The last thing the agent tells after a turn.
+    h.until_effort(&maker.id, "medium").await;
     let other = h.start_in("a", None).await;
     let terminal = crate::agents::StartSession {
         provider: "codex".into(),
@@ -2563,6 +2567,7 @@ async fn a_chat_can_be_renamed_alive_or_ended() {
     let mut h = Harness::new();
     let session = h.start(Some("hello")).await;
     h.until_status(&session.id, ChatStatus::Done).await;
+    h.until_effort(&session.id, "medium").await;
     h.drain();
     let renamed = h
         .agents

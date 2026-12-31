@@ -70,6 +70,13 @@ describe("the app's own commands", () => {
     expect(merged.find((each) => each.name === "clear")?.app).toBe(true);
   });
 
+  it("leave a provider's own in place where the app's has nothing to act on", () => {
+    const merged = slashCommands([command("effort", { description: "The agent's" })], ["effort"]);
+    expect(merged.filter((each) => each.name === "effort")).toEqual([
+      command("effort", { description: "The agent's" }),
+    ]);
+  });
+
   it("are found by name or alias, whatever follows", () => {
     expect(appCommand("/clear")?.name).toBe("clear");
     expect(appCommand("  /NEW  ")?.name).toBe("clear");
@@ -139,6 +146,7 @@ describe("the app's commands", () => {
     expect(APP_COMMANDS.map((each) => [each.name, each.run])).toEqual([
       ["clear", "clear"],
       ["model", "model"],
+      ["effort", "effort"],
       ["mode", "mode"],
       ["plan", "plan"],
       ["resume", "resume"],

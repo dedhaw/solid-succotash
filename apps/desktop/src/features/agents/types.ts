@@ -50,6 +50,8 @@ export interface AgentModel {
   id: string;
   name: string;
   description: string | null;
+  /** The effort levels it has, least first. Missing: none, or an older daemon. */
+  effort_levels?: string[];
 }
 
 /**
@@ -66,6 +68,8 @@ export interface ProviderModels {
   default_label: string | null;
   /** Empty when the CLI gave no list. */
   models: AgentModel[];
+  /** The effort levels of the CLI's default model. Missing: none known. */
+  default_effort_levels?: string[];
 }
 
 /** One entry of `GET /api/agents/spawned`: a worktree an agent created. */

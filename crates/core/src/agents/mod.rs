@@ -438,6 +438,7 @@ impl Service {
             name: definition.name,
             default_label: listing.default_label,
             models: listing.models,
+            default_effort_levels: listing.default_effort_levels,
         })
     }
 
@@ -577,9 +578,62 @@ impl Service {
         &self,
         request: workspace_protocol::agents::StartChat,
     ) -> Result<ChatSession> {
+        let effort = models::validate_effort(request.effort.clone())?;
+        if let Some(effort) = &effort {
+            let levels = self
+                .effort_levels(&request.provider, request.model.as_deref())
+                .await;
+            if let Some(levels) = levels {
+                models::check_effort(effort, &levels)?;
+            }
+        }
         let session = self.chat.start(request).await?;
         self.shared.show(&session.home).await;
         Ok(session)
+    }
+
+    /// Changes a chat's model ([`chat::Service::set_model`]). When the new one does not have
+    /// the chat's effort level, that goes back to the default.
+    pub async fn set_chat_model(&self, id: &str, model: Option<String>) -> Result<ChatSession> {
+        let session = self.chat.transcript(id)?.session;
+        // Only a chat with an effort of its own needs to know them.
+        let levels = match session.effort {
+            Some(_) => {
+                self.effort_levels(&session.provider, model.as_deref())
+                    .await
+            }
+            None => None,
+        };
+        self.chat.set_model_with(id, model, levels.as_deref())
+    }
+
+    /// Changes a chat's effort level ([`chat::Service::set_effort`]).
+    pub async fn set_chat_effort(&self, id: &str, effort: Option<String>) -> Result<ChatSession> {
+        let session = self.chat.transcript(id)?.session;
+        let levels = match effort {
+            Some(_) => {
+                self.effort_levels(&session.provider, session.requested_model.as_deref())
+                    .await
+            }
+            None => None,
+        };
+        self.chat.set_effort(id, effort, levels.as_deref())
+    }
+
+    /// The effort levels of a provider's model (`None`: its default one), as
+    /// its CLI lists them. `None` when the list does not have the model.
+    async fn effort_levels(&self, provider: &str, model: Option<&str>) -> Option<Vec<String>> {
+        let definition = find_definition(&self.agents_dir(), provider.trim()).ok()?;
+        let listed = self.provider_models(definition, false).await?;
+        match model.map(str::trim).filter(|model| !model.is_empty()) {
+            Some(id) => listed
+                .models
+                .into_iter()
+                .find(|model| model.id == id)
+                .map(|model| model.effort_levels),
+            // An empty list says nothing: the CLI may just not have told.
+            None => Some(listed.default_effort_levels).filter(|levels| !levels.is_empty()),
+        }
     }
 
     /// Hands chat `id` the worktree at `path`, which someone else created
