@@ -349,7 +349,8 @@ impl AcpCodec {
     /// again.
     fn cannot_open(&mut self, error: String) -> Vec<Update> {
         self.opening = false;
-        self.interrupted = false;
+        // The turn that runs can still be on its way to a stop.
+        self.interrupted &= self.busy;
         self.waiting
             .drain(..)
             .map(|_| turn_end(false, Some(error.clone())))
@@ -377,8 +378,7 @@ impl AcpCodec {
             let text = json!({ "type": "text", "text": reasons.join("\n") });
             let mut updates = self.end_text();
             // agy's turn is over, and so is what it asked in it.
-            let requests: Vec<String> = self.requests.drain().map(|(id, _)| id).collect();
-            updates.extend(requests.into_iter().map(withdrawn));
+            updates.extend(self.withdraw(|_| true));
             self.busy = false;
             self.waiting.push_front(vec![text]);
             updates.extend(self.next_turn().map(Update::Send));
@@ -509,10 +509,6 @@ fn ended_as(key: String, status: ToolStatus) -> Update {
         diff: None,
         diff_truncated: false,
     }
-}
-
-fn withdrawn(request_id: String) -> Update {
-    Update::PermissionCancelled { request_id }
 }
 
 fn turn_end(ok: bool, error: Option<String>) -> Update {
