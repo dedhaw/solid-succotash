@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Tab } from "../../app/workspace/model";
@@ -10,9 +10,17 @@ import { QUIET_POLL_MS, resetEnv } from "../environment/data";
 import { parseDiff } from "../environment/diff";
 import type { CodeEditorProps } from "./CodeEditor";
 import { EditorTabLabel, EditorTabView } from "./EditorTab";
-import { fileRef, isUntitled, openFile, openReview, parseReviewRef, reviewRef } from "./open";
+import {
+  fileRef,
+  isUntitled,
+  openFile,
+  openReview,
+  parseReviewRef,
+  reviewRef,
+  useReviewAgainst,
+} from "./open";
 import { LARGE_CHANGE, ROW_LIMIT } from "./ReviewView";
-import { MAX_FLIGHTS } from "./reviewData";
+import { MAX_FLIGHTS, useBranchChanges } from "./reviewData";
 import "./tab";
 
 // CodeMirror needs real layout, and no test here looks at a file's text.
@@ -45,6 +53,8 @@ const WT = "/code/app";
 let calls: Call[] = [];
 let files: FileChange[] = [];
 let listTruncated = false;
+/** What the list answers for a whole branch. */
+let branch: Partial<Changes> | null = null;
 /** What `/api/changes` answers with instead of the list, when set. */
 let listFails: { status: number; message: string } | null = null;
 /** What `/api/changes/diff` answers for a path; anything else gets a one-line diff. */
@@ -116,6 +126,10 @@ class FakeObserver {
   }
 }
 
+/** A line of a diff by its whole text, which its colours cut into pieces. */
+const line = (text: string) => (_: string, element: Element | null) =>
+  element?.classList.contains("rv-code") === true && element.textContent === text;
+
 /** The section of `path` scrolls near the page. */
 function reveal(path: string) {
   act(() => {
@@ -141,6 +155,9 @@ beforeEach(() => {
   vi.unstubAllGlobals();
   resetWorkspace();
   resetEnv();
+  useReviewAgainst.setState({}, true);
+  useBranchChanges.setState({ changes: {} });
+  branch = null;
   setDaemon({ url: "http://host:1", token: "secret" });
   vi.stubGlobal(
     "fetch",
@@ -152,7 +169,7 @@ beforeEach(() => {
       if (call.path === "/api/changes") {
         if (listFails)
           return reply({ code: "not_found", message: listFails.message }, listFails.status);
-        return reply(changes());
+        return reply(call.query.against === "branch" ? { ...changes(), ...branch } : changes());
       }
       if (call.path === "/api/changes/diff") {
         const path = call.query.path ?? "";
@@ -479,6 +496,98 @@ describe("the review tab", () => {
     expect(diffCalls()).toHaveLength(2);
   });
 
+  it("marks the file at the top of the page in the list, and the one jumped to", async () => {
+    files = ["a.ts", "b.ts", "c.ts"].map((path) => file(path));
+    // Sections 500 tall in a page 600 tall; the last cannot scroll to the top.
+    let scrolled = 0;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const at = files.findIndex((each) => each.path === (this as HTMLElement).dataset?.path);
+      return new DOMRect(0, at < 0 ? 0 : at * 500 - scrolled, 100, at < 0 ? 600 : 500);
+    });
+    await review();
+    const marked = () =>
+      nav()
+        .getAllByRole("button")
+        .filter((row) => row.getAttribute("aria-current") === "true")
+        .map((row) => row.getAttribute("title"));
+    const page = document.querySelector(".rv-scroll") as HTMLElement;
+    const scrollTo = async (top: number) => {
+      scrolled = top;
+      fireEvent.scroll(page);
+      await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))));
+    };
+    expect(marked()).toEqual(["a.ts"]);
+    await scrollTo(700);
+    expect(marked()).toEqual(["b.ts"]);
+
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(nav().getByRole("button", { name: /c\.ts/ }));
+    await scrollTo(900);
+    expect(marked()).toEqual(["c.ts"]);
+    fireEvent.wheel(page);
+    await scrollTo(899);
+    expect(marked()).toEqual(["b.ts"]);
+  });
+
+  it("opens the list as a menu, which a choice or Escape closes", async () => {
+    await review();
+    const button = screen.getByRole("button", { name: "Show changed files" });
+    const menu = screen.getByRole("navigation", { name: "Changed files" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(menu).toHaveAttribute("data-open");
+    await userEvent.keyboard("{Escape}");
+    expect(menu).not.toHaveAttribute("data-open");
+    await userEvent.click(button);
+    Element.prototype.scrollIntoView = vi.fn();
+    await userEvent.click(nav().getByRole("button", { name: /b\.ts/ }));
+    expect(menu).not.toHaveAttribute("data-open");
+    expect(section("src/b.ts").getByRole("button", { name: "src/b.ts" })).toHaveFocus();
+  });
+
+  it("shows the whole branch instead, with its own list and diffs", async () => {
+    const base = { name: "main", commit: "c".repeat(40) };
+    branch = { files: [file("src/a.ts", { added: 5 }), file("done.ts")], base };
+    await review();
+    await section("src/a.ts").findByRole("table");
+    const choose = (name: string) =>
+      userEvent.click(
+        within(screen.getByRole("group", { name: "Compare with" })).getByRole("button", { name }),
+      );
+
+    diffs["src/a.ts"] = answer("src/a.ts", "@@ -1 +1 @@\n-before\n+committed\n");
+    await choose("Branch");
+    expect(await screen.findByText("main since main")).toBeInTheDocument();
+    expect(nav().getAllByRole("button")).toHaveLength(2);
+    expect(await section("src/a.ts").findByText(line("committed"))).toBeInTheDocument();
+    await section("done.ts").findByRole("table");
+    expect(diffCalls("done.ts")[0]?.query.base).toBe(base.commit);
+
+    // Back: the uncommitted list, diffed against HEAD again.
+    diffs["src/a.ts"] = answer("src/a.ts", MODIFIED);
+    await choose("Uncommitted");
+    expect(await section("src/a.ts").findByText(line("old line"))).toBeInTheDocument();
+    expect(diffCalls("src/a.ts").at(-1)?.query.base).toBeUndefined();
+    expect(screen.queryByRole("region", { name: "done.ts" })).toBeNull();
+  });
+
+  it("leads from an empty list to the branch, and says when there is no base", async () => {
+    files = [];
+    branch = { files: [file("done.ts")] };
+    render(<View at={reviewTab()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show the whole branch" }));
+    expect(await screen.findByRole("region", { name: "done.ts" })).toBeInTheDocument();
+    expect(screen.getByText(/no other branch to compare/)).toBeInTheDocument();
+
+    branch = { files: [], base: { name: "origin/main", commit: "d".repeat(40) } };
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("main has no changes since origin/main.")).toBeInTheDocument();
+  });
+
   it("asks for a few diffs at a time", async () => {
     const waiting: (() => void)[] = [];
     let flying = 0;
@@ -522,7 +631,7 @@ describe("the review tab", () => {
     diffs["src/c.ts"] = answer("src/c.ts", "@@ -1 +0,0 @@\n-bye\n");
     await review();
     await section("src/a.ts").findByRole("table");
-    await section("src/b.ts").findByText("is src/b.ts");
+    await section("src/b.ts").findByText(line("is src/b.ts"));
     await userEvent.click(section("src/a.ts").getByRole("button", { name: "src/a.ts" }));
     expect(section("src/a.ts").queryByRole("table")).toBeNull();
     await userEvent.click(section("src/c.ts").getByRole("button", { name: /Load diff/ }));
@@ -545,7 +654,7 @@ describe("the review tab", () => {
     expect(listCalls().length).toBe(asked.list + 1);
 
     // The changed file's diff is asked for again; the old one shows until it comes.
-    expect(await section("src/b.ts").findByText("newer text")).toBeInTheDocument();
+    expect(await section("src/b.ts").findByText(line("newer text"))).toBeInTheDocument();
     expect(diffCalls("src/b.ts")).toHaveLength(2);
     expect(await section("src/d.ts").findByRole("table")).toBeInTheDocument();
     // The same element, so the page did not jump; the rest is as it was left.
@@ -607,7 +716,7 @@ describe("the review tab", () => {
     await section("src/a.ts").findByRole("table");
     diffs["src/b.ts"] = undefined;
     await userEvent.click(failed.getByRole("button", { name: /Try again/ }));
-    expect(await failed.findByText("is src/b.ts")).toBeInTheDocument();
+    expect(await failed.findByText(line("is src/b.ts"))).toBeInTheDocument();
     expect(failed.queryByRole("alert")).toBeNull();
   });
 

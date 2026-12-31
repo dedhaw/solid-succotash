@@ -920,7 +920,8 @@ command runs on. The code is
 - **Stop** hangs up the whole process group and kills what is left of it
   after 250 ms. It does nothing once the command is over; `404` for an item
   that is no shell command. Deleting the chat stops its command first, and
-  `Core::shutdown()` kills it. `POST /stop` ends the agent only. A daemon
+  `Core::shutdown()` kills it, and `Core::gone()` waits until it is over, also
+  when it was only just being started. `POST /stop` ends the agent only. A daemon
   that is itself killed (`kill -9`) cannot do either.
 - **The agent is told** with the next message: every
   command that has ended since the last one (the latest 10), with its folder,
@@ -1103,7 +1104,15 @@ chat was last saved:
 - When the daemon is told to stop, `Core::shutdown()` calls
   `chat::Service::shutdown()`, which writes what is pending and then writes
   nothing more, so the agents dying with the daemon are not recorded as chats
-  ending. Without that call (a crash, `kill -9`) the last write decides, which
+  ending. From then on it announces nothing and starts no agent, or a client
+  would take the end of a turn for the time to send its next message.
+  `Core::gone()` then waits until the agents have left and the commands started
+  from chats are over, 3 seconds at most. An agent that is asked to leave ends
+  its own commands, but it needs a moment for that: Claude Code 2.1.352 took
+  0.1 to 0.2 s, and 1.6 s with a command that ignored the polite signals. One
+  that has not left after 2 s is killed, and what it was running with it.
+  Gone at once, the daemon left the command running, and after the restart the
+  agent, told to continue, ran it a second time beside the first. Without that call (a crash, `kill -9`) the last write decides, which
   says the same thing unless the daemon saw the
   agent die in its own last moment.
 
@@ -1710,16 +1719,25 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   A change has every file in it: one file as `diff` or `content`; several
   files, a deleted or a moved one as one patch in `json`.
 - **What cannot be shown whole is refused** and a notice says so: a request
-  for a whole folder, for more permissions in general, a form of an MCP
-  server, a question with a secret answer, a change with a field this version does
-  not know, and more than 50 requests at once. A tool of an MCP server is
-  asked about with its input and whatever else is not known.
+  for a whole folder, for more permissions in general, a change with a field
+  this version does not know, and more than 50 requests at once.
+- **A tool of an MCP server** is asked about with its name and input as Codex
+  gave them when the call began (`mcpToolCall`), not as the request has them:
+  Codex passes on what a server writes, and a server can make its own question
+  look like a request of Codex's. A request that does not match a call Codex
+  has just begun, and has not asked about, is the server's own question. It is
+  refused, and a notice names the server. If Codex calls a tool without
+  asking, the server can still ask about that same call in Codex's words, so
+  the card says that the server can have written the request.
+- A file that a change would replace is named. It is looked up on a thread of
+  its own; without an answer in 50 ms the request says that it is not known.
 - **Codex can ask the person to choose** (`item/tool/requestUserInput`), shown
   like a question of Claude Code. Outside its plan mode it does that only with
   the feature `default_mode_request_user_input`, which the daemon switches on
   for the conversation and Codex calls "under development". Codex waits for
   the answer; dismissed, it reads that nothing was answered. A question with a
-  secret answer is refused, since the chat keeps answers.
+  secret answer is refused, since the chat keeps answers, and so is one that
+  is too long or has a field this version does not know.
 - **There is no "Always allow".** What Codex offers for it is a rule that
   reaches further than the chat.
 - An allowed command runs in Codex's sandbox unless the model asked for more

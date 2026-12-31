@@ -89,6 +89,13 @@ impl Core {
         self.agents.chat.shutdown();
         self.terminal.shutdown();
     }
+
+    /// Call after [`Core::shutdown`], before the process ends: waits for the
+    /// agents of the chats to leave, for a few seconds at most, so that their
+    /// commands end with them.
+    pub async fn gone(&self) {
+        self.agents.chat.gone().await;
+    }
 }
 
 #[cfg(test)]

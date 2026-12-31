@@ -35,6 +35,7 @@ mod store;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,10 @@ const MAX_DENY_MESSAGE_CHARS: usize = 2000;
 const MAX_ITEMS: usize = 5000;
 /// How long a stopped agent gets to leave by itself before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long the daemon waits at its end for the agents to leave: their grace,
+/// and time to end what one that had to be killed was running.
+const LEAVE_LIMIT: Duration = Duration::from_secs(3);
+const _: () = assert!(LEAVE_LIMIT.as_millis() > STOP_GRACE.as_millis());
 /// How long output is still read after the process has gone (a child of the
 /// agent can hold the pipe open).
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
@@ -469,6 +474,8 @@ pub struct Service {
 /// What it takes to start a provider's CLI. Shared with the tasks that carry
 /// restored chats on.
 struct Launcher {
+    /// The daemon is going away: no agent is started any more.
+    closing: AtomicBool,
     agents_dir: PathBuf,
     runner: Arc<dyn CommandRunner>,
     adapters: HashMap<String, Arc<dyn ChatAdapter>>,
@@ -483,6 +490,14 @@ struct Agent {
 }
 
 impl Launcher {
+    /// An error once the daemon is going away.
+    fn open(&self) -> Result<()> {
+        match self.closing.load(Ordering::Acquire) {
+            true => Err(Error::other("the app is closing")),
+            false => Ok(()),
+        }
+    }
+
     /// The adapter for a provider, if it can chat. User-defined providers
     /// cannot: nothing says which dialect they speak.
     fn adapter(&self, provider_id: &str, builtin: bool) -> Option<Arc<dyn ChatAdapter>> {
@@ -496,6 +511,7 @@ impl Launcher {
         args: impl Iterator<Item = String>,
         worktree: &str,
     ) -> Result<Agent> {
+        self.open()?;
         let mut command = tokio::process::Command::new(program);
         command
             .args(args)
@@ -792,7 +808,8 @@ struct State {
     /// Something the app has to tell the agent: it goes with the next user
     /// message, after the user's own words, and is not in the transcript.
     note: Option<String>,
-    /// True while a saved chat is put back together: nothing is announced.
+    /// True while a saved chat is put back together, and once the daemon is
+    /// going away: nothing is announced.
     quiet: bool,
     /// Lines for the agent's standard input. `None` once it is closed.
     stdin: Option<mpsc::UnboundedSender<String>>,
@@ -853,6 +870,7 @@ impl Service {
         let agents_dir = ctx.data_dir.join("agents");
         let store = Arc::new(Store::new(agents_dir.join("chats")));
         let launcher = Arc::new(Launcher {
+            closing: AtomicBool::new(false),
             agents_dir,
             runner,
             adapters,
@@ -938,15 +956,38 @@ impl Service {
 
     /// The daemon is going away. Writes every changed chat, then stops
     /// writing for good and asks the agents to leave. What they do from here
-    /// on (they die with the daemon) is not recorded, so a chat that was alive
-    /// is carried on by the next daemon. Does not wait for the agents.
+    /// on is neither recorded nor announced, so a chat that was alive is
+    /// carried on by the next daemon, and no client takes the end of a turn
+    /// for the time to send its next message. No agent is started any more.
+    /// Does not wait for the agents: see [`Service::gone`].
     pub fn shutdown(&self) {
+        self.launcher.closing.store(true, Ordering::Release);
         save_dirty(&self.store, &self.sessions, Save::Last, Instant::now());
         self.commands.save();
         let entries = self.sessions.lock().unwrap().clone();
         for entry in entries {
+            entry.state.lock().unwrap().quiet = true;
             entry.kill_shell();
             entry.ask_to_leave();
+        }
+    }
+
+    /// After [`Service::shutdown`]: waits until the agents have left and the
+    /// commands started from chats are over, [`LEAVE_LIMIT`] at most. An agent
+    /// ends its own commands as it leaves. Taken down with the daemon it
+    /// cannot, and they would run on beside the ones the next daemon's agent
+    /// starts when it is told to continue.
+    pub async fn gone(&self) {
+        let entries = self.sessions.lock().unwrap().clone();
+        // One after the other: all of them were asked already.
+        let all = async {
+            for entry in entries {
+                entry.stop().await;
+                entry.command_gone().await;
+            }
+        };
+        if tokio::time::timeout(LEAVE_LIMIT, all).await.is_err() {
+            tracing::warn!("some agents did not leave in time");
         }
     }
 
@@ -3418,6 +3459,8 @@ fn revive(
     state: &mut State,
     asked: bool,
 ) -> Result<()> {
+    // Not a reason to give the chat up.
+    launcher.open()?;
     let started = launcher.revivable(state).and_then(|prepared| {
         let model = state.session.requested_model.clone();
         launcher
