@@ -371,7 +371,7 @@ describe("TerminalPanel commands", () => {
     expect(command("terminal.new")).toMatchObject({
       title: "New terminal",
       group: "Terminal",
-      shortcut: "Mod+T",
+      shortcut: ["Mod+T", "Ctrl+Shift+`"],
     });
 
     await run("terminal.new");

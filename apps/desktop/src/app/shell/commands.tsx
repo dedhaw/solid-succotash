@@ -2,12 +2,38 @@
 import { NARROW_QUERY, useDrawerStore } from "../../features/mobile/drawer";
 import { featuresIn } from "../../features/registry";
 import { tabKinds } from "../../features/tabKinds";
-import { COMMANDS_PREFIX, type Command, useCommandStore, useCommands } from "../commands";
+import { COMMANDS_PREFIX, type Command, isMac, useCommandStore, useCommands } from "../commands";
 import { useShell } from "../store";
-import { focusedPane, LAYOUT_IDS, LAYOUT_LABELS } from "../workspace/model";
-import { useWorkspace } from "../workspace/store";
+import {
+  focusedPane,
+  focusedTab,
+  LAYOUT_IDS,
+  LAYOUT_LABELS,
+  type TabKind,
+} from "../workspace/model";
+import { selectCanReopen, selectTrayHost, useWorkspace } from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
 import { useTray } from "./useTray";
+import { useTrayFits } from "./useTrayFits";
+
+/**
+ * Kinds whose feature has a "close the tab in front" command of its own on
+ * `Mod+W` ("Close terminal", "Close file", "Close browser tab"). For every
+ * other kind the key belongs to "Close this tab".
+ */
+const OWN_CLOSE_KEY: TabKind[] = ["term", "editor", "browser"];
+
+/** Keys that show a kind's tab. The terminal has VS Code's. */
+const SHOW_KEYS: Partial<Record<TabKind, string[]>> = { term: ["Mod+J", "Ctrl+`"] };
+
+/**
+ * Lets go of the keyboard when it is inside a pane, so the view that comes to
+ * the front can take it: views leave it alone while someone types elsewhere.
+ */
+function releaseFocus(): void {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.closest("[data-pane]")) active.blur();
+}
 
 export function ShellCommands() {
   const tray = useTray();
@@ -17,6 +43,22 @@ export function ShellCommands() {
   const workspaces = useWorkspace((state) => state.workspaces);
   const workspaceId = useWorkspace((state) => state.workspaceId);
   const layout = useWorkspace((state) => state.layout);
+  // The welcome screen covers the panes: nothing on them answers a key.
+  const onStage = useShell((state) => state.activeWorktree !== null || state.welcomeDismissed);
+  const frontKind = useWorkspace((state) => focusedTab(state)?.kind);
+  const tabsInPane = useWorkspace((state) => focusedPane(state)?.tabs.length ?? 0);
+  const paneCount = useWorkspace((state) => state.panes.length);
+  const tabCount = useWorkspace((state) =>
+    state.panes.reduce((sum, pane) => sum + pane.tabs.length, 0),
+  );
+  const canReopen = useWorkspace(selectCanReopen);
+  // A single pane showing a terminal has no tray, but its agent tab would.
+  const trayHost = useWorkspace((state) => selectTrayHost(state) !== undefined);
+  const trayFits = useTrayFits(tray.place ?? "over");
+
+  // `Mod+W`. Outside a Mac that is Control+W, which deletes a word in a shell:
+  // written with `Ctrl` there, the key is left to a terminal that has the focus.
+  const closeKey = isMac() ? "Mod+W" : "Ctrl+W";
 
   const commands: Command[] = [
     {
@@ -100,6 +142,7 @@ export function ShellCommands() {
         id: `shell.show.${feature}`,
         title: `Show ${label}`,
         group: "Workspace",
+        shortcut: SHOW_KEYS[kind],
         keywords: ["tab", "switch", "open"],
         run: () => {
           useShell.getState().dismissWelcome();
@@ -111,6 +154,8 @@ export function ShellCommands() {
       id: "shell.closeTab",
       title: "Close this tab",
       group: "Workspace",
+      // A tab whose feature closes it on this key keeps doing so; this is for the rest.
+      shortcut: !onStage || (frontKind && OWN_CLOSE_KEY.includes(frontKind)) ? undefined : closeKey,
       keywords: ["pane"],
       run: () => {
         const state = useWorkspace.getState();
@@ -118,6 +163,102 @@ export function ShellCommands() {
         if (pane) state.closeTab(pane.id, pane.active);
       },
     },
+    {
+      id: "shell.closeOtherTabs",
+      title: "Close other tabs",
+      group: "Workspace",
+      keywords: ["pane", "others"],
+      enabled: onStage && tabsInPane > 1,
+      run: () => {
+        const state = useWorkspace.getState();
+        const pane = focusedPane(state);
+        if (pane) state.closeOtherTabs(pane.id, pane.active);
+      },
+    },
+    {
+      id: "shell.closeAllTabs",
+      title: "Close all tabs",
+      group: "Workspace",
+      keywords: ["panes", "everything"],
+      enabled: onStage && tabCount > 1,
+      run: () => useWorkspace.getState().closeAllTabs(),
+    },
+    {
+      id: "shell.reopenTab",
+      title: "Reopen closed tab",
+      group: "Workspace",
+      shortcut: "Mod+Shift+T",
+      keywords: ["undo close", "restore", "last"],
+      enabled: canReopen,
+      run: () => {
+        useShell.getState().dismissWelcome();
+        releaseFocus();
+        useWorkspace.getState().reopenClosedTab();
+      },
+    },
+    ...(
+      [
+        ["next", "Next tab", 1, ["Mod+Alt+ArrowRight", "Ctrl+Tab"]],
+        ["previous", "Previous tab", -1, ["Mod+Alt+ArrowLeft", "Ctrl+Shift+Tab"]],
+      ] as const
+    ).map(
+      ([name, title, delta, keys]): Command => ({
+        id: `shell.${name}Tab`,
+        title,
+        group: "Workspace",
+        shortcut: [...keys],
+        keywords: ["switch", "pane", "cycle"],
+        enabled: onStage && tabsInPane > 1,
+        run: () => {
+          releaseFocus();
+          useWorkspace.getState().cycleTab(delta);
+        },
+      }),
+    ),
+    ...(
+      [
+        ["next", "Focus next pane", 1, "Mod+Alt+ArrowDown"],
+        ["previous", "Focus previous pane", -1, "Mod+Alt+ArrowUp"],
+      ] as const
+    ).map(
+      ([name, title, delta, key]): Command => ({
+        id: `shell.${name}Pane`,
+        title,
+        group: "Workspace",
+        shortcut: key,
+        keywords: ["switch", "split", "cycle"],
+        enabled: onStage && paneCount > 1,
+        run: () => {
+          releaseFocus();
+          useWorkspace.getState().cyclePane(delta);
+        },
+      }),
+    ),
+    ...(
+      [
+        ["files", "Show files", "Mod+Shift+E", ["explorer", "tree", "environment", "tray"]],
+        ["changes", "Show changes", "Mod+Shift+G", ["git", "diff", "source control", "tray"]],
+      ] as const
+    ).map(
+      ([page, title, key, keywords]): Command => ({
+        id: `shell.tray.${page}`,
+        title,
+        group: "Workspace",
+        shortcut: key,
+        keywords: [...keywords],
+        enabled: tray.place !== null || trayHost,
+        run: () => {
+          const state = useWorkspace.getState();
+          // No tray beside this tab: the pane's agent or editor tab comes to the front.
+          const host = selectTrayHost(state);
+          const pane = state.panes[0];
+          if (host && pane) state.activateTab(pane.id, host.id);
+          state.setTrayTab(page);
+          // Pushed away, or the window is too small for it to open by itself.
+          if (!(state.trayOpen ?? trayFits)) state.setTrayOpen(trayFits ? null : true);
+        },
+      }),
+    ),
     {
       id: "layout.toggleSplit",
       title: "Split side by side, or back to one pane",

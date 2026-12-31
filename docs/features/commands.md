@@ -83,6 +83,9 @@ a terminal or editor has the focus. The exception is a shortcut written with
 it, because Control keys there belong to the shell and the agent CLIs. Two commands may share a shortcut only if
 at most one is enabled at a time: "close the active tab" is registered by
 Terminal, Editor and Browser, each enabled only while its own tab is showing.
+The shell's "Close this tab" holds the same key for every other kind of tab
+(an agent, a diagram): it gives the key up while one of those three is in
+front.
 
 The keymap is assigned here, so features do not collide:
 
@@ -94,12 +97,18 @@ The keymap is assigned here, so features do not collide:
 | `Mod+Alt+B` | Show or hide the environment | shell |
 | `Mod+1`…`9` | Go to the nth workspace | shell |
 | `Mod+\` | Split side by side, or back to one pane | shell |
+| `Mod+W` | Close this tab, when it is not a terminal, a file or a browser tab (those have their own row below) | shell |
+| `Mod+Shift+T` | Reopen closed tab | shell |
+| `Mod+Alt+ArrowRight` / `Mod+Alt+ArrowLeft`, `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab in the focused pane | shell |
+| `Mod+Alt+ArrowDown` / `Mod+Alt+ArrowUp` | Focus the next / previous pane | shell |
+| `Mod+J`, ``Ctrl+` `` | Show the terminal: the open one, else a new one | shell |
+| `Mod+Shift+E` / `Mod+Shift+G` | Show files / changes in the Environment tray | shell |
 | `Mod+N`, `Ctrl+N` | New agent tab | agents |
 | `Mod+Shift+N` | New window | windows |
 | `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |
 | `Mod+Shift+A` | New agent (a terminal agent, from Settings → Terminal agents) | agents |
 | `Mod+Shift+M` | Change agent mode (while an agent chat is focused; `Shift+Tab` in its text bar does the same) | agents |
-| `Mod+T` | New terminal | terminal |
+| `Mod+T`, ``Ctrl+Shift+` `` | New terminal | terminal |
 | `Mod+W` | Close the active tab | terminal, editor, browser |
 | `Mod+Shift+]` / `Mod+Shift+[` | Next / previous tab | terminal, editor, browser |
 | `Mod+S` | Save file | editor |
@@ -154,4 +163,8 @@ Two limits to know:
 
 - While an embedded browser page has the keyboard focus, only menu items work.
 - `Mod+W` closes a terminal only on a Mac: elsewhere Control+W belongs to the
-  shell.
+  shell. For the same reason the shell's "Close this tab" is written `Ctrl+W`
+  outside a Mac: a terminal that has the focus in another pane keeps the key.
+- The `Ctrl` keys (``Ctrl+` ``, ``Ctrl+Shift+` ``, `Ctrl+Tab`) do nothing
+  while a terminal has the focus. From there use `Mod+J`, `Mod+T` and
+  `Mod+Alt+ArrowRight` / `ArrowLeft`.

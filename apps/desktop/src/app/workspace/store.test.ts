@@ -10,10 +10,13 @@ import {
   leaveRepo,
   leaveWorktree,
   resetWorkspace,
+  selectCanReopen,
   selectSidebarShown,
   selectSolo,
+  selectTrayHost,
   selectTrayPlace,
   selectTrayVisible,
+  setCloseGuard,
   tabWorkspace,
   useWorkspace,
 } from "./store";
@@ -660,5 +663,122 @@ describe("a worktree an agent created", () => {
     );
     expect(workspace().workspaceId).toBe("/code/app-login");
     expect(useShell.getState().activeWorktree).toBe("/code/app-login");
+  });
+});
+
+describe("closed tabs", () => {
+  const refs = () => workspace().panes.map((pane) => pane.tabs.map((tab) => tab.ref ?? tab.kind));
+  const open = (ref: string) => workspace().openTab("browser", { ref, fresh: true });
+  const pane = () => workspace().panes[0];
+  const tabOf = (ref: string) => pane()?.tabs.find((tab) => tab.ref === ref)?.id ?? "";
+
+  beforeEach(() => {
+    workspace().openRepo("r1");
+  });
+
+  it("come back last closed first, where they were", () => {
+    open("one");
+    open("two");
+    workspace().updateTab(tabOf("one"), { title: "One" });
+    expect(selectCanReopen(workspace())).toBe(false);
+    workspace().closeTab(pane()?.id ?? "", tabOf("one"));
+    workspace().closeTab(pane()?.id ?? "", tabOf("two"));
+    expect(refs()).toEqual([["agent"]]);
+    expect(selectCanReopen(workspace())).toBe(true);
+
+    workspace().reopenClosedTab();
+    expect(refs()).toEqual([["agent", "two"]]);
+    workspace().reopenClosedTab();
+    expect(refs()).toEqual([["agent", "one", "two"]]);
+    expect(pane()?.tabs[1]).toMatchObject({ kind: "browser", ref: "one", title: "One" });
+    expect(pane()?.active).toBe(tabOf("one"));
+    expect(selectCanReopen(workspace())).toBe(false);
+    workspace().reopenClosedTab();
+    expect(refs()).toEqual([["agent", "one", "two"]]);
+  });
+
+  it("belong to the repository they were closed in", () => {
+    open("one");
+    workspace().closeTab(pane()?.id ?? "", tabOf("one"));
+    workspace().openRepo("r2");
+    expect(selectCanReopen(workspace())).toBe(false);
+    workspace().reopenClosedTab();
+    expect(refs()).toEqual([["agent"]]);
+    workspace().openRepo("r1");
+    expect(selectCanReopen(workspace())).toBe(true);
+    workspace().reopenClosedTab();
+    expect(refs()).toEqual([["agent", "one"]]);
+  });
+
+  it("do not include a tab its close guard kept open", () => {
+    open("one");
+    setCloseGuard("browser", () => false);
+    try {
+      workspace().closeTab(pane()?.id ?? "", tabOf("one"));
+      expect(refs()).toEqual([["agent", "one"]]);
+      expect(selectCanReopen(workspace())).toBe(false);
+    } finally {
+      setCloseGuard("browser", null);
+    }
+  });
+});
+
+describe("closing several tabs", () => {
+  const refs = () => workspace().panes.map((pane) => pane.tabs.map((tab) => tab.ref ?? tab.kind));
+  const pane = () => workspace().panes[0];
+  const tabOf = (ref: string) => pane()?.tabs.find((tab) => tab.ref === ref)?.id ?? "";
+
+  beforeEach(() => {
+    workspace().openRepo("r1");
+    for (const ref of ["one", "two", "three"]) {
+      workspace().openTab("browser", { ref, fresh: true });
+    }
+  });
+
+  it("closes the other tabs of a pane, and only of that pane", () => {
+    workspace().splitPane(pane()?.id ?? "", "right", tabOf("three"));
+    workspace().closeOtherTabs(pane()?.id ?? "", tabOf("one"));
+    expect(refs()).toEqual([["one"], ["three"]]);
+    expect(workspace().closedTabs.map((closed) => closed.tab.ref ?? closed.tab.kind)).toEqual([
+      "agent",
+      "two",
+    ]);
+  });
+
+  it("closes every tab of every pane, leaving one agent tab", () => {
+    workspace().splitPane(pane()?.id ?? "", "right", tabOf("three"));
+    workspace().closeAllTabs();
+    expect(refs()).toEqual([["agent"]]);
+    expect(workspace().closedTabs).toHaveLength(4);
+  });
+
+  it("leaves a tab its close guard keeps", () => {
+    setCloseGuard("browser", (tab) => tab.ref !== "two");
+    try {
+      workspace().closeOtherTabs(pane()?.id ?? "", tabOf("three"));
+      expect(refs()).toEqual([["two", "three"]]);
+      workspace().closeAllTabs();
+      expect(refs()).toEqual([["two"]]);
+    } finally {
+      setCloseGuard("browser", null);
+    }
+  });
+});
+
+describe("the tab that has the Environment tray", () => {
+  it("is the pane's agent or editor tab, while another kind is in front of it", () => {
+    workspace().openRepo("r1");
+    const agent = workspace().panes[0]?.tabs[0];
+    // The tray is there already.
+    expect(selectTrayHost(workspace())).toBeUndefined();
+    workspace().openTab("term", { fresh: true });
+    expect(selectTrayPlace(workspace())).toBeNull();
+    expect(selectTrayHost(workspace())).toBe(agent);
+    workspace().closeTab(workspace().panes[0]?.id ?? "", agent?.id ?? "");
+    expect(selectTrayHost(workspace())).toBeUndefined();
+  });
+
+  it("is nothing with no repository open", () => {
+    expect(selectTrayHost(workspace())).toBeUndefined();
   });
 });

@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   activateTab,
   activeTab,
+  closedTabOf,
   closeTab,
+  cyclePane,
+  cycleTab,
   focusedTab,
   focusPane,
   initialPanes,
@@ -15,6 +18,8 @@ import {
   openTab,
   type PaneState,
   paneRects,
+  patchTab,
+  reopenTab,
   sanitizePanes,
   setLayout,
   setSplitRatio,
@@ -337,5 +342,139 @@ describe("tab kinds and features", () => {
   it("maps each kind to one feature and back", () => {
     for (const kind of TAB_KINDS) expect(kindOfFeature(KIND_FEATURE[kind])).toBe(kind);
     expect(kindOfFeature("network")).toBeUndefined();
+  });
+});
+
+describe("stepping through tabs and panes", () => {
+  const three = () => {
+    let state = initialPanes();
+    state = openTab(state, "term", { fresh: true });
+    state = openTab(state, "browser", { fresh: true });
+    return state;
+  };
+  const front = (state: PaneState) => focusedTab(state)?.kind;
+
+  it("shows the next and the previous tab of the focused pane, wrapping", () => {
+    let state = three();
+    expect(front(state)).toBe("browser");
+    state = cycleTab(state, 1);
+    expect(front(state)).toBe("agent");
+    state = cycleTab(state, 1);
+    expect(front(state)).toBe("term");
+    state = cycleTab(state, -1);
+    state = cycleTab(state, -1);
+    expect(front(state)).toBe("browser");
+  });
+
+  it("stays in the focused pane, and changes nothing for a pane with one tab", () => {
+    const split = splitPane(three(), three().panes[0]?.id ?? "", "right", "");
+    expect(split.panes).toHaveLength(1);
+    const base = three();
+    const moved = splitPane(base, base.panes[0]?.id ?? "", "right", focusedTab(base)?.id ?? "");
+    const [left, right] = moved.panes;
+    expect(moved.focusedPane).toBe(right?.id);
+    expect(cycleTab(moved, 1)).toBe(moved);
+    const back = cycleTab(focusPane(moved, left?.id ?? ""), 1);
+    expect(back.panes[1]).toBe(moved.panes[1]);
+    expect(front(back)).toBe("agent");
+  });
+
+  it("focuses the next and the previous pane in reading order, wrapping", () => {
+    let state = setLayout(initialPanes(), "cols3");
+    const order = treePanes(state.tree);
+    expect(state.focusedPane).toBe(order[0]);
+    state = cyclePane(state, 1);
+    expect(state.focusedPane).toBe(order[1]);
+    state = cyclePane(cyclePane(state, 1), 1);
+    expect(state.focusedPane).toBe(order[0]);
+    state = cyclePane(state, -1);
+    expect(state.focusedPane).toBe(order[2]);
+    const single = initialPanes();
+    expect(cyclePane(single, 1)).toBe(single);
+  });
+});
+
+describe("bringing a closed tab back", () => {
+  const closeIt = (state: PaneState, tabId: string) => {
+    const paneId = state.panes.find((pane) => pane.tabs.some((tab) => tab.id === tabId))?.id ?? "";
+    const closed = closedTabOf(state, paneId, tabId);
+    return { closed, state: closeTab(state, paneId, tabId) };
+  };
+
+  it("puts it back where it was, with its kind, ref and title", () => {
+    let state = openTab(initialPanes(), "browser", { ref: "http://localhost:5173/" });
+    const browser = focusedTab(state);
+    state = patchTab(state, browser?.id ?? "", { title: "Vite", sub: "localhost" });
+    state = setTabDirty(state, browser?.id ?? "", true);
+    state = openTab(state, "editor", { ref: "/code/app\nsrc/main.ts" });
+    const { closed, state: after } = closeIt(state, browser?.id ?? "");
+    expect(closed).toEqual({
+      tab: { kind: "browser", ref: "http://localhost:5173/", title: "Vite", sub: "localhost" },
+      paneId: state.panes[0]?.id,
+      index: 1,
+    });
+    if (!closed) return;
+    const back = reopenTab(after, closed);
+    expect(kinds(back)).toEqual([["agent", "browser", "editor"]]);
+    expect(focusedTab(back)).toMatchObject(closed.tab);
+    expect(focusedTab(back)?.id).not.toBe(browser?.id);
+    expect(focusedTab(back)?.dirty).toBeUndefined();
+  });
+
+  it("keeps an agent tab's workspace and chat", () => {
+    const state = openTab(initialPanes(), "agent", {
+      ws: "/code/app-login",
+      ref: "c1",
+      fresh: true,
+    });
+    const { closed, state: after } = closeIt(state, focusedTab(state)?.id ?? "");
+    expect(closed?.tab).toEqual({ kind: "agent", ws: "/code/app-login", ref: "c1" });
+    if (!closed) return;
+    expect(focusedTab(reopenTab(after, closed))).toMatchObject({
+      ws: "/code/app-login",
+      ref: "c1",
+    });
+  });
+
+  it("brings a terminal back by name, without the shell that ended with it", () => {
+    let state = openTab(initialPanes(), "term", { ref: "t1" });
+    const term = focusedTab(state);
+    state = patchTab(state, term?.id ?? "", { title: "Terminal 2" });
+    expect(closeIt(state, term?.id ?? "").closed?.tab).toEqual({
+      kind: "term",
+      title: "Terminal 2",
+    });
+  });
+
+  it("has nothing to bring back of an editor tab with no file", () => {
+    const state = openTab(initialPanes(), "editor");
+    expect(closeIt(state, focusedTab(state)?.id ?? "").closed).toBeNull();
+  });
+
+  it("opens in the focused pane when its own pane is gone", () => {
+    let state = setLayout(initialPanes(), "cols2");
+    const [left, right] = state.panes;
+    const term = right?.tabs[0];
+    const closed = closedTabOf(state, right?.id ?? "", term?.id ?? "");
+    state = closeTab(state, right?.id ?? "", term?.id ?? "");
+    expect(state.panes).toHaveLength(1);
+    if (!closed) throw new Error("nothing was remembered");
+    const back = reopenTab(state, closed);
+    expect(kinds(back)).toEqual([["agent", "term"]]);
+    expect(back.focusedPane).toBe(left?.id);
+  });
+
+  it("shows the tab that has the same thing, when one was opened since", () => {
+    const first = openTab(initialPanes(), "editor", { ref: "/code/app\nREADME.md" });
+    const { closed, state } = closeIt(first, focusedTab(first)?.id ?? "");
+    const again = activateTab(
+      openTab(state, "editor", { ref: "/code/app\nREADME.md" }),
+      state.panes[0]?.id ?? "",
+      state.panes[0]?.tabs[0]?.id ?? "",
+    );
+    if (!closed) throw new Error("nothing was remembered");
+    const back = reopenTab(again, closed);
+    expect(kinds(back)).toEqual([["agent", "editor"]]);
+    expect(focusedTab(back)?.kind).toBe("editor");
   });
 });
