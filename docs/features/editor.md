@@ -16,8 +16,12 @@ and a remote one.
 - **One tab per file.** A file opens in an editor tab of its own in a pane
   (from the Environment tray's Files tab, or any feature: see below). Opening
   a file that already has a tab goes to that tab. The tab is named after the
-  file; a file outside the selected worktree also shows the worktree's name
-  (the last segment of its root), in the tab and in the header.
+  file; a file outside the tab's own workspace (the one whose stage holds the
+  tab, see docs/ui-shell.md) also shows the worktree's name (the last segment
+  of its root), in the tab and in the header. The tab's `title` and `sub` are
+  the file's name and its folder, for the sidebar; a name the user typed wins.
+  Unsaved text and untitled buffers stay while another workspace is selected:
+  their tabs are still open, only hidden.
 - A header over the code: the folders and the file name, a status word
   (**Saved**, **Edited**, **Saving…**, **Not saved**, **Updated from disk**)
   and the language. With a lone editor tab the Environment tray shows beside

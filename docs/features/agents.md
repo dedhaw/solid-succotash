@@ -855,8 +855,14 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Which chat**: `tab.ref` holds the chat's id, so the chat survives moving
   or splitting the tab and a reload. If the tab has no chat for its worktree
   (nothing bound, the daemon forgot it, or the tab moved to another
-  workspace), a tab that follows the selection takes the newest chat of that
-  worktree that no other agent tab shows; with none, it is an empty chat. A
+  workspace), a tab with no workspace pinned takes the newest chat of its
+  workspace's worktree that no other agent tab of the same stage shows; with
+  none, it is an empty chat. Each workspace has its own stage (docs/ui-shell.md),
+  and the tab's workspace is the one whose stage holds it, also while that
+  workspace is not the selected one. A chat that belongs in two workspaces
+  (its agent created the second) can show in a tab of each. `showAgentTab`
+  selects the workspace it is given first, so the tab is found or opened in
+  that workspace's stage. A
   tab opened for one workspace (`ws` set: a second agent tab, a split)
   always starts as an empty chat. No error is shown for a chat the
   daemon no longer has. A tab keeps its binding until the daemon's list of

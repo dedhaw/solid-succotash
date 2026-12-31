@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { everyTab, resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { resetDaemon } from "../../lib/daemon";
 import type { CanvasHandle, DiagramCanvasProps } from "./DiagramCanvas";
 import { DiagramsPanel } from "./DiagramsPanel";
@@ -769,5 +769,66 @@ describe("DiagramsPanel without a worktree", () => {
     act(() => useShell.getState().setActiveWorktree(ROOT));
     expect(localStorage.getItem(SCRATCH_KEY)).toBe("x");
     expect(await screen.findByRole("list", { name: "Diagram files" })).toBeInTheDocument();
+  });
+});
+
+/** The view of the tab wherever it is, as the stage draws parked tabs too. */
+function Parked({ id }: { id: string }) {
+  const View = tabKind.View;
+  const tab = useWorkspace((state) => everyTab(state).find((candidate) => candidate.id === id));
+  const shown = useWorkspace((state) =>
+    state.panes.some((pane) => pane.tabs.some((candidate) => candidate.id === id)),
+  );
+  return tab ? <View tab={tab} paneId="p1" visible={shown} focused={shown} /> : null;
+}
+
+describe("a Diagrams tab of a workspace that is not the selected one", () => {
+  const OTHER = "/repo/other";
+  const listed = (path: string, main: boolean) => ({
+    repo: "r1",
+    path,
+    branch: main ? "main" : "feat/other",
+    head: "abc1234def",
+    detached: false,
+    bare: false,
+    locked: false,
+    prunable: false,
+    main,
+    dirty: false,
+  });
+
+  it("keeps its own workspace's diagram, and its ref and name", async () => {
+    const daemon = fakeDaemon({ "auth.excalidraw": scene("auth") });
+    const store = useWorkspace.getState();
+    store.syncDaemon(
+      [
+        {
+          repo: { id: "r1", path: ROOT, name: "wt" },
+          worktrees: [listed(ROOT, true), listed(OTHER, false)],
+          error: null,
+        },
+      ],
+      [],
+    );
+    act(() => useShell.getState().setActiveWorktree(ROOT));
+    act(() => useWorkspace.getState().openTab("draw"));
+    const id = useWorkspace
+      .getState()
+      .panes.flatMap((pane) => pane.tabs)
+      .find((tab) => tab.kind === "draw")?.id;
+    if (!id) throw new Error("no Diagrams tab");
+    render(<Parked id={id} />);
+    expect(await drawing("auth")).toBeInTheDocument();
+    const mine = () => everyTab(useWorkspace.getState()).find((tab) => tab.id === id);
+    expect(mine()).toMatchObject({ ref: "diagrams/auth.excalidraw", title: "auth" });
+    const asked = daemon.sent("GET", "/api/fs/tree").length;
+
+    act(() => useWorkspace.getState().selectWorkspace(OTHER));
+
+    expect(useWorkspace.getState().workspaceId).toBe(OTHER);
+    // Still the same canvas on the same diagram; nothing was asked of the other worktree.
+    expect(await drawing("auth")).toBeInTheDocument();
+    expect(mine()).toMatchObject({ ref: "diagrams/auth.excalidraw", title: "auth" });
+    expect(daemon.sent("GET", "/api/fs/tree")).toHaveLength(asked);
   });
 });

@@ -11,7 +11,9 @@ the same against the embedded daemon and a remote one.
 
 ## What the user gets
 
-One **Diagrams** tab browses every diagram of the selected workspace (the
+One **Diagrams** tab browses every diagram of its workspace (the one whose
+stage holds the tab: it keeps its diagram, mounted and hidden, while another
+workspace is selected; the tab is named after the diagram it shows) (the
 design's tab is labelled "Diagrams", with the list inside it). The layout is
 the clickable prototype's (`design/prototype/js/diagrams.js`, mocks DrawTab,
 DrawConflict, DrawSplit, SoloDraw); the canvas is Excalidraw.

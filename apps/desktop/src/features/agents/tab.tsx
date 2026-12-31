@@ -35,7 +35,8 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
       <span className="st-tab-icon">
         <span className="st-dot" data-status={status} />
       </span>
-      <span className="st-tab-title">{providerName(providers, id)}</span>
+      {/* A name the user typed wins over the harness's. */}
+      <span className="st-tab-title">{tab.name ?? providerName(providers, id)}</span>
     </>
   );
 }
