@@ -1,6 +1,6 @@
-// Top bar (traffic lights, sidebar toggle, repo switcher, layout picker, bell) and window-level overlays (toasts, confirm modal).
+// Top bar (traffic lights, sidebar toggle, repo switcher, bell) and window-level overlays (toasts, confirm modal).
 (function () {
-  const { h, icon, store, actions, sel, data } = WS;
+  const { h, icon, store, actions, sel } = WS;
 
   // Collapse a keyed node out of a list, then remove it.
   function leave(el, ms) {
@@ -44,26 +44,7 @@
         h('button', { type: 'button', class: 'ws-menu-item', role: 'menuitem', onclick: () => actions.closeRepo() }, icon('x', 14), h('span', null, 'Close repository')));
       const centre = h('div', { class: 'tb-centre' }, label, h('div', { class: 'tb-anchor tb-switch-wrap' }, switcher, branch, repoMenu));
 
-      // right: layout picker + bell
-      const layoutBtn = h('button', { type: 'button', class: 'ws-iconbtn tb-layout-btn', 'data-menu': 'layout', 'aria-label': 'Layout', 'aria-haspopup': 'menu', title: 'Layout', onclick: () => actions.toggleMenu('layout') }, icon('layout', 15));
-      const layoutName = h('span', { class: 'tb-layout-name' });
-      const tiles = {};
-      const tileGrid = h('div', { class: 'tb-tiles' }, Object.keys(data.LAYOUTS).map((name) => {
-        const t = h('button', { type: 'button', class: 'tb-tile', role: 'menuitemradio', 'aria-label': data.LAYOUT_LABELS[name], title: data.LAYOUT_LABELS[name],
-          onclick: () => actions.setLayout(name),
-          onpointerenter: () => (layoutName.textContent = data.LAYOUT_LABELS[name]),
-          onfocus: () => (layoutName.textContent = data.LAYOUT_LABELS[name]) },
-          h('span', { class: 'tb-diagram' }, data.LAYOUTS[name].map(([x, y, w, ht]) => h('span', { style: {
-            left: 'calc(' + x * 100 + '% + 1px)', top: 'calc(' + y * 100 + '% + 1px)', width: 'calc(' + w * 100 + '% - 2px)', height: 'calc(' + ht * 100 + '% - 2px)' } }))));
-        tiles[name] = t;
-        return t;
-      }));
-      const currentLabel = () => (layoutName.textContent = data.LAYOUT_LABELS[store.get().layout] || '');
-      tileGrid.addEventListener('pointerleave', currentLabel);
-      tileGrid.addEventListener('focusout', currentLabel);
-      const layoutMenu = h('div', { class: 'ws-menu tb-menu tb-layout-menu', 'data-menu': 'layout', role: 'menu', 'aria-label': 'Layout' },
-        h('div', { class: 'tb-pop-head' }, h('span', { class: 'tb-pop-title' }, 'Layout'), layoutName), tileGrid);
-
+      // right: bell
       const badge = h('span', { class: 'tb-badge', 'aria-hidden': 'true' });
       const bellIcon = h('span', { class: 'tb-bell-icon' }, icon('bell', 15));
       const bell = h('button', { type: 'button', class: 'ws-iconbtn tb-bell', 'data-menu': 'attention', 'aria-label': 'Needs your attention', 'aria-haspopup': 'true', title: 'Needs your attention', onclick: () => actions.toggleMenu('attention') }, bellIcon, badge);
@@ -74,7 +55,6 @@
       const attnMenu = h('div', { class: 'ws-menu tb-menu tb-attn-menu', 'data-menu': 'attention', role: 'dialog', 'aria-label': 'Needs your attention' }, attnHead, attnList, attnEmpty);
 
       const right = h('div', { class: 'tb-right tb-repo-only' },
-        h('div', { class: 'tb-anchor' }, layoutBtn, layoutMenu),
         h('div', { class: 'tb-anchor' }, bell, attnMenu));
 
       root.append(left, centre, right);
@@ -104,9 +84,7 @@
       // ----- menus
       store.watch((s) => (s.repo ? s.menu : null), (menu) => {
         setOpen(repoMenu, switcher, menu === 'repo');
-        setOpen(layoutMenu, layoutBtn, menu === 'layout');
         setOpen(attnMenu, bell, menu === 'attention');
-        if (menu === 'layout') currentLabel();
       });
 
       // ----- repo list
@@ -115,12 +93,6 @@
         repoList.replaceChildren(...repos.map((r) => h('button', { type: 'button', class: 'ws-menu-item tb-repo-item', role: 'menuitemradio', 'aria-checked': String(r.name === repo), onclick: () => actions.openRepo(r.name) },
           h('span', { class: 'tb-repo-text' }, h('span', { class: 'tb-repo-name' }, r.name), h('span', { class: 'tb-repo-path ws-mono' }, r.path)),
           h('span', { class: 'tb-check' }, r.name === repo ? icon('check', 14) : null))));
-      });
-
-      // ----- layout tiles
-      store.watch((s) => s.layout, (layout) => {
-        for (const name in tiles) tiles[name].setAttribute('aria-checked', String(name === layout));
-        currentLabel();
       });
 
       // ----- bell + attention list

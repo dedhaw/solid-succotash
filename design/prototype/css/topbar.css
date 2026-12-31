@@ -50,17 +50,6 @@
 .tb-repo-path { overflow: hidden; color: var(--faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .tb-check { display: grid; place-items: center; width: 14px; color: var(--accent); }
 
-/* layout menu */
-.tb-layout-menu { right: -34px; min-width: 0; padding: 8px; border-radius: 16px; transform-origin: top right; }
-.tb-layout-name { color: var(--faint); font-size: 11.5px; white-space: nowrap; }
-.tb-tiles { display: grid; grid-template-columns: repeat(4, auto); gap: 4px; }
-.tb-tile { display: grid; place-items: center; padding: 9px 10px; border: 0; border-radius: 10px; background: none; color: var(--dim); transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) ease; }
-.tb-tile:hover { background: var(--hover); color: var(--muted); }
-.tb-tile:active { transform: scale(0.95); }
-.tb-tile[aria-checked="true"] { background: var(--hover); color: var(--accent); }
-.tb-diagram { position: relative; display: block; width: 44px; height: 30px; }
-.tb-diagram span { position: absolute; border-radius: 3.5px; background: currentColor; opacity: 0.85; }
-
 /* ---------- bell ---------- */
 .tb-bell { position: relative; }
 .tb-bell-icon { display: grid; place-items: center; transform-origin: 50% 15%; }
