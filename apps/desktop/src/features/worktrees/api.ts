@@ -27,7 +27,7 @@ export interface Worktree {
   prunable: boolean;
   /** The repository's main worktree, which cannot be removed. */
   main: boolean;
-  /** Uncommitted or untracked changes. */
+  /** Uncommitted or untracked changes. Always false in a list asked for without them. */
   dirty: boolean;
   /**
    * False for a worktree that is not a workspace of the app: one neither the
@@ -158,8 +158,14 @@ export interface Activity {
 
 export const NO_ACTIVITY: Activity = { agents: {}, terminals: [] };
 
-export function listWorktrees(signal?: AbortSignal): Promise<RepoWorktrees[]> {
-  return api<RepoWorktrees[]>("/api/worktrees", { signal });
+/**
+ * Every repository with its worktrees. `dirty: false` leaves out the look for
+ * uncommitted changes (`Worktree.dirty` is then always false), which is a
+ * `git status` in every worktree: only the Worktrees page shows it. A daemon
+ * from before the option looks anyway.
+ */
+export function listWorktrees(options: { dirty?: false } = {}): Promise<RepoWorktrees[]> {
+  return api<RepoWorktrees[]>("/api/worktrees", { query: { dirty: options.dirty } });
 }
 
 /**

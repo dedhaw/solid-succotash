@@ -104,6 +104,7 @@ async fn an_agent_that_succeeds_notifies_with_provider_and_worktree() {
     assert_eq!(history.unread, 1);
     let stored = &history.notifications[0];
     assert_eq!(stored.id, event.id);
+    assert_eq!(stored.provider.as_deref(), Some("claude"));
     assert!(!stored.read);
     assert!(stored.ts_ms > 0);
 }

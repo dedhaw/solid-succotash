@@ -1,9 +1,11 @@
 /**
  * The top bar's centre: "Workspace" with no repository; otherwise the open
  * repository's name with a menu to switch, and "/ branch" beside it while the
- * sidebar is closed. The menu lists every repository the daemon knows: the
- * one on screen is ticked, the others that are open carry a dot. "Close
- * repository" goes to the open one used before it, else the welcome screen.
+ * sidebar is closed. The menu lists the open repositories, the one on screen
+ * ticked. "Close repository" takes that one off the list and goes to the open
+ * one used before it, else the welcome screen. The daemon still knows a closed
+ * one: typing part of its name in the path field finds it.
+ * Settings has the bar's centre to itself: both are away while it is open.
  *
  * Label and switcher are both always in the DOM (the hidden one inert), so
  * they cross-slide when a repository opens or closes; the menu stays mounted
@@ -21,8 +23,10 @@ import {
 import { formatShortcut } from "../../app/commands";
 import { CheckIcon, UpDownIcon, XIcon } from "../../app/icons/ws";
 import { useDismiss } from "../../app/shell/useDismiss";
+import { useShell } from "../../app/store";
 import {
   type RepoRef,
+  samePath,
   selectSidebarShown,
   useSelectedWorkspace,
   useWorkspace,
@@ -101,12 +105,26 @@ function useBranchSwap(branch: string | null, visible: boolean) {
   return { name: shown ?? branch ?? "", swapping };
 }
 
-/** A path field that registers and opens a repository on the daemon's machine. */
-function OpenByPath({ onOpened }: { onOpened: () => void }) {
+/** How many closed repositories the path field offers at once. */
+const FOUND_MAX = 5;
+
+/**
+ * A path field that registers and opens a repository on the daemon's machine.
+ * Repositories the daemon knows that are not open (`closed`) are offered once
+ * what is typed is part of their name or path.
+ */
+function OpenByPath({ closed, onOpened }: { closed: RepoRef[]; onOpened: () => void }) {
+  const openRepo = useWorkspace((state) => state.openRepo);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorId = useId();
+  const typed = path.trim().toLowerCase();
+  const found = typed
+    ? closed
+        .filter((repo) => `${repo.name}\n${repo.path}`.toLowerCase().includes(typed))
+        .slice(0, FOUND_MAX)
+    : [];
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -137,6 +155,20 @@ function OpenByPath({ onOpened }: { onOpened: () => void }) {
         autoCapitalize="off"
         autoCorrect="off"
       />
+      {found.map((repo) => (
+        <button
+          key={repo.id}
+          type="button"
+          role="menuitem"
+          className="ws-menu-item tb-repo-item"
+          onClick={() => {
+            onOpened();
+            openRepo(repo.id);
+          }}
+        >
+          <RepoText repo={repo} />
+        </button>
+      ))}
       {busy ? <Loader size="inline" label="Opening…" className="tb-path-busy" /> : null}
       {error ? (
         <p className="tb-path-error" id={errorId} role="alert">
@@ -147,8 +179,18 @@ function OpenByPath({ onOpened }: { onOpened: () => void }) {
   );
 }
 
+function RepoText({ repo }: { repo: RepoRef }) {
+  return (
+    <span className="tb-repo-text">
+      <span className="tb-repo-name">{repo.name}</span>
+      <span className="tb-repo-path ws-mono">{repo.path}</span>
+    </span>
+  );
+}
+
 interface MenuProps {
   repo: RepoRef;
+  /** Every repository the daemon knows, open or not. */
   repos: RepoRef[];
   open: boolean;
   /** Put the keyboard in the path field (Mod+O) instead of on the open repository. */
@@ -162,6 +204,8 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
   const openRepos = useWorkspace((state) => state.openRepos);
   const menu = useRef<HTMLDivElement>(null);
   const picker = canPickFolder();
+  const isOpen = (candidate: RepoRef) =>
+    candidate.id === repo.id || openRepos.some((path) => samePath(path, candidate.path));
 
   // Opening puts the keyboard in the menu: on the path field when that was
   // asked for, else on the open repository's row.
@@ -208,30 +252,21 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
       onKeyDown={onKeyDown}
     >
       <div className="tb-repo-list">
-        {repos.map((candidate) => (
+        {repos.filter(isOpen).map((candidate) => (
           <button
             key={candidate.id}
             type="button"
             role="menuitemradio"
             aria-checked={candidate.id === repo.id}
             className="ws-menu-item tb-repo-item"
-            data-open={openRepos.includes(candidate.path) ? "true" : undefined}
             onClick={() => {
               close(true);
               openRepo(candidate.id);
             }}
           >
-            <span className="tb-repo-text">
-              <span className="tb-repo-name">{candidate.name}</span>
-              <span className="tb-repo-path ws-mono">{candidate.path}</span>
-            </span>
+            <RepoText repo={candidate} />
             <span className="tb-check">
-              {candidate.id === repo.id ? (
-                <CheckIcon size={14} />
-              ) : openRepos.includes(candidate.path) ? (
-                // Open, with its tabs and last workspace, a switch away.
-                <span className="tb-open-dot" title="Open" />
-              ) : null}
+              {candidate.id === repo.id ? <CheckIcon size={14} /> : null}
             </span>
           </button>
         ))}
@@ -254,7 +289,10 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
           </span>
         </button>
       ) : (
-        <OpenByPath onOpened={() => close(true)} />
+        <OpenByPath
+          closed={repos.filter((candidate) => !isOpen(candidate))}
+          onOpened={() => close(true)}
+        />
       )}
       <button
         type="button"
@@ -279,12 +317,13 @@ export function RepoSwitcher() {
   const workspace = useSelectedWorkspace();
   const prompt = useRepoPrompt((state) => state.open);
   const setPrompt = useRepoPrompt((state) => state.setOpen);
+  const inSettings = useShell((state) => state.settings !== null);
   const [menu, setMenu] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
 
   // Mod+O with a repository open and no folder dialog: the menu, with its path field.
-  const open = repo !== null && (menu || prompt);
+  const open = repo !== null && !inSettings && (menu || prompt);
   const close = (refocus = false) => {
     // Hand the keyboard back before the menu goes inert, or focus is lost.
     if (refocus && wrap.current?.contains(document.activeElement)) {
@@ -293,6 +332,13 @@ export function RepoSwitcher() {
     setMenu(false);
     setPrompt(false);
   };
+  // Settings opened by key over the menu: closed for good, not just for now.
+  // With no repository the prompt is the welcome screen's, which keeps it.
+  useEffect(() => {
+    if (!inSettings) return;
+    setMenu(false);
+    if (useWorkspace.getState().repo) setPrompt(false);
+  }, [inSettings, setPrompt]);
   useDismiss(open, () => close(true), wrap);
   const menuPresent = useLinger(open, MENU_LEAVE_MS);
 
@@ -304,14 +350,14 @@ export function RepoSwitcher() {
 
   return (
     <>
-      <span className="tb-label" aria-hidden={repo !== null}>
+      <span className="tb-label" aria-hidden={repo !== null || inSettings}>
         Workspace
       </span>
       <div
         className="tb-anchor tb-switch-wrap"
         ref={wrap}
-        aria-hidden={repo === null}
-        inert={repo === null}
+        aria-hidden={repo === null || inSettings}
+        inert={repo === null || inSettings}
       >
         <button
           type="button"

@@ -121,6 +121,8 @@
 /* The row of tabs is anchored to the strip's bottom edge, so it rises with
    the strip when a pane goes from solo to tabbed. */
 .st-strip {
+  /* A tab's label drops parts by the room its strip has (features/agents/agent.css). */
+  container: strip / inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -237,6 +239,11 @@
   color: var(--text-soft);
 }
 
+/* With its worktree's chip a tab needs more to say who it is. */
+.st-tab:has(.st-tab-wt):not(.st-active, [data-anim]) {
+  min-width: 156px;
+}
+
 .st-tab.st-active {
   gap: 8px;
   /* The tab in use keeps its whole label while the others give way, up to
@@ -330,6 +337,24 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The worktree a tab works in, while its workspace holds several. */
+.st-tab-wt {
+  flex: 0 100000 auto;
+  min-width: 52px;
+  max-width: 12ch;
+  padding: 1px 6px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The field a tab's name is typed in (double-click, F2). */

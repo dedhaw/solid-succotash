@@ -331,9 +331,9 @@ export function focusPane(state: PaneState, paneId: string): PaneState {
 }
 
 /** What a feature may change about one of its tabs once it is open. */
-export type TabPatch = Partial<Pick<Tab, "ref" | "title" | "sub">>;
+export type TabPatch = Partial<Pick<Tab, "ref" | "title" | "sub" | "wt">>;
 
-/** Changes a tab's `ref`, `title` or `sub` in place. The tab keeps its id, so its view is not remounted. */
+/** Changes a tab's `ref`, `title`, `sub` or `wt` in place. The tab keeps its id, so its view is not remounted. */
 export function patchTab(state: PaneState, tabId: string, patch: TabPatch): PaneState {
   const hit = findTab(state, (tab) => tab.id === tabId);
   if (!hit) return state;

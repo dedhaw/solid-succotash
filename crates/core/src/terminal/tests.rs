@@ -450,6 +450,18 @@ async fn a_client_that_falls_behind_the_scrollback_is_reset_instead_of_given_a_g
 }
 
 #[tokio::test]
+async fn a_client_gets_the_modes_a_program_set_long_ago() {
+    let mut fx = fixture();
+    // Bracketed paste and mouse reports once, then more than the scrollback.
+    let script = "printf '\\033[?2004h\\033[?1003h'; seq 1 80000";
+    let created = fx.service.create(fx.sh(script)).unwrap();
+    assert_eq!(fx.exit_code(&created.id).await, Some(0));
+    let replay = fx.service.attach(&created.id).unwrap().scrollback;
+    let start = String::from_utf8_lossy(&replay[..32]).into_owned();
+    assert!(start.starts_with("\x1b[?1003h\x1b[?2004h"), "{start:?}");
+}
+
+#[tokio::test]
 async fn remove_kills_the_process_and_forgets_the_terminal() {
     let mut fx = fixture();
     let created = fx
@@ -1262,6 +1274,11 @@ fn the_restored_note_follows_old_output_once() {
     let text = String::from_utf8_lossy(&once).into_owned();
     assert!(text.starts_with("old"), "{text:?}");
     assert!(text.ends_with(&format!("\r\n{line}")), "{text:?}");
+    // Leaving an alternate screen that is not on would move the cursor to the
+    // top, and the line and the prompt would be written over the old output.
+    assert!(!text.contains("1049"), "{text:?}");
+    let cut_off = with_note(b"\x1b[?1049h~".to_vec(), note, false);
+    assert!(String::from_utf8_lossy(&cut_off).contains("~\x1b[0m\x1b[?1049l\r\n"));
     // Restarted again before the new process printed anything.
     assert_eq!(with_note(once.clone(), note, false), once);
     assert_eq!(with_note(once.clone(), note, true), once);

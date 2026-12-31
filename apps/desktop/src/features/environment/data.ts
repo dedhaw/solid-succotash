@@ -1,6 +1,6 @@
 /**
- * What the Environment tray shows, kept current: the changes of the selected
- * worktree, and the daemon's agents (chat sessions, terminal sessions and the
+ * What the Environment tray shows, kept current: the changes of the tray's
+ * worktree (`trayWorktree`: the focused tab's), and the daemon's agents (chat sessions, terminal sessions and the
  * providers' names). One feed, mounted by the tray, fills a small store that
  * the three tabs and the Agents badge read.
  *
@@ -10,13 +10,16 @@
  */
 import { useEffect } from "react";
 import { create } from "zustand";
+import { focusedTab } from "../../app/workspace/model";
 import {
   agentsOf,
+  homeOf,
   samePath,
   selectWorkspace,
-  useSelectedWorkspace,
+  tabRoot,
   useWorkspace,
   type Workspace,
+  type WorkspaceState,
 } from "../../app/workspace/store";
 import { subscribe } from "../../lib/events";
 import { fetchProviders, fetchSessions } from "../agents/api";
@@ -136,6 +139,11 @@ export interface AgentRow {
   subs: SubRow[];
   /** The oldest permission request nobody answered yet. */
   pending: PendingPermission | null;
+  /**
+   * Branch of the worktree the agent works in (its home), while its
+   * workspace holds more than one; else null.
+   */
+  worktree: string | null;
 }
 
 /**
@@ -148,12 +156,19 @@ export interface AgentRow {
  */
 export function agentRows(
   state: Pick<EnvState, "chats" | "sessions" | "providers">,
-  workspace: Pick<Workspace, "path" | "draft">,
+  workspace: Pick<Workspace, "path" | "draft"> & Partial<Pick<Workspace, "worktrees">>,
   /** Ids of the chats and terminal agents an open agent tab shows: those are listed even when ended. */
   open?: ReadonlySet<string>,
 ): AgentRow[] {
   const own = agentsOf(workspace, state);
   const name = (provider: string) => state.providers[provider] ?? provider;
+  const several = workspace.worktrees !== undefined && workspace.worktrees.length > 1;
+  /** The branch of an agent's home among the workspace's worktrees. */
+  const branchOf = (agent: Parameters<typeof homeOf>[0]): string | null => {
+    if (!several) return null;
+    const home = homeOf(agent);
+    return workspace.worktrees?.find((each) => samePath(each.path, home))?.branch ?? null;
+  };
   // Only the agents of now: an ended chat is history (the agent tab's /resume
   // list has it), unless a tab still shows it.
   const current = own.chats.filter(
@@ -182,6 +197,7 @@ export function agentRows(
       status: sub.status === "running" ? "working" : "done",
     })),
     pending: chat.pending?.[0] ?? null,
+    worktree: branchOf(chat),
   }));
   const running = own.sessions.filter(
     (session) => session.status === "running" || open?.has(session.id) === true,
@@ -197,6 +213,7 @@ export function agentRows(
       session.status === "running" ? "working" : session.status === "failed" ? "failed" : "done",
     subs: [],
     pending: null,
+    worktree: branchOf(session),
   }));
   return [...chats, ...terminals];
 }
@@ -213,11 +230,29 @@ function isBusy(): boolean {
 }
 
 /**
+ * The worktree the Files and Changes tabs show: the one the focused tab works
+ * in (`tabRoot`), while it is one of the selected workspace's; else the
+ * workspace's current one. Null with no workspace selected.
+ */
+export function trayWorktree(state: WorkspaceState): string | null {
+  const workspace = selectWorkspace(state);
+  if (!workspace) return null;
+  const tab = focusedTab(state);
+  if (!tab || workspace.draft || workspace.worktrees.length < 2) return workspace.path;
+  const root = tabRoot(state, tab);
+  const own = workspace.worktrees.find((each) => root !== null && samePath(each.path, root));
+  return own?.path ?? workspace.path;
+}
+
+/** `trayWorktree`, kept current. */
+export const useTrayWorktree = (): string | null => useWorkspace(trayWorktree);
+
+/**
  * Keeps the store current. `shown`: the tray is on screen, which is when the
- * changes of the selected worktree are worth asking for.
+ * changes of the tray's worktree are worth asking for.
  */
 export function useEnvFeed(shown: boolean): void {
-  const worktree = useSelectedWorkspace()?.path ?? null;
+  const worktree = useTrayWorktree();
 
   // Agents: cheap (one event stream), and the badge needs them at any time.
   useEffect(() => {

@@ -96,8 +96,8 @@ The keymap is assigned here, so features do not collide:
 |---|---|---|
 | `Mod+Shift+P`, `Mod+K` | Show all commands | shell |
 | `Mod+,` | Open settings | shell |
-| `Mod+B` | Show or hide the sidebar | shell |
-| `Mod+Alt+B` | Show or hide the environment | shell |
+| `Mod+B` | Show or hide the sidebar (not while Settings is open) | shell |
+| `Mod+Alt+B` | Show or hide the environment (not while Settings is open) | shell |
 | `Mod+1`…`9` | Go to the nth workspace | shell |
 | `Mod+\` | Split side by side, or back to one pane | shell |
 | `Mod+W` | Close this tab, when it is not a terminal, a file or a browser tab (those have their own row below) | shell |
@@ -105,7 +105,7 @@ The keymap is assigned here, so features do not collide:
 | `Mod+Alt+ArrowRight` / `Mod+Alt+ArrowLeft`, `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab in the focused pane | shell |
 | `Mod+Alt+ArrowDown` / `Mod+Alt+ArrowUp` | Focus the next / previous pane | shell |
 | `Mod+J`, ``Ctrl+` `` | Show the terminal: the open one, else a new one | shell |
-| `Mod+Shift+E` / `Mod+Shift+G` | Show files / changes in the Environment tray | shell |
+| `Mod+Shift+E` / `Mod+Shift+G` | Show files / changes in the Environment tray (not while Settings is open) | shell |
 | `Mod+N`, `Ctrl+N` | New agent tab | agents |
 | `Mod+Shift+N` | New window | windows |
 | `Mod+O` | Open a repository | shell (and "Add repository" while Settings → Worktrees is open) |

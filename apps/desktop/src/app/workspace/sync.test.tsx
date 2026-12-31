@@ -275,6 +275,16 @@ describe("a worktree that is gone", () => {
     expect(store().repo).toEqual({ id: "r1", path: "/code/app", name: "app" });
   });
 
+  it("asks for the list without the slow look for uncommitted changes, which it does not show", async () => {
+    await openWindow();
+    const lists = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => new URL(String(input)))
+      .filter((url) => url.pathname === "/api/worktrees");
+    expect(lists.length).toBeGreaterThan(0);
+    for (const url of lists) expect(url.searchParams.get("dirty")).toBe("false");
+  });
+
   it("selected at launch and no longer listed, gives way to what is open, else to welcome", async () => {
     useShell.setState({ activeWorktree: "/code/app-gone" });
     render(<Window />);
@@ -795,6 +805,152 @@ describe("the agent in front moving into a worktree it created", () => {
       expect(store().workspaceId).toBe("/code/app-login");
       await waitFor(() => expect(staying()).toEqual({}));
     });
+  });
+});
+
+describe("an agent's worktree joining the workspace it is in", () => {
+  const DOCS = worktree("/code/app-docs", "docs");
+  /** The app repository as a daemon that keeps workspaces lists it. */
+  const grouped = (...groups: [string, Worktree[]][]): RepoWorktrees => ({
+    ...app(...groups.flatMap(([, members]) => members)),
+    worktrees: groups.flatMap(([id, members]) =>
+      members.map((member) => ({ ...member, workspace: id })),
+    ),
+    workspaces: groups.map(([id, members], at) => ({
+      id,
+      name: null,
+      worktrees: members.map((member) => member.path),
+      created_ms: at,
+    })),
+  });
+  const settled = async () => {
+    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
+    vi.useRealTimers();
+  };
+  const group = () => store().workspaces.find((each) => each.id === "ws_l");
+  /** The chat `c1` made fix/cart for itself, which joined its workspace `ws_l`. */
+  const toCart = () => ({
+    ...moving(byChat("/code/app-cart", "fix/cart", "/code/app-login"), "/code/app-login"),
+    workspace: "ws_l",
+  });
+  const chatMoves = (event: ReturnType<typeof toCart>) => {
+    knowChat(chatIn("/code/app-login", event.path));
+    emit("agents", "worktree_spawned", event);
+  };
+
+  /** A window on the workspace of feat/login, whose agent tab in front shows the chat `c1`. */
+  async function watchChat() {
+    listed = [grouped(["main:r1", [MAIN]], ["ws_l", [LOGIN]])];
+    render(<Window />);
+    await waitFor(() => expect(store().repos).toHaveLength(1));
+    act(() => {
+      store().openRepo("r1");
+      store().selectWorkspace("ws_l");
+    });
+    knowChat(chatIn("/code/app-login"));
+    act(() => store().updateTab(agentTab().id, { ref: "c1" }));
+  }
+
+  it("makes the new worktree current when the person watches the agent; nothing to show", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    listed = [grouped(["main:r1", [MAIN]], ["ws_l", [LOGIN, CART]])];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+    expect(useOverlays.getState().toasts).toEqual([]);
+
+    await settled();
+    await waitFor(() => expect(group()?.path).toBe("/code/app-cart"));
+    expect(store().workspaceId).toBe("ws_l");
+    expect(useShell.getState().activeWorktree).toBe("/code/app-cart");
+    // The same tab, on the same stage, working in the agent's new worktree.
+    expect(focusedTab(store())).toMatchObject({ id, ref: "c1", wt: "/code/app-cart" });
+    expect(group()?.worktrees.map((each) => each.path)).toEqual([
+      "/code/app-login",
+      "/code/app-cart",
+    ]);
+    expect(await screen.findByText("Claude Code added fix/cart to feat/login")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
+    expect(staying()).toEqual({});
+  });
+
+  it("leaves the current worktree when another tab is in front; the agent's tab follows its chat", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    act(() => store().openTab("term"));
+    listed = [grouped(["main:r1", [MAIN]], ["ws_l", [LOGIN, CART]])];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+
+    await settled();
+    expect(await screen.findByText("Claude Code added fix/cart to feat/login")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
+    expect(group()?.path).toBe("/code/app-login");
+    expect(focusedTab(store())).toMatchObject({ kind: "term" });
+    expect(tabs().find((tab) => tab.id === id)).toMatchObject({ ref: "c1", wt: "/code/app-cart" });
+  });
+
+  it("offers Show when the workspace it joined is not the selected one", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    act(() => store().selectWorkspace("main:r1"));
+    listed = [grouped(["main:r1", [MAIN]], ["ws_l", [LOGIN, CART]])];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+
+    await settled();
+    expect(await showButton()).toBeInTheDocument();
+    expect(screen.getByText("Claude Code opened fix/cart")).toBeInTheDocument();
+    expect(store().workspaceId).toBe("main:r1");
+    expect(stageTabs("ws_l").find((tab) => tab.id === id)).toMatchObject({
+      wt: "/code/app-cart",
+    });
+
+    // Show: the workspace, with the new worktree current and the agent's tab in front.
+    await userEvent.click(screen.getByRole("button", { name: "Show" }));
+    await waitFor(() => expect(store().workspaceId).toBe("ws_l"));
+    expect(group()?.path).toBe("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ id, ref: "c1" });
+  });
+
+  it("a swarm within the wait is said, and nothing moves", async () => {
+    await watchChat();
+    const id = agentTab().id;
+    listed = [grouped(["main:r1", [MAIN]], ["ws_l", [LOGIN, CART, DOCS]])];
+    vi.useFakeTimers();
+    chatMoves(toCart());
+    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS / 2));
+    knowChat(chatIn("/code/app-login", "/code/app-login"));
+    emit("agents", "worktree_spawned", {
+      ...byChat("/code/app-docs", "docs", "/code/app-login"),
+      moved: false,
+      from: "/code/app-login",
+      workspace: "ws_l",
+    });
+
+    await settled();
+    expect(await screen.findByText("Claude Code added fix/cart to feat/login")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code added docs to feat/login")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
+    expect(group()?.path).toBe("/code/app-login");
+    expect(tabs().find((tab) => tab.id === id)?.wt).not.toBe("/code/app-cart");
+    await waitFor(() => expect(staying()).toEqual({}));
+  });
+
+  it("an agent in main starting a workspace of its own is offered with Show", async () => {
+    await watchChat();
+    act(() => store().selectWorkspace("main:r1"));
+    listed = [grouped(["main:r1", [MAIN]], ["ws_l", [LOGIN]], ["ws_n", [DOCS]])];
+    emit("agents", "worktree_spawned", {
+      ...byChat("/code/app-docs", "docs", "/code/app"),
+      agent: { kind: "chat", id: "c2", provider: "claude", worktree: "/code/app" },
+      moved: false,
+      from: "/code/app",
+      workspace: "ws_n",
+    });
+    expect(await showButton()).toBeInTheDocument();
+    expect(screen.getByText("Claude Code opened docs")).toBeInTheDocument();
+    expect(store().workspaceId).toBe("main:r1");
   });
 });
 

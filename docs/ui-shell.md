@@ -332,7 +332,16 @@ screen only when no repository is open**:
 - **Close repository** (the switcher, the `shell.welcome` command): the
   repository leaves the open set, and the open repository used before it
   shows in the workspace last selected there. With none left, the welcome
-  screen; the next launch then starts there too.
+  screen; the next launch then starts there too. The closed one is out of
+  the switcher's menu, and no refresh, reconnect or relaunch puts it back:
+  the menu lists the open set, not what the daemon knows. **Closing is only
+  about the window.** The daemon keeps the repository and its workspaces,
+  nothing on disk changes, and nothing running in it stops: its agents and
+  terminals go on, and the bell still says when one of them needs a person.
+  It opens again by its path or folder, from the welcome screen's list, with
+  the palette's "Open repository: <name>", or by going to one of its agents,
+  and has its workspaces and tabs again. To take a repository off the daemon's
+  list, use the x on the Worktrees settings page.
 - **The repository on screen is removed from the daemon, or has no worktree
   left to show**: as Close repository.
 - **Switching to an open repository** (`openRepo`) returns to the workspace
@@ -386,10 +395,28 @@ is on screen or the daemon refused it; the shell draws the stage loader,
 
 `useWorkspaceSync` handles `agents`/`worktree_spawned` in each workspace
 window, by that window's own selection. The payload is `{ repo, path, branch,
-agent: { kind, id, provider, worktree }, moved, from }`: `moved` says this
-made `path` the agent's home, `from` is its home just before. An older daemon
-sends neither: nothing moved.
+agent: { kind, id, provider, worktree }, moved, from, workspace }`: `moved`
+says this made `path` the agent's home, `from` is its home just before,
+`workspace` the id of the workspace the new worktree joined (the agent's
+own; for an agent in main, a new one), empty when the daemon does not say.
+An older daemon sends none of them: nothing moved, and each worktree is a
+workspace of its own.
 
+- **It joined the selected workspace** (`workspace`, else the workspace the
+  lists put it in, is the selected one): it is already on screen there, so
+  the toast is "<Harness> added <branch> to <workspace name>", with no Show,
+  whether or not the agent moved. If the agent moved into it, after
+  `SPAWN_SETTLE_MS` the agent's tabs on that stage work in the new worktree
+  (`followAgentHome`, features/agents/show.ts, sets their `wt`: the chat's
+  home), and if the person was focused on the agent (the rule below) and
+  still is, the new worktree becomes the workspace's current one
+  (`setCurrentWorktree`). Several within the wait (a swarm): each its toast,
+  nothing moves and nothing becomes current. The same agent tabs follow
+  their chat into the new worktree when the workspace it joined is not
+  selected, and there the toast is the one below, with Show (which selects
+  the workspace with that worktree current).
+- **Otherwise** (it started a workspace of its own, or joined one that is
+  not selected), the rules below hold.
 - The new workspace's row appears, marked as opened by that agent.
 - **The agent moved there** (`moved`): it is listed in the new workspace at
   once and no longer in `from`, without waiting for the lists (`agentMoved`
@@ -561,7 +588,7 @@ interface TabKindDef {
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name + the chat's title when it says more than the harness (`.ag-tab-chat`: dimmer, cut with an ellipsis, and the first to give way when the strip is narrow; the label's tooltip is "<harness>: <title>"), and the model menu's button ("Change model") on the tab in front. The sidebar's Agents rows show the same dot, name and title. `/resume` in the text bar (or the command "Show chat history") lists the workspace's chats to open, rename or delete one, and `/rename <title>` renames the tab's chat. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the model's name, or the harness's name when the model is its default; it opens the same menu when the tab is alone. The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + the agent's mark + harness name, on the tab in front the model it is on (`runningModel`: what its CLI reports; what was asked for until then; else `Default`) and the model menu's button ("Change model") right after it, then the chat's title when it says more than the harness (`.ag-tab-chat`: plain text, dimmer). In a narrow strip the title gives way first, then the worktree chip, then the model, each with an ellipsis; under 340px the title and the chip go, under 260px the mark stands for the harness (a name the user typed stays, and the model goes), and under 170px the status, the mark and the arrow are left. The tooltip has it all: "<harness>: <title>", the model and the worktree. The sidebar's Agents rows show the same dot, name and title. `/resume` in the text bar (or the command "Show chat history") lists the workspace's chats to open, rename or delete one, and `/rename <title>` renames the tab's chat. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the same mark, harness and model as the tab; it opens the same menu when the tab is alone. The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell in its own workspace's worktree and sets `ref`. It keeps `title` and `sub` current with `updateTab`, parked or not: the foreground command and the folder ("npm run dev" / "app"), or the folder and the shell at a prompt ("app" / "zsh"). Closing the tab, or its workspace going away, ends the shell; selecting another workspace does not. Find a terminal's tab with `openTerminalTab(id)`, which looks in every stage. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its document title (its host until the page has said one) and `sub` its host (`localhost:3000`); all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses its workspace's diagrams (list, header, banner, zoom strip around Excalidraw): the workspace whose stage holds the tab, so a hidden tab does not follow the selection. `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, and `title` that diagram's name, both kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
@@ -830,11 +857,12 @@ toggle, the bell's slot `.tb-bell-slot`) fades and slides in with it and is
 The centre always holds both the "Workspace" label and the switcher (the
 hidden one `aria-hidden`, the switcher also `inert`), so they cross-slide. The
 switcher keeps the last repository's name while it fades out. Its menu
-(`role="menu"`, "Repositories") lists `repos` with the one on screen checked
-and a small dot (`.tb-open-dot`, `data-open` on the row) on the others that
-are open, then "Open a repository…" (the system folder dialog; where there is
-none, a path field, which Mod+O focuses) and "Close repository" (to the open
-repository used before this one, else the welcome screen). Arrow keys, Home and End
+(`role="menu"`, "Repositories") lists the open repositories (those of `repos`
+in `openRepos`) with the one on screen checked, then "Open a repository…" (the
+system folder dialog; where there is none, a path field, which Mod+O focuses,
+and which offers the repositories that are not open once part of a name or
+path is typed) and "Close repository" (to the open repository used before this
+one, else the welcome screen). Arrow keys, Home and End
 move through it, Escape and Tab close it and hand focus back to the switcher;
 it stays mounted for `MENU_LEAVE_MS` after closing (`.tb-closing`) to animate
 out. `/ branch` (`.tb-branch`, `.tb-on` while the sidebar is closed) is always
@@ -888,7 +916,7 @@ too, and mounts `useEnvFeed(shown)`.
 
 - `data.ts`: the `useEnv` store (`changes` by worktree path, `chats`,
   `sessions`, `providers`) and its feed: `watchChats`, `/api/agents/sessions`
-  on `agents` events, and `/api/changes` for the selected worktree while the
+  on `agents` events, and `/api/changes` for the tray's worktree while the
   tray shows (docs/features/changes.md says when). Only the newest request
   for the sessions counts, so a late answer never drops an agent that just
   started. `agentRows(state, workspace)` and `busyCount(rows)` are what the
@@ -900,7 +928,9 @@ too, and mounts `useEnvFeed(shown)`.
   title is empty or only repeats the harness, and for a terminal agent). A worktree lists the chats and terminal
   agents that belong in it, not those that merely created it; a workspace with
   no worktree yet (a draft) lists only the chats started in it, and the main
-  workspace does not list a draft's chat.
+  workspace does not list a draft's chat. In a workspace of several worktrees
+  each row also names the branch its agent works in (`AgentRow.worktree`:
+  the branch of its home; null in a workspace of one).
   Each row has an X (`Close <title>, <harness>`, shown on hover, on focus,
   on the row of the tab in front, and always on a touch screen):
   `closeAgent(row)` closes the agent's tabs in the workspace on screen, as
@@ -909,11 +939,14 @@ too, and mounts `useEnvFeed(shown)`.
   (its tab was closed while it worked) is stopped instead: a chat with
   `POST /api/agents/chats/{id}/stop` (it stays in `/resume`), a terminal
   agent by ending its terminal's process (the terminal stays).
-- `FilesTab.tsx`: the selected workspace's tree (`/api/fs/tree`, a folder
+  `trayWorktree(state)` / `useTrayWorktree()`: **the worktree the Files and
+  Changes tabs show**, the one the focused tab works in (`tabRoot`) while it
+  is one of the selected workspace's, else the workspace's current one.
+- `FilesTab.tsx`: the tray worktree's tree (`/api/fs/tree`, a folder
   listed when first opened, listed again when files appear or go), change dots
   from `changeMarks` (amber; green for a new file; a folder's dot shows while
   it is closed). A click calls `openFile(worktree, path)`:
-  `openTab("editor", { ref: path })` with the worktree-relative path, and the
+  `openTab("editor", { ref: path, wt: worktree })` with the worktree-relative path, and the
   `workspace:open-file` event with the absolute path for the editor panel
   that still keeps its own open files (docs/features/editor.md). The row of
   the file the editor in front shows (`tab.ref`) is marked.
@@ -955,8 +988,16 @@ tabs, the `+` (`.st-add`) and the insertion marker (`.st-mark`):
 ```
 .st-tab[data-tab][data-kind]  (+ .st-active .st-first .st-dirty; data-leaving while it closes up)
 ├─ div.st-tab-main[role=tab][tabindex=0]   the kind's Label, else icon + title
+│  └─ span.st-tab-wt                       the worktree chip, see below
 └─ button.st-tab-btn.st-tab-x              "Close <title> tab"
 ```
+
+**The worktree chip**: while the tab's workspace holds more than one
+worktree, `.st-tab-wt` after the label says which one the tab works in
+(`useTabWorktree(tab)`: the branch of `tabRoot`), shortened to the branch's
+last part ("feat/login" → "login"); the tab's tooltip (`title` on
+`.st-tab-main`) is "<title> · <branch>" in full. Not drawn while the name is
+being typed, nor in a workspace of one worktree.
 
 `.st-tab-main` is a `div`, not a button, so a kind's `Label` may hold
 buttons of its own (the agent tab's model menu): a press on any `button`,
@@ -1091,6 +1132,16 @@ Escape and on a press outside. Use `.ws-menu` / `.ws-menu-item`.
 
 ## Commands and keys
 
+`app/shell/worktreeCommands.tsx` adds **New terminal in worktree…**
+(`terminal.newInWorktree`) and **New agent in worktree…**
+(`agents.newInWorktree`), listed only while the selected workspace holds
+more than one worktree. Each opens the palette on a list of its worktrees
+(modes `@terminal ` and `@agent `: branch, then "current" or the folder's
+name) and opens the new tab there (`openTab(kind, { wt })`, an agent tab
+pinned to the workspace); the current worktree does not change. An agent
+tab starts its chat in its own worktree (`useAgentWorktree`,
+`features/agents/AgentView.tsx`), not the workspace's current one.
+
 Shell commands are in `app/shell/commands.tsx`: `Mod+K` palette, `Mod+O`
 open a repository (`repo.open`), `Mod+B` sidebar, `Mod+Alt+B` Environment
 tray (`shell.tray`), `Mod+1…9` select the nth workspace
@@ -1148,6 +1199,14 @@ docs/features/commands.md.
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
   menu is open over it.
+- While Settings is open the top bar is its own (`.tb-in-settings`): the
+  centre says "Settings" in place of the repository switcher, and there is no
+  sidebar toggle, drawer button or Environment button. Their commands and keys
+  (`shell.sidebar`, `shell.tray`, `shell.tray.files`, `shell.tray.changes`)
+  are off, so nothing changes unseen behind it: closing Settings brings back
+  the sidebar and the tray as they were. The bell stays, and drops down over
+  Settings; going to an agent from it closes Settings. `Mod+O` closes Settings
+  when there is no folder dialog, because the path is typed behind it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray goes over the right side of a full agent view, a single

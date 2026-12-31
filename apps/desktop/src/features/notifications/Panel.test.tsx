@@ -25,7 +25,8 @@ vi.mock("../../lib/events", () => ({
   },
 }));
 
-vi.mock("../../lib/daemon", () => ({
+vi.mock("../../lib/daemon", async (original) => ({
+  ...(await original<typeof import("../../lib/daemon")>()),
   api: mocks.api,
   isTauri: mocks.isTauri,
   onDaemonChange: (listener: () => void) => {
@@ -211,6 +212,19 @@ describe("notification settings", () => {
     });
     expect(sound).not.toBeChecked();
     expect(screen.getByRole("combobox", { name: "A terminal command exits" })).toHaveValue("all");
+  });
+});
+
+describe("an entry about an agent", () => {
+  it("has the agent's mark, and only such an entry", async () => {
+    history = [
+      item({ id: "a", title: "claude finished in app", provider: "claude" }),
+      item({ id: "b", title: "make test failed", source: "terminal" }),
+    ];
+    render(<Panel />);
+    const [agent, terminal] = await screen.findAllByRole("listitem");
+    expect(agent?.querySelector(".ag-logo")).toHaveTextContent("CC");
+    expect(terminal?.querySelector(".ag-logo")).toBeNull();
   });
 });
 

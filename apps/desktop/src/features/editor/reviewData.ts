@@ -144,7 +144,26 @@ export function useReviewFeed(worktree: string, live: boolean): ReviewFeed {
 
 export type DiffEntry =
   | { sig: string; state: "error"; message: string }
-  | { sig: string; state: "ready"; rows: DiffRow[]; binary: boolean; truncated: boolean };
+  | {
+      sig: string;
+      state: "ready";
+      rows: DiffRow[];
+      binary: boolean;
+      truncated: boolean;
+      /** What became of the file's mode, in words, when it changed. */
+      mode: string | null;
+    };
+
+/** "Made executable." and the like, from the header of a git diff; null when the mode is the same. */
+export function modeChange(diff: string): string | null {
+  const header = diff.split(/^@@/m, 1)[0] ?? "";
+  const before = /^old mode (\d+)$/m.exec(header)?.[1];
+  const after = /^new mode (\d+)$/m.exec(header)?.[1];
+  if (!before || !after) return null;
+  if (before === "100644" && after === "100755") return "Made executable.";
+  if (before === "100755" && after === "100644") return "No longer executable.";
+  return `File mode changed from ${before} to ${after}.`;
+}
 
 /**
  * What a file's diff was asked for: when its status or counts change the diff
@@ -202,14 +221,17 @@ export function useDiffs(
         setDiffs((all) => ({ ...all, [file.path]: entry }));
       };
       fileDiff(worktree, file, flight.abort.signal).then(
-        (answer) =>
+        (answer) => {
+          const diff = typeof answer?.diff === "string" ? answer.diff : "";
           land({
             sig,
             state: "ready",
-            rows: parseDiff(typeof answer?.diff === "string" ? answer.diff : ""),
+            rows: parseDiff(diff),
             binary: answer?.binary === true,
             truncated: answer?.truncated === true,
-          }),
+            mode: modeChange(diff),
+          });
+        },
         (error: unknown) => land({ sig, state: "error", message: messageOf(error) }),
       );
     }

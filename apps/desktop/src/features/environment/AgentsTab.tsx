@@ -1,6 +1,7 @@
 /**
  * Environment > Agents: the agents of the selected workspace, the one that
- * created it included. Each chat with its status and its sub-agents beneath
+ * created it included; in a workspace of several worktrees each names the
+ * branch it works in. Each chat with its status and its sub-agents beneath
  * it; one that waits for a person says so and can be answered here. Agents
  * run in a terminal are plain rows. "New agent" above them opens another
  * agent tab. The sidebar lists agents only on a narrow screen, which has no tray.
@@ -12,6 +13,7 @@ import { PlusIcon, XIcon } from "../../app/icons/ws";
 import { toast } from "../../app/overlays";
 import { useSelectedWorkspace, useWorkspace } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { AgentLogo } from "../agents/AgentLogo";
 import { stopTerminal } from "../agents/api";
 import { answerPermission, type PermissionDecision, stopChat } from "../agents/chat";
 import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
@@ -267,7 +269,9 @@ function AgentList() {
         const word = shownWord(row.status);
         const selected = frontRef === row.id;
         /** Two chats of one harness are told apart by their titles. */
-        const called = row.title ? `${row.title}, ${row.name}` : row.name;
+        const named = row.title ? `${row.title}, ${row.name}` : row.name;
+        /** In a workspace of several worktrees, the branch it works in too. */
+        const called = row.worktree ? `${named}, in ${row.worktree}` : named;
         return (
           <Fold key={row.key} className="env-awrap" open={!gone} appear={fresh}>
             <div
@@ -283,11 +287,12 @@ function AgentList() {
                       ? `${called}, ${STATUS_WORD[row.status].toLowerCase()}`
                       : called
                   }
-                  title={row.title ?? undefined}
+                  title={row.title ? `${row.title}, ${row.name}` : undefined}
                   aria-current={selected ? "true" : undefined}
                   onClick={() => workspace && showAgentTab(workspace.id, row)}
                 >
                   <span className="env-sdot" aria-hidden="true" />
+                  <AgentLogo name={row.name} />
                   {row.title ? (
                     <>
                       <span className="env-aname env-atitle">{row.title}</span>
@@ -296,6 +301,11 @@ function AgentList() {
                   ) : (
                     <span className="env-aname">{row.name}</span>
                   )}
+                  {row.worktree ? (
+                    <span className="env-awt" title={`Works in ${row.worktree}`}>
+                      {row.worktree}
+                    </span>
+                  ) : null}
                   {word ? <span className="env-aword">{word}</span> : null}
                 </button>
                 {hasSubs ? (

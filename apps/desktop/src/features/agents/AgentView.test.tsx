@@ -8,6 +8,7 @@ import type { Tab } from "../../app/workspace/model";
 import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import { SPAWN_SETTLE_MS, useWorkspaceSync } from "../../app/workspace/sync";
 import type { DaemonEvent } from "../../lib/events";
+import { AUTH_PATH, GROUPED, SWARM_PATH } from "../../test/groups";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, STAY_MS, staysIn, useAgentData } from "./agentData";
@@ -4277,7 +4278,7 @@ describe("a chat's title", () => {
     expect(tab.querySelector(".ag-tab-chat")).toHaveTextContent("Fix the redirect");
     expect(tab.querySelector(".st-tab-title")).toHaveAttribute(
       "title",
-      "Claude Code: Fix the redirect",
+      "Claude Code: Fix the redirect\nModel: Default",
     );
     // The model menu's button is still the tab's.
     expect(screen.getByRole("button", { name: "Change model" })).toBeInTheDocument();
@@ -4291,7 +4292,32 @@ describe("a chat's title", () => {
     bind(chat({ status: "idle", title: "Claude Code" }));
     await ready();
     expect(document.querySelector(".ag-tab-chat")).toBeNull();
-    expect(document.querySelector(".st-tab-title")).not.toHaveAttribute("title");
+    expect(document.querySelector(".st-tab-title")).toHaveAttribute(
+      "title",
+      "Claude Code\nModel: Default",
+    );
+  });
+
+  it("comes after the harness, the model it reports and the arrow, which are together", async () => {
+    // Asked for Opus; the agent says that it runs another.
+    bind(
+      chat({
+        status: "idle",
+        title: "Fix the redirect",
+        running: true,
+        requested_model: "opus",
+        model: "claude-sonnet-5-5",
+      }),
+    );
+    await ready();
+    const tab = screen.getByTestId(`view-${onlyTab().id}`);
+    const arrow = screen.getByRole("button", { name: "Change model" });
+    expect(arrow.previousElementSibling).toHaveClass("ag-tab-model");
+    expect(arrow.previousElementSibling).toHaveTextContent("Sonnet 5.5");
+    expect(arrow.previousElementSibling?.previousElementSibling).toHaveTextContent("Claude Code");
+    expect(arrow.nextElementSibling).toBe(tab.querySelector(".ag-tab-chat"));
+    // The selector on the text bar says the same.
+    expect(selector("Claude Code, Sonnet 5.5")).toHaveTextContent("Claude CodeSonnet 5.5");
   });
 
   it("changes with /rename, which starts from the title in use when none is given", async () => {
@@ -4405,5 +4431,24 @@ describe("retry", () => {
     emit("session", chat({ status: "done", seq: 11 }));
     expect(screen.getByText("Done")).toBeInTheDocument();
     expect(retry()).toBeNull();
+  });
+});
+
+describe("an agent tab in a workspace of several worktrees", () => {
+  it("starts its chat in the tab's own worktree, not the workspace's current one", async () => {
+    const user = userEvent.setup();
+    workspace().syncDaemon([GROUPED], []);
+    workspace().openRepo("r1");
+    act(() => workspace().selectWorkspace("ws_a"));
+    // "New agent in worktree…" gave the tab the swarm worktree; auth-rework stays current.
+    act(() => workspace().updateTab(onlyTab().id, { wt: SWARM_PATH }));
+    await show();
+
+    await user.type(box(), "Split the swarm{Enter}");
+    await waitFor(() => expect(onlyTab().ref).toBe("new1"));
+    expect(calls("POST", "/api/agents/chats")[0]?.[1]).toMatchObject({
+      body: { provider: "claude", worktree: SWARM_PATH, prompt: "Split the swarm" },
+    });
+    expect(workspace().workspaces.find((each) => each.id === "ws_a")?.path).toBe(AUTH_PATH);
   });
 });

@@ -54,6 +54,21 @@ const TERMINAL_GRACE: Duration = Duration::from_millis(400);
 /// reported for them.
 const TRACKED_TERMINALS_MAX: usize = 4096;
 
+/// What a notification is about: the source and, for an agent, its provider.
+struct Origin {
+    source: &'static str,
+    provider: Option<String>,
+}
+
+impl From<&'static str> for Origin {
+    fn from(source: &'static str) -> Self {
+        Self {
+            source,
+            provider: None,
+        }
+    }
+}
+
 pub struct Service {
     inner: Arc<Inner>,
 }
@@ -164,9 +179,14 @@ impl Service {
                 "body is longer than {BODY_MAX} characters"
             )));
         }
-        Ok(self
-            .inner
-            .push(title, body, new.level, SOURCE_EXTERNAL, now_ms(), true))
+        Ok(self.inner.push(
+            title,
+            body,
+            new.level,
+            SOURCE_EXTERNAL.into(),
+            now_ms(),
+            true,
+        ))
     }
 
     /// Sends a sample notification so the user can check delivery.
@@ -175,7 +195,7 @@ impl Service {
             "Test notification".into(),
             "Notifications from Workspace are working.".into(),
             Level::Info,
-            SOURCE_TEST,
+            SOURCE_TEST.into(),
             now_ms(),
             true,
         )
@@ -280,7 +300,7 @@ impl Inner {
         title: String,
         body: String,
         level: Level,
-        source: &str,
+        origin: Origin,
         ts_ms: u64,
         announce: bool,
     ) -> Notification {
@@ -289,7 +309,8 @@ impl Inner {
             title,
             body,
             level,
-            source: source.to_string(),
+            source: origin.source.to_string(),
+            provider: origin.provider,
             ts_ms,
             read: false,
         };
@@ -339,7 +360,11 @@ impl Inner {
                 // No exit code means the agent was stopped, which the user
                 // did themselves: keep it in the history without announcing.
                 let announce = code.is_some();
-                self.push(title, body, level, SOURCE_AGENTS, event.ts_ms, announce);
+                let origin = Origin {
+                    source: SOURCE_AGENTS,
+                    provider: text("provider").map(str::to_string),
+                };
+                self.push(title, body, level, origin, event.ts_ms, announce);
             }
             ("terminal", "created") => {
                 if let (Some(id), Some(title)) = (text("id"), text("title")) {
@@ -407,7 +432,7 @@ impl Inner {
             truncate(&title, TITLE_MAX),
             String::new(),
             level,
-            SOURCE_TERMINAL,
+            SOURCE_TERMINAL.into(),
             ts_ms,
             true,
         );

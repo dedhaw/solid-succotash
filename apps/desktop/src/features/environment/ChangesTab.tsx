@@ -1,14 +1,15 @@
 /**
- * Environment > Changes: what is uncommitted in the selected workspace. One
- * row per file; a row opens a short view of its diff, and "Review changes"
- * opens them all in a tab of the stage (`features/editor/ReviewView.tsx`).
+ * Environment > Changes: what is uncommitted in the worktree the focused tab
+ * works in (`useTrayWorktree`), else in the selected workspace's current
+ * one. One row per file; a row opens a short view of its diff, and "Review
+ * changes" opens them all in a tab of the stage
+ * (`features/editor/ReviewView.tsx`).
  */
 import { useEffect, useState } from "react";
 import { Loader } from "../../app/ui/Loader";
-import { useSelectedWorkspace } from "../../app/workspace/store";
 import { openReview } from "../editor/open";
 import { type FileChange, fileDiff, splitPath } from "./changes";
-import { useEnv } from "./data";
+import { useEnv, useTrayWorktree } from "./data";
 import { type DiffLine, diffLines } from "./diff";
 import { FileIcon } from "./FilesTab";
 import { Fold, Tick, useLingering } from "./motion";
@@ -103,8 +104,7 @@ const keyOf = (file: FileChange) => file.path;
 const NONE: FileChange[] = [];
 
 export function ChangesTab({ active }: { active: boolean }) {
-  const workspace = useSelectedWorkspace();
-  const worktree = workspace?.path ?? "";
+  const worktree = useTrayWorktree() ?? "";
   const changes = useEnv((state) => state.changes[worktree]);
   const files = changes?.files ?? NONE;
   const rows = useLingering(files, keyOf, worktree, changes !== undefined);
