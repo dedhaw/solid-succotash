@@ -1,0 +1,817 @@
+//! Claude Code as a chat: `claude -p` with JSON lines in both directions.
+//!
+//! The flags and message shapes here were checked against Claude Code 2.1.352
+//! by running it (see "Chat sessions" in `docs/features/agents.md`):
+//!
+//! - `--input-format stream-json` takes one user message per line on stdin and
+//!   keeps the process alive between turns.
+//! - `--output-format stream-json --verbose --include-partial-messages` prints
+//!   one JSON object per line: `system`, `stream_event` (text deltas),
+//!   `assistant` (one finished content block), `user` (tool results) and
+//!   `result` (end of a turn).
+//! - `--permission-prompt-tool stdio` turns a permission prompt into a
+//!   `control_request` line with subtype `can_use_tool`, answered by a
+//!   `control_response` line on stdin. An interrupt is a `control_request` we
+//!   send.
+//!
+//! Only the fields named here are read. A line is never logged or stored
+//! whole: some carry account details.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+use workspace_protocol::agents::{PermissionDecision, ToolKind, ToolStatus};
+
+use super::{ChatAdapter, ChatCodec, ToolCall, Update};
+
+/// Longest tool target kept, in characters. A command can be a whole script.
+const MAX_TARGET_CHARS: usize = 2000;
+const MAX_ERROR_CHARS: usize = 2000;
+
+pub struct ClaudeAdapter;
+
+impl ChatAdapter for ClaudeAdapter {
+    fn args(&self) -> Vec<String> {
+        [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+            // Its questions need an answer form this API does not have; without
+            // the tool the agent asks in plain text instead.
+            "--disallowed-tools",
+            "AskUserQuestion",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect()
+    }
+
+    fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
+        Box::new(ClaudeCodec::new(worktree))
+    }
+}
+
+pub struct ClaudeCodec {
+    /// The worktree as given and as the file system names it, to shorten paths.
+    roots: Vec<PathBuf>,
+    next_key: u64,
+    /// The text block being streamed.
+    open_text: Option<String>,
+    /// The text block whose stream just ended, until its full text arrives.
+    closed_text: Option<String>,
+    /// Tool-use ids that are sub-agents.
+    subagents: HashSet<String>,
+    /// Input of each unanswered permission request: allowing one echoes it.
+    permission_inputs: HashMap<String, Value>,
+    interrupts: u64,
+}
+
+impl ClaudeCodec {
+    pub fn new(worktree: &Path) -> Self {
+        let mut roots = vec![worktree.to_path_buf()];
+        if let Ok(real) = worktree.canonicalize() {
+            if real != worktree {
+                roots.push(real);
+            }
+        }
+        Self {
+            roots,
+            next_key: 0,
+            open_text: None,
+            closed_text: None,
+            subagents: HashSet::new(),
+            permission_inputs: HashMap::new(),
+            interrupts: 0,
+        }
+    }
+
+    fn new_text_key(&mut self) -> String {
+        self.next_key += 1;
+        format!("text-{}", self.next_key)
+    }
+
+    fn relative(&self, path: &str) -> String {
+        for root in &self.roots {
+            if let Ok(inside) = Path::new(path).strip_prefix(root) {
+                if !inside.as_os_str().is_empty() {
+                    return inside.to_string_lossy().into_owned();
+                }
+            }
+        }
+        path.to_string()
+    }
+
+    fn tool_call(&self, name: &str, input: &Value) -> ToolCall {
+        let text = |key: &str| input.get(key).and_then(Value::as_str).map(bounded_target);
+        let path = |key: &str| {
+            input
+                .get(key)
+                .and_then(Value::as_str)
+                .map(|path| bounded_target(&self.relative(path)))
+        };
+        let (kind, target) = match name {
+            "Read" => (ToolKind::Read, path("file_path")),
+            "Edit" | "MultiEdit" => (ToolKind::Edit, path("file_path")),
+            "NotebookEdit" => (ToolKind::Edit, path("notebook_path")),
+            "Write" => (ToolKind::Write, path("file_path")),
+            "Bash" => (ToolKind::Command, text("command")),
+            "Grep" | "Glob" => (ToolKind::Search, text("pattern")),
+            "WebSearch" => (ToolKind::Search, text("query")),
+            "WebFetch" => (ToolKind::Fetch, text("url")),
+            _ => (ToolKind::Other, None),
+        };
+        ToolCall {
+            tool: name.to_string(),
+            kind,
+            target,
+        }
+    }
+
+    fn on_stream_event(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        // A sub-agent's own text is not part of this transcript.
+        if !message["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let event = &message["event"];
+        match event["type"].as_str() {
+            Some("message_start") => self.closed_text = None,
+            Some("content_block_start") => {
+                self.closed_text = None;
+                if let Some(key) = self.open_text.take() {
+                    updates.push(Update::TextEnd { key, text: None });
+                }
+                if event["content_block"]["type"] == "text" {
+                    self.open_text = Some(self.new_text_key());
+                }
+            }
+            Some("content_block_delta") => {
+                let (Some(key), Some(text)) = (&self.open_text, event["delta"]["text"].as_str())
+                else {
+                    return;
+                };
+                if event["delta"]["type"] == "text_delta" && !text.is_empty() {
+                    updates.push(Update::TextDelta {
+                        key: key.clone(),
+                        text: text.to_string(),
+                    });
+                }
+            }
+            Some("content_block_stop") => {
+                if let Some(key) = self.open_text.take() {
+                    updates.push(Update::TextEnd {
+                        key: key.clone(),
+                        text: None,
+                    });
+                    self.closed_text = Some(key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_assistant(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let parent = message["parent_tool_use_id"].as_str().map(str::to_string);
+        let Some(blocks) = message["message"]["content"].as_array() else {
+            return;
+        };
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("text") if parent.is_none() => {
+                    let Some(text) = block["text"].as_str() else {
+                        continue;
+                    };
+                    // The full text of the block that was just streamed, or of
+                    // one that was not streamed at all.
+                    let key = self
+                        .open_text
+                        .take()
+                        .or_else(|| self.closed_text.take())
+                        .unwrap_or_else(|| self.new_text_key());
+                    updates.push(Update::TextEnd {
+                        key,
+                        text: Some(text.to_string()),
+                    });
+                }
+                Some("tool_use") => {
+                    let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
+                    else {
+                        continue;
+                    };
+                    let input = &block["input"];
+                    if name == "Agent" || name == "Task" {
+                        self.subagents.insert(id.to_string());
+                        updates.push(Update::Subagent {
+                            key: id.to_string(),
+                            name: input["subagent_type"]
+                                .as_str()
+                                .filter(|kind| !kind.is_empty())
+                                .unwrap_or(name)
+                                .to_string(),
+                            description: input["description"].as_str().map(bounded_target),
+                        });
+                    } else {
+                        updates.push(Update::Tool {
+                            key: id.to_string(),
+                            call: self.tool_call(name, input),
+                            parent: parent.clone(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A `user` line from the CLI carries tool results.
+    fn on_user(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let Some(blocks) = message["message"]["content"].as_array() else {
+            return;
+        };
+        let result = &message["tool_use_result"];
+        for block in blocks {
+            if block["type"] != "tool_result" {
+                continue;
+            }
+            let Some(id) = block["tool_use_id"].as_str() else {
+                continue;
+            };
+            let failed = block["is_error"].as_bool().unwrap_or(false);
+            let did_not_run = message["tool_result_meta"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|meta| {
+                    // "Refused before it ran": a person or a rule said no, or
+                    // the turn was interrupted while it waited for an answer.
+                    // A call stopped while running also has a
+                    // `non_execution_kind`, with `call_ended` beside it.
+                    meta["id"] == id
+                        && (meta["permission_decision"]["decision"] == "reject"
+                            || (meta["non_execution_kind"].is_string()
+                                && meta["call_ended"].is_null()))
+                });
+            if self.subagents.contains(id) && !failed {
+                // A sub-agent sent to the background answers at once with a
+                // status other than "completed"; its end comes later as a
+                // `task_notification`.
+                if let Some(status) = result["status"].as_str() {
+                    if status != "completed" {
+                        continue;
+                    }
+                }
+            }
+            let (added, removed) = if failed {
+                (None, None)
+            } else {
+                line_counts(result)
+            };
+            updates.push(Update::ToolEnd {
+                key: id.to_string(),
+                status: if failed && did_not_run {
+                    ToolStatus::Denied
+                } else if failed {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Done
+                },
+                added,
+                removed,
+            });
+        }
+    }
+
+    fn on_system(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        match message["subtype"].as_str() {
+            Some("init") => {
+                if let Some(model) = message["model"].as_str() {
+                    updates.push(Update::Model(model.to_string()));
+                }
+            }
+            Some("task_notification") => {
+                let Some(id) = message["tool_use_id"].as_str() else {
+                    return;
+                };
+                if self.subagents.contains(id) {
+                    updates.push(Update::ToolEnd {
+                        key: id.to_string(),
+                        status: if message["status"] == "completed" {
+                            ToolStatus::Done
+                        } else {
+                            ToolStatus::Failed
+                        },
+                        added: None,
+                        removed: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_control_request(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let Some(request_id) = message["request_id"].as_str() else {
+            updates.push(Update::Malformed);
+            return;
+        };
+        let request = &message["request"];
+        let tool = request["tool_name"].as_str();
+        match (request["subtype"].as_str(), tool) {
+            (Some("can_use_tool"), Some(tool)) => {
+                let input = request["input"].clone();
+                let call = self.tool_call(tool, &input);
+                self.permission_inputs.insert(request_id.to_string(), input);
+                updates.push(Update::Permission {
+                    request_id: request_id.to_string(),
+                    call,
+                });
+            }
+            // Anything else the CLI asks of its host is refused, so that it
+            // does not wait for an answer that will never come.
+            _ => updates.push(Update::Send(
+                json!({
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "error",
+                        "request_id": request_id,
+                        "error": "not supported by this host",
+                    },
+                })
+                .to_string(),
+            )),
+        }
+    }
+
+    fn on_result(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let ok = match message["is_error"].as_bool() {
+            Some(is_error) => !is_error,
+            None => message["subtype"] == "success",
+        };
+        let error = (!ok).then(|| {
+            let text = message["result"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .or(message["subtype"].as_str())
+                .unwrap_or("the turn failed");
+            text.chars().take(MAX_ERROR_CHARS).collect()
+        });
+        updates.push(Update::TurnEnd {
+            ok,
+            error,
+            duration_ms: message["duration_ms"].as_u64(),
+            cost_usd: message["total_cost_usd"].as_f64(),
+        });
+    }
+}
+
+impl ChatCodec for ClaudeCodec {
+    fn decode(&mut self, line: &str) -> Vec<Update> {
+        let mut updates = Vec::new();
+        let line = line.trim();
+        if line.is_empty() {
+            return updates;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return vec![Update::Malformed];
+        };
+        let Some(kind) = message.get("type").and_then(Value::as_str) else {
+            return vec![Update::Malformed];
+        };
+        match kind {
+            "stream_event" => self.on_stream_event(&message, &mut updates),
+            "assistant" => self.on_assistant(&message, &mut updates),
+            "user" => self.on_user(&message, &mut updates),
+            "system" => self.on_system(&message, &mut updates),
+            "control_request" => self.on_control_request(&message, &mut updates),
+            "control_cancel_request" => {
+                if let Some(request_id) = message["request_id"].as_str() {
+                    self.permission_inputs.remove(request_id);
+                    updates.push(Update::PermissionCancelled {
+                        request_id: request_id.to_string(),
+                    });
+                }
+            }
+            "result" => self.on_result(&message, &mut updates),
+            // Answers to our own requests, rate-limit notices and whatever a
+            // later version adds.
+            _ => {}
+        }
+        updates
+    }
+
+    fn user_message(&mut self, text: &str) -> String {
+        json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+        })
+        .to_string()
+    }
+
+    fn interrupt(&mut self) -> Option<String> {
+        self.interrupts += 1;
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": format!("interrupt-{}", self.interrupts),
+                "request": { "subtype": "interrupt" },
+            })
+            .to_string(),
+        )
+    }
+
+    fn answer(
+        &mut self,
+        request_id: &str,
+        decision: PermissionDecision,
+        message: Option<&str>,
+    ) -> Option<String> {
+        let input = self.permission_inputs.remove(request_id)?;
+        let response = match decision {
+            PermissionDecision::Allow => json!({ "behavior": "allow", "updatedInput": input }),
+            PermissionDecision::Deny => json!({
+                "behavior": "deny",
+                "message": message.unwrap_or("The user denied this request."),
+            }),
+        };
+        Some(
+            json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": request_id,
+                    "response": response,
+                },
+            })
+            .to_string(),
+        )
+    }
+}
+
+fn bounded_target(text: &str) -> String {
+    text.chars().take(MAX_TARGET_CHARS).collect()
+}
+
+/// Lines added and removed by a file tool, from its structured result.
+fn line_counts(result: &Value) -> (Option<u32>, Option<u32>) {
+    let Some(hunks) = result["structuredPatch"].as_array() else {
+        return (None, None);
+    };
+    if hunks.is_empty() {
+        // A new file has no patch: every line of it was added.
+        return match (result["type"].as_str(), result["content"].as_str()) {
+            (Some("create"), Some(content)) => (Some(content.lines().count() as u32), Some(0)),
+            _ => (None, None),
+        };
+    }
+    let (mut added, mut removed) = (0u32, 0u32);
+    for line in hunks
+        .iter()
+        .filter_map(|hunk| hunk["lines"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (Some(added), Some(removed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codec() -> ClaudeCodec {
+        ClaudeCodec::new(Path::new("/repo/wt"))
+    }
+
+    fn decode(codec: &mut ClaudeCodec, value: Value) -> Vec<Update> {
+        codec.decode(&value.to_string())
+    }
+
+    #[test]
+    fn starts_the_cli_in_streaming_mode_with_prompts_routed_to_us() {
+        let args = ClaudeAdapter.args();
+        assert_eq!(args[0], "-p");
+        for pair in [
+            ["--input-format", "stream-json"],
+            ["--output-format", "stream-json"],
+            ["--permission-prompt-tool", "stdio"],
+        ] {
+            assert!(args.windows(2).any(|window| window == pair), "{pair:?}");
+        }
+        assert!(args.contains(&"--verbose".to_string()));
+        assert!(args.contains(&"--include-partial-messages".to_string()));
+        // Nothing here may switch permission prompts off.
+        assert!(!args.iter().any(|arg| arg.contains("skip-permissions")));
+    }
+
+    #[test]
+    fn streamed_text_ends_with_its_full_text_under_the_same_key() {
+        let mut codec = codec();
+        let start = json!({ "type": "stream_event", "parent_tool_use_id": null,
+            "event": { "type": "content_block_start", "content_block": { "type": "text" } } });
+        let delta = |text: &str| {
+            json!({ "type": "stream_event", "parent_tool_use_id": null,
+            "event": { "type": "content_block_delta",
+                       "delta": { "type": "text_delta", "text": text } } })
+        };
+        let full = json!({ "type": "assistant", "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "text", "text": "Hello" }] } });
+        let stop = json!({ "type": "stream_event", "parent_tool_use_id": null,
+            "event": { "type": "content_block_stop" } });
+
+        assert_eq!(decode(&mut codec, start.clone()), vec![]);
+        assert_eq!(
+            decode(&mut codec, delta("Hel")),
+            vec![Update::TextDelta {
+                key: "text-1".into(),
+                text: "Hel".into()
+            }]
+        );
+        assert_eq!(
+            decode(&mut codec, full.clone()),
+            vec![Update::TextEnd {
+                key: "text-1".into(),
+                text: Some("Hello".into())
+            }]
+        );
+        assert_eq!(decode(&mut codec, stop.clone()), vec![]);
+
+        // The other order: the stream stops first, then the full text arrives.
+        decode(&mut codec, start);
+        decode(&mut codec, delta("Hel"));
+        assert_eq!(
+            decode(&mut codec, stop),
+            vec![Update::TextEnd {
+                key: "text-2".into(),
+                text: None
+            }]
+        );
+        assert_eq!(
+            decode(&mut codec, full),
+            vec![Update::TextEnd {
+                key: "text-2".into(),
+                text: Some("Hello".into())
+            }]
+        );
+    }
+
+    #[test]
+    fn tools_are_classified_and_paths_made_relative_to_the_worktree() {
+        let codec = codec();
+        let call = codec.tool_call("Read", &json!({ "file_path": "/repo/wt/lib/auth.ts" }));
+        assert_eq!(
+            (call.kind, call.target.as_deref()),
+            (ToolKind::Read, Some("lib/auth.ts"))
+        );
+        let call = codec.tool_call("Edit", &json!({ "file_path": "/elsewhere/x.rs" }));
+        assert_eq!(
+            (call.kind, call.target.as_deref()),
+            (ToolKind::Edit, Some("/elsewhere/x.rs"))
+        );
+        let call = codec.tool_call("Bash", &json!({ "command": "npm test" }));
+        assert_eq!(
+            (call.kind, call.target.as_deref()),
+            (ToolKind::Command, Some("npm test"))
+        );
+        let call = codec.tool_call("mcp__x__y", &json!({ "anything": 1 }));
+        assert_eq!((call.kind, call.target), (ToolKind::Other, None));
+        assert_eq!(call.tool, "mcp__x__y");
+    }
+
+    #[test]
+    fn edits_report_added_and_removed_lines() {
+        let patch = json!({ "structuredPatch": [
+            { "lines": [" one", "-two", "+three", "+four"] },
+            { "lines": ["-five"] },
+        ] });
+        assert_eq!(line_counts(&patch), (Some(2), Some(2)));
+        let created = json!({ "type": "create", "content": "a\nb\n", "structuredPatch": [] });
+        assert_eq!(line_counts(&created), (Some(2), Some(0)));
+        assert_eq!(line_counts(&json!({ "stdout": "hi" })), (None, None));
+        assert_eq!(line_counts(&json!("Error: no")), (None, None));
+    }
+
+    #[test]
+    fn a_refused_tool_is_denied_and_a_broken_one_failed() {
+        let mut codec = codec();
+        let result = |meta: Value| {
+            json!({ "type": "user", "parent_tool_use_id": null,
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1",
+                                           "is_error": true, "content": "no" }] },
+                "tool_result_meta": meta })
+        };
+        let denied = decode(
+            &mut codec,
+            result(json!([{ "id": "t1", "permission_decision": { "decision": "reject" } }])),
+        );
+        assert!(matches!(
+            denied[0],
+            Update::ToolEnd {
+                status: ToolStatus::Denied,
+                ..
+            }
+        ));
+        // Interrupted while it was running: it ran, in part at least.
+        let stopped = decode(
+            &mut codec,
+            result(json!([{ "id": "t1", "non_execution_kind": "user-rejected",
+                            "call_ended": "stopped_during_run" }])),
+        );
+        assert!(matches!(
+            stopped[0],
+            Update::ToolEnd {
+                status: ToolStatus::Failed,
+                ..
+            }
+        ));
+        let failed = decode(&mut codec, result(Value::Null));
+        assert!(matches!(
+            failed[0],
+            Update::ToolEnd {
+                status: ToolStatus::Failed,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_permission_request_is_answered_with_its_own_input() {
+        let mut codec = codec();
+        let updates = decode(
+            &mut codec,
+            json!({ "type": "control_request", "request_id": "r1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": { "command": "npm install", "description": "Install" } } }),
+        );
+        assert_eq!(
+            updates,
+            vec![Update::Permission {
+                request_id: "r1".into(),
+                call: ToolCall {
+                    tool: "Bash".into(),
+                    kind: ToolKind::Command,
+                    target: Some("npm install".into()),
+                },
+            }]
+        );
+        let allow: Value =
+            serde_json::from_str(&codec.answer("r1", PermissionDecision::Allow, None).unwrap())
+                .unwrap();
+        assert_eq!(allow["type"], "control_response");
+        assert_eq!(allow["response"]["request_id"], "r1");
+        assert_eq!(allow["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            allow["response"]["response"]["updatedInput"]["command"],
+            "npm install"
+        );
+        // It can be answered once.
+        assert_eq!(codec.answer("r1", PermissionDecision::Deny, None), None);
+    }
+
+    #[test]
+    fn a_denial_carries_a_reason() {
+        let mut codec = codec();
+        decode(
+            &mut codec,
+            json!({ "type": "control_request", "request_id": "r2", "request": {
+                "subtype": "can_use_tool", "tool_name": "Write", "input": {} } }),
+        );
+        let deny: Value = serde_json::from_str(
+            &codec
+                .answer("r2", PermissionDecision::Deny, Some("not now"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(deny["response"]["response"]["behavior"], "deny");
+        assert_eq!(deny["response"]["response"]["message"], "not now");
+    }
+
+    #[test]
+    fn other_requests_from_the_cli_are_refused_not_left_hanging() {
+        let mut codec = codec();
+        let updates = decode(
+            &mut codec,
+            json!({ "type": "control_request", "request_id": "r9",
+                    "request": { "subtype": "something_new" } }),
+        );
+        let [Update::Send(line)] = updates.as_slice() else {
+            panic!("expected one reply, got {updates:?}");
+        };
+        let reply: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(reply["response"]["subtype"], "error");
+        assert_eq!(reply["response"]["request_id"], "r9");
+    }
+
+    #[test]
+    fn a_result_ends_the_turn_with_cost_and_any_error() {
+        let mut codec = codec();
+        assert_eq!(
+            decode(
+                &mut codec,
+                json!({ "type": "result", "subtype": "success", "is_error": false,
+                        "result": "Done", "duration_ms": 1200, "total_cost_usd": 0.25,
+                        "credential_expires_at": "never read" }),
+            ),
+            vec![Update::TurnEnd {
+                ok: true,
+                error: None,
+                duration_ms: Some(1200),
+                cost_usd: Some(0.25),
+            }]
+        );
+        assert_eq!(
+            decode(
+                &mut codec,
+                json!({ "type": "result", "subtype": "error_during_execution",
+                        "is_error": true }),
+            ),
+            vec![Update::TurnEnd {
+                ok: false,
+                error: Some("error_during_execution".into()),
+                duration_ms: None,
+                cost_usd: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn sub_agents_and_their_tool_calls_are_told_apart() {
+        let mut codec = codec();
+        let started = decode(
+            &mut codec,
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [
+                { "type": "tool_use", "id": "a1", "name": "Agent",
+                  "input": { "subagent_type": "Explore", "description": "List files" } }] } }),
+        );
+        assert_eq!(
+            started,
+            vec![Update::Subagent {
+                key: "a1".into(),
+                name: "Explore".into(),
+                description: Some("List files".into()),
+            }]
+        );
+        let inner = decode(
+            &mut codec,
+            json!({ "type": "assistant", "parent_tool_use_id": "a1", "message": { "content": [
+                { "type": "text", "text": "the sub-agent thinking aloud" },
+                { "type": "tool_use", "id": "t7", "name": "Bash",
+                  "input": { "command": "ls" } }] } }),
+        );
+        assert!(matches!(
+            inner.as_slice(),
+            [Update::Tool { parent: Some(parent), .. }] if parent == "a1"
+        ));
+        // Sent to the background: not finished until the notification.
+        let launched = decode(
+            &mut codec,
+            json!({ "type": "user", "parent_tool_use_id": null,
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "a1" }] },
+                "tool_use_result": { "status": "async_launched" } }),
+        );
+        assert_eq!(launched, vec![]);
+        let finished = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "task_notification",
+                    "tool_use_id": "a1", "status": "completed" }),
+        );
+        assert!(matches!(
+            finished[0],
+            Update::ToolEnd {
+                status: ToolStatus::Done,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn lines_that_are_not_messages_are_malformed_and_unknown_ones_ignored() {
+        let mut codec = codec();
+        assert_eq!(codec.decode("not json"), vec![Update::Malformed]);
+        assert_eq!(codec.decode("{\"type\":\"assist"), vec![Update::Malformed]);
+        assert_eq!(codec.decode("[1, 2]"), vec![Update::Malformed]);
+        assert_eq!(codec.decode("{\"no_type\": 1}"), vec![Update::Malformed]);
+        assert_eq!(codec.decode(""), vec![]);
+        assert_eq!(codec.decode("{\"type\":\"mystery\"}"), vec![]);
+        // Known types with the wrong shape inside do nothing.
+        assert_eq!(codec.decode("{\"type\":\"assistant\"}"), vec![]);
+        assert_eq!(
+            codec.decode("{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}"),
+            vec![]
+        );
+        assert_eq!(
+            codec.decode("{\"type\":\"stream_event\",\"event\":7}"),
+            vec![]
+        );
+    }
+}

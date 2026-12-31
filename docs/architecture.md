@@ -40,7 +40,8 @@ too.
 
 Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
 `notify` (UI: `notifications`), `models`, `relay`, `changes` (client:
-`features/environment/changes.ts`), plus UI/native-only `browser`, `windows`,
+`features/environment/changes.ts`), `statusline` (client:
+`features/statusline/api.ts`), plus UI/native-only `browser`, `windows`,
 `mobile`, `diagrams`.
 
 Shared files (`lib.rs`, `routes/mod.rs`, `registry.ts`, `App.tsx`, `store.ts`,
@@ -53,6 +54,8 @@ unchanged.
 
 - **Starting a process**: `core::Spawner::spawn(SpawnRequest)` returns a
   terminal id. `terminal::Service` implements it; `agents::Service` receives it.
+  (Agent chats are the exception: they are plain child processes of the agents
+  service, with no terminal. See [features/agents.md](features/agents.md).)
 - **Stopping a process**: `POST /api/terminal/{id}/kill` ends it and keeps the
   terminal listed with its output (`running: false`, null `exit_code`).
   `DELETE /api/terminal/{id}` also removes the terminal.
@@ -77,6 +80,10 @@ unchanged.
 | `terminal` | `exited` | `{ id, exit_code }` (`exit_code` null if killed) |
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
+| `agent_chat` | `session` | a whole `ChatSession`: started, or its status, pending permission requests or sub-agents changed |
+| `agent_chat` | `item` | `{ session_id, seq, item }`: a transcript item was added or replaced |
+| `agent_chat` | `delta` | `{ session_id, seq, item_id, text }`: more streamed text |
+| `agent_chat` | `removed` | `{ id }` |
 | `worktrees` | `changed` | `{ repo }` |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
