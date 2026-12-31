@@ -317,9 +317,24 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   removable) and sent when the turn ends, oldest first, one per turn.
   Control+Enter (or Command+Enter) puts the message first in the queue and
   interrupts the turn, so it goes as soon as the agent lets go. The queue is
-  the view's own: it is not saved, and it is dropped when the tab moves to
-  another workspace. A queued message that fails to send goes back to the
-  text bar and the rest wait for the next message.
+  the view's own, not the daemon's: it is kept with the text being typed, for
+  each tab in each workspace (see "Drafts" under "The agent tab"). The view
+  takes the chat for working from the moment a new `user` item arrives, not
+  only from the `session` event after it, so it never sends into the turn
+  that item began.
+- The queue **pauses** instead of sending when a person has to decide: after
+  Stop (the button or Escape), when a queued message could not be sent (it is
+  first in the queue again, in its place, and the text bar is left alone),
+  and when the chat's agent has gone or its last turn `failed` (a queued
+  message never becomes the first prompt of a new chat by itself). A paused
+  queue says "Queue paused" with **Send** (the first message goes now, or
+  when the turn that runs ends; the rest follow) and **Clear**. A message
+  written while the queue is paused and the agent idle is sent at once and
+  is not one of the queue, which stays paused. Control+Enter is not a pause:
+  it interrupts and the queue goes on.
+- A message that was sent at once and could not be sent goes back to the text
+  bar. If something else was typed there meanwhile, it is put first in the
+  queue, which pauses. It is never dropped.
 - `POST /interrupt` does nothing, and still answers `204`, when no turn is
   running. The turn's end arrives afterwards as events: a `result` item with
   `interrupted: true` and status `idle`.
@@ -846,6 +861,13 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`noteDraftChat`). When the draft gets its worktree (its agent made one, or
   the user named it) the tab keeps the chat, the text being typed and the
   queue: it is the same workspace under its name.
+- **Drafts** (`drafts.ts`): the text in the text bar and the queue are kept
+  for each tab in each workspace (`localStorage["agents.drafts"]`, by tab id
+  and workspace id). Text typed for one workspace stays there when the tab
+  moves to another, and is back when the tab returns and after a reload. A
+  draft is renamed when a workspace with no worktree becomes its worktree,
+  and removed when its tab is closed. A queue that comes back after a reload
+  is sent as any queue is, once the tab's chat is known and has loaded.
 - **Another agent tab**: `newAgentTab(paneId?)` (`show.ts`) opens a new tab
   pinned to the selected workspace (`ws`) in the focused pane, which starts as
   an empty chat. It is the sidebar's Agents `+`, the tab strip's `+` → Agent,
@@ -875,9 +897,26 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
 - **Empty chat**: only the 44px "Ask anything" text bar. Enter sends,
   Shift+Enter is a new line, and the bar grows with its text (to 160px). The
   first message is `POST /chats` with the prompt; later ones `POST
-  /messages`. While a turn runs the send button is Stop (`/interrupt`) and
-  Enter does nothing. A message sent after the agent's process has gone
-  (`running: false`) starts a new chat with the same provider.
+  /messages`. While a turn runs the send button is Stop (`/interrupt`), and
+  so is Escape in the text bar and the command `agents.stop` ("Stop agent");
+  Enter queues the message for when the turn ends (see "Chat sessions").
+  Enter while the chat's transcript still loads queues the message too. A
+  message sent after the agent's process has gone (`running: false`) starts
+  a new chat with the same provider; the chat that ended stays on screen
+  until the new one has started, and stays if it cannot start. After Stop,
+  the mode switch, a queued row's button and Allow or Deny, the focus is
+  back in the text bar. With no repository open the bar says so.
+- **Files**: a file dropped on the text bar, or pasted into it, is kept by
+  the daemon (`POST /api/fs/drop`) and its path is written where the caret
+  was, with the caret after it. While it is on its way the bar says "Adding
+  file…", and Enter or Send waits for it, so a message never goes without
+  the file. A dropped folder is refused with a line that says so.
+- **Mode**: the pill on the status line; a press, Shift+Tab in the text bar
+  or `agents.cycleMode` goes to the next mode. A chat shows its own mode
+  (`session.mode`), also once it has ended, and a live chat is told
+  (`POST /mode`); while that request is on its way the daemon's older word
+  does not take a second press back. The mode picked last
+  (`localStorage["agents.mode"]`) is the mode of the next empty chat.
 - **Slash commands** (`commands.ts`, `SlashMenu.tsx`): while the message is
   one word that starts with `/`, a list opens over the text bar with the
   commands whose name or alias matches what is typed: the app's own first,
@@ -885,14 +924,18 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   the list opens). Up and Down move the highlight, Tab writes the command's
   name into the text bar for its arguments, Enter (or a click) runs it, or
   completes it like Tab when its hint starts with a required `<argument>`,
-  and Escape closes the list until the text changes. A provider's command is
+  and Escape closes the list until the text changes. With only `/` typed,
+  Enter does not run a command of the app that throws work away (`/clear`,
+  the first row): one letter of its name must be typed first. A provider's command is
   sent as the message `/name arguments` like any other (first message, later
   message, or queued while the agent works), so a command the list does not
   have still runs when typed in full. The app's own are never sent:
   `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
   harness and stops the agent of the chat it leaves (`POST /stop`), unless
   that agent is in the middle of a turn, which it finishes; the chat itself
-  stays on the daemon. Before any chat of the provider has run since the
+  stays on the daemon. The tab stays an empty chat (it does not take up an
+  older chat of the workspace) until it has a chat again: its next message
+  starts one, or `showAgentTab` binds one. Before any chat of the provider has run since the
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
@@ -983,7 +1026,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   that are not installed or are signed out are not in the menu. Picking a
   model of the provider a live chat runs changes that chat's model
   (`POST /chats/{id}/model`); picking one of another provider starts a new
-  empty chat on the tab (the old one stays on the daemon); with no live chat
+  empty chat on the tab (the old one stays on the daemon, and its agent is
+  stopped as `/clear` stops it; a queue pauses); with no live chat
   the pick is used for the next start. Everything but the current row is
   disabled while a turn runs. The last pick is the default of the next empty
   chat (`localStorage["agents.harness"]` for the provider,

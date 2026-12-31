@@ -1011,6 +1011,51 @@
   list-style: none;
 }
 
+/* The queue waits for the person: say so, with what can be done about it. */
+.ag-queue-paused {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0 6px 0 12px;
+  color: var(--text-muted);
+  font: 11.5px / 18px var(--font-ui);
+}
+
+.ag-queue-paused-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-queue-act {
+  flex: none;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--ag-chip);
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ag-queue-act:hover,
+.ag-queue-act:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* A dropped or pasted file is on its way into the message. */
+.ag-adding {
+  margin: 0 0 6px;
+  padding: 0 12px;
+  color: var(--text-muted);
+  font: 11.5px / 18px var(--font-ui);
+}
+
 .ag-queued {
   display: flex;
   align-items: center;

@@ -1,0 +1,180 @@
+/**
+ * What is written in an agent tab's text bar and not sent yet: the text, and
+ * the messages that wait in the queue. One draft for each tab in each
+ * workspace, so text typed for one workspace stays there when the tab moves
+ * to another and is back when the tab returns.
+ *
+ * Kept in localStorage (by the first workspace window, whose tabs are the
+ * ones remembered): a draft is still there after a reload. It is renamed
+ * when a workspace without a worktree becomes its worktree, and removed when
+ * its tab is closed.
+ *
+ *     const key = draftKey(tab.id, workspace.id);
+ *     const draft = useDrafts((state) => state.drafts[key]) ?? EMPTY_DRAFT;
+ *     editDraft(key, (now) => ({ ...now, text: "Fix the login" }));
+ *     editDraft(key, (now) => ({ ...now, queue: [...now.queue, queuedMessage("And the tests")] }));
+ */
+import { create } from "zustand";
+import { windowRole } from "../../app/store";
+import { draftBecame, isDraftId, useWorkspace } from "../../app/workspace/store";
+
+const STORAGE_KEY = "agents.drafts";
+
+/** A message that waits for the agent's turn to end. */
+export interface QueuedMessage {
+  /** Unique among every queued message of this window. */
+  id: number;
+  text: string;
+}
+
+export interface Draft {
+  /** What is in the text bar. */
+  text: string;
+  /** Oldest first: each is sent when the turn before it ends. */
+  queue: QueuedMessage[];
+  /**
+   * The queue is paused: nothing of it is sent until the person says so.
+   * Set when the turn was stopped, or a queued message could not be sent.
+   */
+  held: boolean;
+}
+
+export const EMPTY_DRAFT: Draft = Object.freeze({ text: "", queue: [], held: false });
+
+/** The draft of a tab in a workspace (`Workspace.id`). */
+export const draftKey = (tabId: string, workspaceId: string | null): string =>
+  `${tabId}\n${workspaceId ?? ""}`;
+
+const partsOf = (key: string): [tabId: string, workspaceId: string] => {
+  const at = key.indexOf("\n");
+  return at < 0 ? [key, ""] : [key.slice(0, at), key.slice(at + 1)];
+};
+
+function isDraft(value: unknown): value is Draft {
+  const draft = value as Partial<Draft> | null;
+  return (
+    typeof draft === "object" &&
+    draft !== null &&
+    typeof draft.text === "string" &&
+    typeof draft.held === "boolean" &&
+    Array.isArray(draft.queue) &&
+    draft.queue.every((entry) => typeof entry?.id === "number" && typeof entry.text === "string")
+  );
+}
+
+function load(): Record<string, Draft> {
+  const drafts: Record<string, Draft> = {};
+  // Only the first workspace window's tabs are remembered, so only its drafts are.
+  if (windowRole() !== "main") return drafts;
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as unknown;
+    if (typeof saved !== "object" || saved === null) return drafts;
+    for (const [key, value] of Object.entries(saved)) {
+      // A workspace without a worktree does not outlive the window, nor does its draft.
+      if (isDraft(value) && !isDraftId(partsOf(key)[1])) drafts[key] = value;
+    }
+  } catch {
+    // Storage is unavailable or holds something else: start without drafts.
+  }
+  return drafts;
+}
+
+function save(drafts: Record<string, Draft>): void {
+  if (windowRole() !== "main") return;
+  try {
+    if (Object.keys(drafts).length === 0) localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts));
+  } catch {
+    // Storage is unavailable or full: the drafts last for this window.
+  }
+}
+
+interface Drafts {
+  /** By `draftKey`. A draft with no text and no queue is not kept. */
+  drafts: Record<string, Draft>;
+}
+
+export const useDrafts = create<Drafts>(() => ({ drafts: load() }));
+
+function put(drafts: Record<string, Draft>): void {
+  useDrafts.setState({ drafts });
+  save(drafts);
+}
+
+let lastId = Math.max(
+  0,
+  ...Object.values(useDrafts.getState().drafts).flatMap((draft) =>
+    draft.queue.map((entry) => entry.id),
+  ),
+);
+
+/** A message for a queue, with an id of its own. */
+export function queuedMessage(text: string): QueuedMessage {
+  lastId += 1;
+  return { id: lastId, text };
+}
+
+/** The draft as it is now, not as the last render saw it. */
+export function draftOf(key: string): Draft {
+  return useDrafts.getState().drafts[key] ?? EMPTY_DRAFT;
+}
+
+/** Changes one draft. An empty queue is never paused; an empty draft is dropped. */
+export function editDraft(key: string, change: (draft: Draft) => Draft): void {
+  const all = useDrafts.getState().drafts;
+  const before = all[key] ?? EMPTY_DRAFT;
+  const changed = change(before);
+  if (changed === before) return;
+  const after = changed.queue.length === 0 && changed.held ? { ...changed, held: false } : changed;
+  const next = { ...all };
+  if (after.text === "" && after.queue.length === 0) delete next[key];
+  else next[key] = after;
+  put(next);
+}
+
+/** Forgets every draft of a tab: the tab was closed. */
+export function dropTabDrafts(tabId: string): void {
+  const all = useDrafts.getState().drafts;
+  const kept = Object.entries(all).filter(([key]) => partsOf(key)[0] !== tabId);
+  if (kept.length < Object.keys(all).length) put(Object.fromEntries(kept));
+}
+
+/**
+ * A workspace without a worktree became its worktree: its drafts go with it,
+ * under the worktree's name. One that is already there under that name wins.
+ */
+function followResolvedDrafts(): void {
+  const all = useDrafts.getState().drafts;
+  let next: Record<string, Draft> | null = null;
+  for (const [key, draft] of Object.entries(all)) {
+    const [tabId, workspaceId] = partsOf(key);
+    const became = draftBecame(workspaceId);
+    if (became === undefined) continue;
+    next ??= { ...all };
+    delete next[key];
+    const target = draftKey(tabId, became);
+    if (!(target in next)) next[target] = draft;
+  }
+  if (next) put(next);
+}
+
+// The workspace store says when a tab is closed and when a draft workspace
+// gets its worktree. Both are seen here, before any view draws again.
+useWorkspace.subscribe((state, before) => {
+  if (Object.keys(useDrafts.getState().drafts).length === 0) return;
+  followResolvedDrafts();
+  // A tab that was in a pane and is in none now was closed. Opening another
+  // repository swaps the panes too, but closes nothing.
+  if (state.panes === before.panes || state.repo?.id !== before.repo?.id) return;
+  const open = new Set(state.panes.flatMap((pane) => pane.tabs.map((tab) => tab.id)));
+  const gone = before.panes
+    .flatMap((pane) => pane.tabs)
+    .filter((tab) => tab.kind === "agent" && !open.has(tab.id));
+  for (const tab of gone) dropTabDrafts(tab.id);
+});
+
+/** For tests. */
+export function resetDrafts(): void {
+  lastId = 0;
+  useDrafts.setState({ drafts: {} });
+}

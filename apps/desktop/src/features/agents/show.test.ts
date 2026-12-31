@@ -70,6 +70,17 @@ describe("showing an agent's tab in a workspace", () => {
     expect(focusedTab(store())).toMatchObject({ id: first?.id, ref: "c1" });
   });
 
+  it('ends the tab\'s "new chat" there: it has a chat again', () => {
+    const [first] = tabs();
+    const { setFresh } = useAgentData.getState();
+    setFresh(first?.id ?? "", "/code/app-cart", true);
+
+    showAgentTab("/code/app-cart", { kind: "chat", id: "c1" });
+
+    expect(focusedTab(store())).toMatchObject({ id: first?.id, ref: "c1" });
+    expect(useAgentData.getState().fresh).toEqual({});
+  });
+
   it("gives the chat to the workspace's agent tab when that has none of its own", () => {
     const [first] = tabs();
     // Still bound to a chat of the workspace the window came from.
