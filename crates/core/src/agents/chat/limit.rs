@@ -1,6 +1,6 @@
 //! What a chat does when one of the account's usage limits stops its turn:
 //! nothing, or, if a person switched it on for this chat, it is sent a
-//! message to go on once the limit has reset (ADR-015).
+//! message to go on once the limit has reset (ADR-016).
 //!
 //! The time is only ever the one the provider named for the limit that
 //! refused the turn. Without one the chat does not wait. The wait is part of

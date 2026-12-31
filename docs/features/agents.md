@@ -1034,7 +1034,7 @@ provider said so. In a chat for which a person switched it on
 minute after that: "The usage limit has reset. Continue from where you left
 off." `limit_stop.continues_at_ms` says when. The message is a `user` item like
 any other. The rules, and why, are in
-[ADR-015](../adr/015-a-chat-goes-on-after-a-limit-only-as-told.md);
+[ADR-016](../adr/016-a-chat-goes-on-after-a-limit-only-as-told.md);
 the code is `core/src/agents/chat/limit.rs`.
 
 - It is off in a new chat and in a copy. Switched on while a limit holds, it

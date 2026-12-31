@@ -1,4 +1,4 @@
-# ADR-015: A chat goes on after a usage limit only if a person switched that on
+# ADR-016: A chat goes on after a usage limit only if a person switched that on
 
 **Status:** Proposed
 **Date:** 2026-12-31
