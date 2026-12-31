@@ -1,11 +1,13 @@
 /**
- * The 40px top bar: the frame only. What sits in it is the top bar feature's
- * (features/topbar): the repository switcher in the centre, the bell on the
- * right.
+ * The 40px top bar: the frame, the sidebar toggle and the daemon status. The
+ * rest is the top bar feature's (features/topbar): the repository switcher in
+ * the centre, the bell on the right.
  */
-import { DrawerButton } from "../../features/mobile/drawer";
+import { PanelLeft } from "lucide-react";
+import { DrawerButton, useNarrow } from "../../features/mobile/drawer";
 import { Bell } from "../../features/topbar/Bell";
 import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
+import { formatShortcut } from "../commands";
 import { useShell } from "../store";
 import { useWorkspace } from "../workspace/store";
 import "./topbar.css";
@@ -24,6 +26,28 @@ function StatusDot() {
   );
 }
 
+/** Opens and closes the sidebar by mouse. A narrow screen has the drawer button instead. */
+function SidebarToggle({ hasRepo }: { hasRepo: boolean }) {
+  const open = useWorkspace((state) => state.sidebarOpen);
+  const toggle = useWorkspace((state) => state.toggleSidebar);
+  const narrow = useNarrow();
+  if (narrow) return null;
+  return (
+    <button
+      type="button"
+      className="ws-iconbtn tb-side tb-repo-only"
+      aria-label="Toggle sidebar"
+      aria-pressed={hasRepo && open}
+      aria-controls="sidebar"
+      title={`Toggle sidebar (${formatShortcut("Mod+B")})`}
+      inert={!hasRepo}
+      onClick={toggle}
+    >
+      <PanelLeft size={15} aria-hidden="true" />
+    </button>
+  );
+}
+
 export function TopBar() {
   const hasRepo = useWorkspace((state) => state.repo !== null);
   return (
@@ -36,13 +60,17 @@ export function TopBar() {
     >
       <div className="tb-left">
         <DrawerButton />
+        <SidebarToggle hasRepo={hasRepo} />
       </div>
       <div className="tb-centre">
         <RepoSwitcher />
       </div>
       <div className="tb-right">
         <StatusDot />
-        <Bell />
+        {/* The bell exists only while a repository is open: it fades and slides in. */}
+        <div className="tb-repo-only tb-bell-slot" inert={!hasRepo}>
+          <Bell />
+        </div>
       </div>
     </header>
   );
