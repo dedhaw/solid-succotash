@@ -3,7 +3,8 @@
  * The tab shows the harness and its status, never the branch, and carries
  * the button that opens the harness menu. See docs/ui-shell.md.
  */
-import { Bot, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
+import { SparkIcon } from "../../app/icons/ws";
 import { findTab } from "../../app/workspace/model";
 import { tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps } from "../tabs";
@@ -67,7 +68,7 @@ const tab: TabKindDef = {
   kind: "agent",
   feature: "agents",
   label: "Agent",
-  Icon: Bot,
+  Icon: SparkIcon,
   View: AgentView,
   Label: AgentLabel,
 };

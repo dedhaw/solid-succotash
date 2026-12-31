@@ -33,8 +33,8 @@ use futures_util::future::join_all;
 use tokio::sync::{broadcast::error::RecvError, Mutex};
 use tokio::task::JoinHandle;
 use workspace_protocol::agents::{
-    AuthStatus, LoginStarted, Provider, Session, SessionFinished, SessionStarted, SessionStatus,
-    StartSession,
+    AgentKind, AuthStatus, LoginStarted, Provider, Session, SessionFinished, SessionStarted,
+    SessionStatus, SpawningAgent, StartSession, WorktreeSpawned,
 };
 use workspace_protocol::Event;
 
@@ -56,6 +56,7 @@ struct Shared {
     /// the exit of a short-lived process is never handled before its session
     /// is recorded.
     sessions: Mutex<Vec<Session>>,
+    chats: chat::Chats,
 }
 
 pub struct Service {
@@ -93,9 +94,11 @@ impl Service {
         runner: Arc<dyn CommandRunner>,
         chat_adapters: HashMap<String, Arc<dyn chat::ChatAdapter>>,
     ) -> Self {
+        let chat = chat::Service::new(ctx.clone(), runner.clone(), chat_adapters);
         let shared = Arc::new(Shared {
             events: ctx.events.clone(),
             sessions: Mutex::new(Vec::new()),
+            chats: chat.chats(),
         });
         // Subscribe before returning so no exit can be missed.
         let mut events = ctx.events.subscribe();
@@ -108,7 +111,7 @@ impl Service {
                         Err(RecvError::Lagged(missed)) => {
                             tracing::warn!(
                                 missed,
-                                "agents fell behind the event bus; a session may stay marked running"
+                                "agents fell behind the event bus; a session may stay marked running, or a new worktree may not be linked to its agent"
                             );
                         }
                         Err(RecvError::Closed) => break,
@@ -117,7 +120,7 @@ impl Service {
             }
         });
         Self {
-            chat: chat::Service::new(ctx.clone(), runner.clone(), chat_adapters),
+            chat,
             ctx,
             spawner,
             runner,
@@ -263,6 +266,7 @@ impl Service {
             status: SessionStatus::Running,
             exit_code: None,
             started_at_ms: now_ms(),
+            spawned: Vec::new(),
         };
         sessions.push(session.clone());
         // Published before the lock is released so `started` always precedes
@@ -312,9 +316,15 @@ impl Drop for Service {
 
 impl Shared {
     async fn on_event(&self, event: &Event) {
-        if event.topic != "terminal" || event.kind != "exited" {
-            return;
+        match (event.topic.as_str(), event.kind.as_str()) {
+            ("terminal", "exited") => self.on_terminal_exited(event).await,
+            ("worktrees", "created") => self.on_worktree_created(event).await,
+            ("worktrees", "removed") => self.on_worktree_removed(event).await,
+            _ => {}
         }
+    }
+
+    async fn on_terminal_exited(&self, event: &Event) {
         let Some(terminal_id) = event.payload.get("id").and_then(|id| id.as_str()) else {
             return;
         };
@@ -345,6 +355,152 @@ impl Shared {
             }
         };
         self.events.publish("agents", "finished", finished);
+    }
+
+    /// A worktree appeared that the app did not make. If it is clear which
+    /// agent made it, that agent's session lists it from now on.
+    async fn on_worktree_created(&self, event: &Event) {
+        let Ok(created) = serde_json::from_value::<WorktreeCreated>(event.payload.clone()) else {
+            return;
+        };
+        if created.origin != "external" {
+            return;
+        }
+        let new = canonical(&created.path).await;
+        let mut siblings = Vec::new();
+        for worktree in &created.worktrees {
+            let worktree = canonical(worktree).await;
+            if worktree != new {
+                siblings.push(worktree);
+            }
+        }
+
+        let mut sessions = self.sessions.lock().await;
+        let already_known = sessions
+            .iter()
+            .any(|session| session.spawned.contains(&created.path))
+            || self.chats.has_spawned(&created.path);
+        if already_known {
+            return;
+        }
+
+        // Agents that are running in another worktree of the same repository.
+        let mut candidates = Vec::new();
+        for session in sessions.iter() {
+            if session.status == SessionStatus::Running
+                && siblings.contains(&canonical(&session.worktree).await)
+            {
+                candidates.push(Candidate {
+                    agent: SpawningAgent {
+                        kind: AgentKind::Terminal,
+                        id: session.id.clone(),
+                        provider: session.provider.clone(),
+                        worktree: session.worktree.clone(),
+                    },
+                    named: false,
+                });
+            }
+        }
+        for chat in self.chats.running(&created.path, created.branch.as_deref()) {
+            if siblings.contains(&canonical(&chat.worktree).await) {
+                candidates.push(Candidate {
+                    agent: SpawningAgent {
+                        kind: AgentKind::Chat,
+                        id: chat.id,
+                        provider: chat.provider,
+                        worktree: chat.worktree,
+                    },
+                    named: chat.named,
+                });
+            }
+        }
+        let Some(agent) = pick(candidates) else {
+            return;
+        };
+
+        match agent.kind {
+            AgentKind::Terminal => {
+                if let Some(session) = sessions.iter_mut().find(|session| session.id == agent.id) {
+                    session.spawned.push(created.path.clone());
+                }
+            }
+            // Publishes `agent_chat`/`session`, so chat lists refresh.
+            AgentKind::Chat => self.chats.add_spawned(&agent.id, &created.path),
+        }
+        self.events.publish(
+            "agents",
+            "worktree_spawned",
+            WorktreeSpawned {
+                repo: created.repo,
+                path: created.path,
+                branch: created.branch,
+                agent,
+            },
+        );
+    }
+
+    /// A worktree is gone, so no session lists it any more. If one is made at
+    /// the same path later, it can be linked to whoever makes it then.
+    async fn on_worktree_removed(&self, event: &Event) {
+        let Some(path) = event.payload.get("path").and_then(|path| path.as_str()) else {
+            return;
+        };
+        for session in self.sessions.lock().await.iter_mut() {
+            session.spawned.retain(|spawned| spawned != path);
+        }
+        self.chats.remove_spawned(path);
+    }
+}
+
+/// What this service reads of a `worktrees`/`created` payload.
+#[derive(serde::Deserialize)]
+struct WorktreeCreated {
+    /// The repository's main worktree.
+    repo: String,
+    path: String,
+    #[serde(default)]
+    branch: Option<String>,
+    /// `app` when the daemon made it, `external` when something else did.
+    origin: String,
+    /// Every worktree of the repository, the new one included.
+    #[serde(default)]
+    worktrees: Vec<String>,
+}
+
+/// An agent that could have made a new worktree.
+struct Candidate {
+    agent: SpawningAgent,
+    /// One of its recent tool calls names the new worktree.
+    named: bool,
+}
+
+/// The agent that made the worktree: the only one that named it, else the
+/// only one there is. With any doubt left, nobody.
+fn pick(candidates: Vec<Candidate>) -> Option<SpawningAgent> {
+    let named = candidates
+        .iter()
+        .filter(|candidate| candidate.named)
+        .count();
+    let mut likely: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|candidate| named == 0 || candidate.named)
+        .collect();
+    match likely.len() {
+        1 => likely.pop().map(|candidate| candidate.agent),
+        _ => None,
+    }
+}
+
+/// A path in the form two spellings of the same directory share, so `/tmp/w`
+/// and `/private/tmp/w/` compare equal. A path that is not there is only
+/// tidied.
+async fn canonical(path: &str) -> PathBuf {
+    match tokio::fs::canonicalize(path).await {
+        Ok(real) => real,
+        Err(_) => {
+            let tidy = path.trim_end_matches('/');
+            PathBuf::from(if tidy.is_empty() { "/" } else { tidy })
+        }
     }
 }
 

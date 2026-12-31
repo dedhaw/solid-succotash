@@ -151,7 +151,21 @@ pub struct Service {
     runner: Arc<dyn CommandRunner>,
     adapters: HashMap<String, Arc<dyn ChatAdapter>>,
     /// In start order.
-    sessions: StdMutex<Vec<Arc<Entry>>>,
+    sessions: Arc<StdMutex<Vec<Arc<Entry>>>>,
+}
+
+/// The chat sessions, as the agents service sees them when it works out which
+/// agent created a worktree.
+#[derive(Clone)]
+pub(super) struct Chats(Arc<StdMutex<Vec<Arc<Entry>>>>);
+
+/// A chat whose agent is alive.
+pub(super) struct RunningChat {
+    pub id: String,
+    pub provider: String,
+    pub worktree: String,
+    /// One of its recent tool calls names the worktree asked about.
+    pub named: bool,
 }
 
 struct Entry {
@@ -197,8 +211,12 @@ impl Service {
             ctx,
             runner,
             adapters,
-            sessions: StdMutex::new(Vec::new()),
+            sessions: Arc::new(StdMutex::new(Vec::new())),
         }
+    }
+
+    pub(super) fn chats(&self) -> Chats {
+        Chats(self.sessions.clone())
     }
 
     /// The adapter for a provider, if it can chat. User-defined providers
@@ -298,6 +316,7 @@ impl Service {
                     cost_usd: None,
                     pending: Vec::new(),
                     subagents: Vec::new(),
+                    spawned: Vec::new(),
                     started_at_ms: now,
                     updated_at_ms: now,
                     seq: 0,
@@ -439,6 +458,105 @@ impl Service {
         }
         Ok(())
     }
+}
+
+impl Chats {
+    fn entries(&self) -> Vec<Arc<Entry>> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// Every chat whose agent is alive, and whether a tool call it made
+    /// lately names the worktree at `path` or its `branch`.
+    pub(super) fn running(&self, path: &str, branch: Option<&str>) -> Vec<RunningChat> {
+        let now = now_ms();
+        self.entries()
+            .iter()
+            .filter_map(|entry| {
+                let state = entry.state.lock().unwrap();
+                state.session.running.then(|| RunningChat {
+                    id: state.session.id.clone(),
+                    provider: state.session.provider.clone(),
+                    worktree: state.session.worktree.clone(),
+                    named: recently_named(&state.items, now, path, branch),
+                })
+            })
+            .collect()
+    }
+
+    /// True if a chat already has `path` among the worktrees it created.
+    pub(super) fn has_spawned(&self, path: &str) -> bool {
+        self.entries().iter().any(|entry| {
+            let state = entry.state.lock().unwrap();
+            state.session.spawned.iter().any(|spawned| spawned == path)
+        })
+    }
+
+    /// Records that chat `id` created the worktree at `path` and announces
+    /// the changed session.
+    pub(super) fn add_spawned(&self, id: &str, path: &str) {
+        if let Some(entry) = self.entries().iter().find(|entry| entry.id == id) {
+            let mut state = entry.state.lock().unwrap();
+            state.session.spawned.push(path.to_string());
+            state.publish_session();
+        }
+    }
+
+    /// The worktree at `path` is gone: no chat lists it any more.
+    pub(super) fn remove_spawned(&self, path: &str) {
+        for entry in self.entries() {
+            let mut state = entry.state.lock().unwrap();
+            if state.session.spawned.iter().any(|spawned| spawned == path) {
+                state.session.spawned.retain(|spawned| spawned != path);
+                state.publish_session();
+            }
+        }
+    }
+}
+
+/// How far back a tool call still counts as what created a new worktree.
+const SPAWN_WINDOW_MS: u64 = 5 * 60 * 1000;
+/// How many of the latest transcript items are looked at for it.
+const SPAWN_WINDOW_ITEMS: usize = 200;
+
+/// True if a tool call started within [`SPAWN_WINDOW_MS`] before `now_ms`
+/// names the worktree at `path`, by its path, its directory name or `branch`.
+fn recently_named(items: &[ChatItem], now_ms: u64, path: &str, branch: Option<&str>) -> bool {
+    let path = path.trim_end_matches('/');
+    let directory = path.rsplit('/').next().unwrap_or(path);
+    let names = [Some(path), Some(directory), branch];
+    items
+        .iter()
+        .rev()
+        .take(SPAWN_WINDOW_ITEMS)
+        .filter(|item| now_ms.saturating_sub(item.at_ms) <= SPAWN_WINDOW_MS)
+        .filter_map(|item| match &item.body {
+            ChatItemBody::Tool {
+                target: Some(target),
+                ..
+            } => Some(target.as_str()),
+            _ => None,
+        })
+        .any(|target| names.iter().flatten().any(|name| mentions(target, name)))
+}
+
+/// True if `text` holds `name` as a whole word: `fix` is in `add ../fix -b x`
+/// but not in `prefix` or `fix-2`.
+fn mentions(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let in_a_name = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '-';
+    text.match_indices(name).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let mut after = text[start + name.len()..].chars();
+        let next = after.next();
+        // A dot only continues a name when more of the name follows it
+        // (`fix.bak`), not when it ends a sentence.
+        let dot_continues = next == Some('.') && after.next().is_some_and(in_a_name);
+        !before.is_some_and(|ch| in_a_name(ch) || ch == '.')
+            && !next.is_some_and(in_a_name)
+            && !dot_continues
+    })
 }
 
 impl Entry {
