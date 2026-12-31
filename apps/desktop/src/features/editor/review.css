@@ -607,6 +607,11 @@
 }
 
 /* ---------- comments ---------- */
+/* Brought into view by the keyboard, a line stops below the file's stuck heading. */
+.rv-row[data-index] {
+  scroll-margin-top: 40px;
+}
+
 /* A press on a line's numbers or sign writes a comment; dragged, on several lines. */
 .rv-row[data-index]:not(.is-note) > .rv-num,
 .rv-row[data-index]:not(.is-note) > .rv-sign {
