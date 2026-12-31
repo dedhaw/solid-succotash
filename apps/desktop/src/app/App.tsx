@@ -127,9 +127,15 @@ function Shell() {
   const drawer = useDrawer();
   const opening = useRepoOpening((state) => state.opening);
   const trayShown = tray.open && !welcome;
-  // "shown": over a single pane, whose view keeps clear of it. "beside": the
-  // stage ends at it, so split panes share what is left.
-  const trayAttr = !trayShown ? "hidden" : tray.place === "beside" ? "beside" : "shown";
+  // "shown": over a single pane, whose view keeps clear of it. "menu": dropped
+  // down from the top bar's Environment button over split panes, which do not.
+  const trayAttr = !trayShown ? "hidden" : tray.place === "menu" ? "menu" : "shown";
+  // The menu belongs to the split layout: leaving it closes the menu, so the
+  // next split starts with it closed.
+  const setTrayMenuOpen = useWorkspace((state) => state.setTrayMenuOpen);
+  useEffect(() => {
+    if (tray.place !== "menu") setTrayMenuOpen(false);
+  }, [tray.place, setTrayMenuOpen]);
 
   return (
     <div
@@ -138,6 +144,7 @@ function Shell() {
       data-welcome={welcome ? "shown" : "hidden"}
       data-sidebar={sidebarShown ? "open" : "pill"}
       data-tray={trayAttr}
+      data-tray-place={tray.place ?? "none"}
       data-drawer={drawer}
     >
       <TopBar />
@@ -157,7 +164,8 @@ function Shell() {
       <Sidebar open={sidebarShown} drawer={drawer} />
       <EnvTray
         shown={trayShown}
-        available={tray.place !== null && !welcome}
+        available={tray.place === "over" && !welcome}
+        menu={tray.place === "menu"}
         onToggle={tray.toggle}
       />
 

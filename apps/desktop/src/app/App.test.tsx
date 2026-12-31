@@ -223,13 +223,66 @@ describe("App shell", () => {
     expect(useWorkspace.getState().trayOpen).toBe(false);
     expect(screen.queryByRole("complementary", { name: "Environment" })).not.toBeInTheDocument();
 
-    // It stays away in a split layout too, until it is asked back.
-    await userEvent.keyboard("{Control>}[Backslash]{/Control}");
-    expect(shell).toHaveAttribute("data-tray", "hidden");
     await userEvent.click(screen.getByRole("button", { name: "Show environment" }));
-    expect(shell).toHaveAttribute("data-tray", "beside");
+    expect(shell).toHaveAttribute("data-tray", "shown");
     // Open is what a window this wide does anyway: the choice is dropped.
     expect(useWorkspace.getState().trayOpen).toBeNull();
+  });
+
+  it("shows no dot for a daemon that is connected, and says so when it is not", async () => {
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: "Switch repository" });
+    await waitFor(() => expect(container.querySelector(".status-online")).toBeInTheDocument());
+    expect(container.querySelector(".status")).toHaveTextContent("Connected");
+    expect(container.querySelector(".status-dot")).not.toBeInTheDocument();
+    act(() => useShell.getState().setDaemonStatus("offline"));
+    expect(container.querySelector(".status")).toHaveTextContent("Daemon offline");
+    expect(container.querySelector(".status-dot")).toBeInTheDocument();
+  });
+
+  it("drops the Environment down from the top bar over split panes", async () => {
+    windowWidth(true);
+    const { container } = render(<App />);
+    await screen.findByRole("button", { name: /^feat\/login/ });
+    const shell = container.querySelector(".shell");
+    // A single pane has the tray itself: no button in the top bar.
+    expect(screen.queryByRole("button", { name: "Environment" })).not.toBeInTheDocument();
+    await userEvent.keyboard("{Control>}[Backslash]{/Control}");
+    await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(2));
+
+    // Split: the panes take the stage, the arrow tab is gone, the menu is closed.
+    const button = screen.getByRole("button", { name: "Environment" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(shell).toHaveAttribute("data-tray", "hidden");
+    expect(screen.queryByRole("button", { name: /(Show|Hide) environment/ })).toBeNull();
+
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(shell).toHaveAttribute("data-tray", "menu");
+    // Clicking around inside keeps it open.
+    const tray = within(screen.getByRole("complementary", { name: "Environment" }));
+    await userEvent.click(tray.getByRole("tab", { name: "Changes" }));
+    expect(tray.getByRole("tab", { name: "Changes" })).toHaveAttribute("aria-selected", "true");
+    expect(shell).toHaveAttribute("data-tray", "menu");
+
+    // A press on a pane closes it; so does Escape, and the button itself.
+    await userEvent.click(container.querySelector(".st-pane") as HTMLElement);
+    expect(shell).toHaveAttribute("data-tray", "hidden");
+    await userEvent.click(button);
+    expect(shell).toHaveAttribute("data-tray", "menu");
+    await userEvent.keyboard("{Escape}");
+    expect(shell).toHaveAttribute("data-tray", "hidden");
+    await userEvent.click(button);
+    await userEvent.click(button);
+    expect(shell).toHaveAttribute("data-tray", "hidden");
+
+    // Back to one pane with the menu open: the button goes, and the menu with it.
+    await userEvent.click(button);
+    await userEvent.keyboard("{Control>}[Backslash]{/Control}");
+    await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "Environment" })).not.toBeInTheDocument();
+    expect(useWorkspace.getState().trayMenuOpen).toBe(false);
+    expect(shell).toHaveAttribute("data-tray", "shown");
   });
 
   it("starts with the Environment tray pushed away in a window too small for it", async () => {
@@ -309,9 +362,9 @@ describe("App shell", () => {
     expect(container.querySelectorAll(".st-handle")).toHaveLength(1);
     expect(container.querySelectorAll('.st-pane [role="tablist"]')).toHaveLength(2);
     expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
-    // Split panes keep the Environment tray: it goes beside them.
-    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "beside");
-    expect(screen.getByRole("complementary", { name: "Environment" })).toBeInTheDocument();
+    // Split panes take the whole stage: the Environment is a menu in the top bar.
+    expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "hidden");
+    expect(screen.getByRole("button", { name: "Environment" })).toBeInTheDocument();
 
     await userEvent.keyboard("{Control>}[Backslash]{/Control}");
     await waitFor(() => expect(container.querySelectorAll(".st-pane")).toHaveLength(1));

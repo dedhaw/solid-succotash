@@ -19,11 +19,12 @@ All paths are under `apps/desktop/src/`.
 
 ```
 .shell  [data-repo=open|none] [data-welcome=shown|hidden]
-        [data-sidebar=open|pill] [data-tray=shown|beside|hidden] [data-drawer=open|closed]
+        [data-sidebar=open|pill] [data-tray=shown|menu|hidden] [data-tray-place=over|menu|none]
+        [data-drawer=open|closed]
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
-│   └─ .tb-right                   daemon status, <Bell/>
+│   └─ .tb-right                   daemon status, Environment button (split layout), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
 │   └─ main.st-stage               left 272px, 0 when the sidebar is a pill   app/shell/Stage.tsx
@@ -121,7 +122,7 @@ stylesheet with its component, `mobile.css` last.
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it. `fresh: false` marks a list that was asked for before the active worktree was selected: it cannot say that worktree is gone. |
 
 Derived (exported from `store.ts`): `selectSolo`, `selectTrayPlace` (`over`
-a single agent or editor pane, `beside` split panes, or `null`),
+a single agent or editor pane, `menu` for split panes, or `null`),
 `selectTrayVisible` (the layout has a tray, open or not),
 `selectTrayHost` (where the layout has no tray: the only pane's agent or
 editor tab that would bring one, if any), `selectCanReopen` (a tab closed in
@@ -436,7 +437,8 @@ under it.
 `RepoSwitcher.tsx`, `Bell.tsx` (no props) + `topbar.css`.
 The frame (`app/shell/TopBar.tsx`, `app/shell/topbar.css`) places them and
 holds the sidebar toggle (left, after the window buttons; not on narrow
-screens, which have the drawer button) and the daemon status dot. The bar gets
+screens, which have the drawer button), the daemon status and the split
+layout's Environment button. The bar gets
 `.tb-has-repo` while a repository is open; anything with `.tb-repo-only` (the
 toggle, the bell's slot `.tb-bell-slot`) fades and slides in with it and is
 `inert` without a repository.
@@ -704,8 +706,9 @@ docs/features/commands.md.
   still the `?view=agents` pop-out. Its commands exist while it is mounted.
 - The old main tab row (Terminal, Editor, Browser, Diagrams) is gone: each is
   a tab kind. "Open … in a new window / as a widget" remain palette commands.
-- The daemon status is a dot in the top bar; it says "Connecting" / "Daemon
-  offline" in words only when not connected.
+- The daemon status shows nothing in the top bar while connected (the words
+  are there for a screen reader); when not, it is a dot with "Connecting" /
+  "Daemon offline".
 - Account (the pill's left button) opens Settings → Machines.
 - Escape closes the settings dialog, unless the palette, a confirmation or a
   menu is open over it.
@@ -713,11 +716,16 @@ docs/features/commands.md.
   Environment tray is hidden, panes keep their tab strips.
 - The Environment tray goes over the right side of a single pane whose
   visible tab is an agent or an editor (`data-tray="shown"`: the view keeps
-  clear of it), and beside the panes of a split layout (`data-tray="beside"`:
-  the stage ends at it). The arrow tab at the window's right edge, or
-  `Mod+Alt+B`, pushes it away and brings it back. Until the person chooses,
-  it is open in a window with room for it (900px wide over a single pane,
-  1200px beside split panes) and pushed away in a smaller one.
+  clear of it). The arrow tab at the window's right edge, or `Mod+Alt+B`,
+  pushes it away and brings it back. Until the person chooses, it is open in
+  a window with room for it (900px wide) and pushed away in a smaller one.
+- In a split layout the panes take the whole stage and the tray is a menu
+  (`data-tray-place="menu"`): the top bar's **Environment** button, left of
+  the bell, drops it down over the panes (`data-tray="menu"`), as does
+  `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
+  is open; Escape, a press outside it, or the button closes it. It starts
+  closed and is not remembered (`trayMenuOpen`, read through `useTray()`),
+  and the arrow tab is not shown.
 - Placeholders: whatever the table above still lists.
 - `tests/bdd` drivers follow this shell through `tests/bdd/acceptance/drivers/web/shell.ts`,
   which relies on the `data-*` attributes and `aria-label`s named on this page

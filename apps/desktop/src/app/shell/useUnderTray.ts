@@ -18,7 +18,7 @@ const GAP = 8;
  */
 export function useUnderTray(target: RefObject<HTMLElement | null>): boolean {
   const tray = useTray();
-  // Beside split panes the tray is over no view.
+  // Dropped down over split panes it is a menu: no view makes room for it.
   const trayShown = tray.open && tray.place === "over";
   const [under, setUnder] = useState(false);
 
