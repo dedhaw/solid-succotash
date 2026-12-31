@@ -1,20 +1,15 @@
 /**
- * A chat's transcript: messages, compact tool and sub-agent rows, the inline
+ * A chat's transcript: messages, tool activity (`ToolRows`), the inline
  * approval card, and the ends of turns. It keeps the end in view while the
  * agent writes, unless the reader has scrolled up.
  */
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { Loader } from "../../app/ui/Loader";
-import type {
-  ChatItem,
-  PermissionDecision,
-  PermissionItem,
-  SubagentItem,
-  ToolItem,
-  ToolKind,
-  ToolStatus,
-} from "./chat";
+import type { ChatItem, PermissionDecision, PermissionItem, ToolKind } from "./chat";
 import { Markdown } from "./Markdown";
+import { rowClass, runRows } from "./ToolRows";
+import { blocks } from "./tools";
+import { useTrayExclusion } from "./useTrayExclusion";
 
 const reducedMotion = () =>
   typeof window.matchMedia === "function" &&
@@ -22,24 +17,6 @@ const reducedMotion = () =>
 
 /** Within this many pixels of the end counts as "at the end". */
 const STICK_PX = 48;
-
-const VERBS: Record<ToolKind, [running: string, done: string]> = {
-  read: ["Reading", "Read"],
-  edit: ["Editing", "Edited"],
-  write: ["Writing", "Wrote"],
-  command: ["Running", "Ran"],
-  search: ["Searching", "Searched"],
-  fetch: ["Fetching", "Fetched"],
-  other: ["Using", "Used"],
-};
-
-/** "Read lib/auth.ts", "Running npm test": the verb says what the call does and how far it is. */
-export function toolVerb(kind: ToolKind, status: ToolStatus): string {
-  if (status === "denied") return "Denied";
-  const [running, done] = VERBS[kind] ?? VERBS.other;
-  // A failed call keeps its verb; its dot says how it went.
-  return status === "running" ? running : done;
-}
 
 const ASKS: Record<ToolKind, string> = {
   read: "read a file",
@@ -62,80 +39,6 @@ export function formatDuration(ms: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-function Ellipsis() {
-  return (
-    <span className="ag-ell" aria-hidden="true">
-      <i>.</i>
-      <i>.</i>
-      <i>.</i>
-    </span>
-  );
-}
-
-/** The verb of a row. It rises in again when the call moves on ("Running" → "Ran"). */
-function Verb({ text }: { text: string }) {
-  const first = useRef(text);
-  const swapped = first.current !== text;
-  return (
-    <span className={swapped ? "ag-verb ag-swap" : "ag-verb"} key={text}>
-      <span className="ag-verb-t">{text}</span>
-      <Ellipsis />
-    </span>
-  );
-}
-
-function rowClass(base: string, fresh: boolean, more?: string | false): string {
-  return ["ag-msg", base, fresh && "ag-new", more].filter(Boolean).join(" ");
-}
-
-function ToolRow({ item, fresh }: { item: ToolItem; fresh: boolean }) {
-  const live = item.status === "running";
-  const counted = item.added !== null || item.removed !== null;
-  return (
-    <div
-      className={rowClass(
-        "ag-tool",
-        fresh,
-        [live && "ag-live", item.subagent && "ag-sub"].filter(Boolean).join(" "),
-      )}
-      data-status={item.status}
-    >
-      <span className="ag-dot" />
-      <Verb text={toolVerb(item.kind, item.status)} />
-      <span className="ag-what" title={item.target ?? item.tool}>
-        {item.target ?? item.tool}
-      </span>
-      {counted ? (
-        <span className="ag-counts">
-          <span className="ag-add">+{item.added ?? 0}</span>{" "}
-          <span className="ag-del">−{item.removed ?? 0}</span>
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
-function SubagentRow({ item, fresh }: { item: SubagentItem; fresh: boolean }) {
-  const live = item.status === "running";
-  return (
-    <div
-      className={rowClass("ag-tool ag-agent", fresh, live && "ag-live")}
-      data-status={item.status}
-    >
-      <span className="ag-dot" />
-      <span className="ag-verb">
-        <span className="ag-verb-t">{item.name}</span>
-        {live ? <Ellipsis /> : null}
-      </span>
-      {item.description ? (
-        <span className="ag-what" title={item.description}>
-          {item.description}
-        </span>
-      ) : null}
-    </div>
-  );
 }
 
 const ANSWERED: Record<Exclude<PermissionItem["status"], "pending">, string> = {
@@ -272,10 +175,6 @@ function row(
           <Markdown text={item.text} streaming={item.streaming} root={root} />
         </div>
       );
-    case "tool":
-      return <ToolRow key={item.id} item={item} fresh={fresh} />;
-    case "subagent":
-      return <SubagentRow key={item.id} item={item} fresh={fresh} />;
     case "permission":
       return (
         <ApprovalRow
@@ -379,6 +278,8 @@ export function Transcript({
   /** Whether each item rises in: decided once, when it is first drawn. */
   const fresh = useRef(new Map<string, boolean>());
   const wasLoaded = useRef(false);
+  // The rows level with the Environment tray end to its left.
+  useTrayExclusion(scroller);
 
   for (const item of items) {
     if (fresh.current.has(item.id)) continue;
@@ -391,6 +292,8 @@ export function Transcript({
     if (!loaded) fresh.current.clear();
   }, [loaded]);
 
+  const isFresh = (id: string) => fresh.current.get(id) ?? false;
+
   const toEnd = (smooth: boolean) => {
     const node = scroller.current;
     if (!node) return;
@@ -398,6 +301,8 @@ export function Transcript({
       node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
     } else {
       node.scrollTop = node.scrollHeight;
+      // Known at once, so the next scroll is compared with where this put it.
+      lastTop.current = node.scrollTop;
     }
   };
 
@@ -454,14 +359,26 @@ export function Transcript({
       className={entering ? "ag-scroll ag-layer-in" : "ag-scroll"}
       onScroll={(event) => {
         const node = event.currentTarget;
+        const up = node.scrollTop < lastTop.current;
         lastTop.current = node.scrollTop;
-        stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < STICK_PX;
+        // Only scrolling up lets go of the end. Away from it without having
+        // moved up means the content grew, or a smooth scroll is on its way.
+        if (node.scrollHeight - node.scrollTop - node.clientHeight < STICK_PX) stick.current = true;
+        else if (up) stick.current = false;
       }}
     >
       {loading ? <Loader label="Loading conversation…" fill /> : null}
       <div className="ag-chat" role="log" aria-live="polite" aria-label="Chat">
-        {arrange(items).map((item) =>
-          row(item, fresh.current.get(item.id) ?? false, harness, onAnswer, root),
+        {blocks(arrange(items)).flatMap((block) =>
+          block.type === "item"
+            ? [row(block.item, isFresh(block.item.id), harness, onAnswer, root)]
+            : // Tool activity: calls that are over fold into one quiet row.
+              runRows({
+                units: block.units,
+                active: block.active,
+                isFresh,
+                permission: (item, isNew) => row(item, isNew, harness, onAnswer, root),
+              }),
         )}
         {pending !== null ? <div className="ag-msg ag-user ag-new">{pending}</div> : null}
         {error ? (

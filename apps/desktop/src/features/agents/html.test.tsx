@@ -14,6 +14,7 @@ const ATTRIBUTES = new Set([
   "alt",
   "class",
   "colspan",
+  "data-tray-whole",
   "decoding",
   "height",
   "href",

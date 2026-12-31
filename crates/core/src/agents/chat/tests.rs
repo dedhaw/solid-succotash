@@ -292,6 +292,7 @@ async fn tool_rows_carry_a_kind_a_relative_path_and_line_counts() {
                 status: ToolStatus::Done,
                 added: None,
                 removed: None,
+                description: None,
                 subagent: None,
             },
             &ChatItemBody::Tool {
@@ -301,6 +302,7 @@ async fn tool_rows_carry_a_kind_a_relative_path_and_line_counts() {
                 status: ToolStatus::Done,
                 added: Some(2),
                 removed: Some(1),
+                description: None,
                 subagent: None,
             },
         ]
@@ -491,6 +493,7 @@ async fn a_crash_mid_stream_fails_the_session_and_closes_what_was_open() {
                 status: ToolStatus::Failed,
                 added: None,
                 removed: None,
+                description: Some("Wait a while".into()),
                 subagent: None,
             },
         ]
@@ -573,6 +576,7 @@ async fn sub_agents_are_listed_with_the_tool_calls_they_made() {
         status: ToolStatus::Done,
         added: None,
         removed: None,
+        description: None,
         subagent: Some(summary.item_id.clone()),
     }));
 }
@@ -922,6 +926,7 @@ fn tool(at_ms: u64, target: &str) -> ChatItem {
             status: ToolStatus::Done,
             added: None,
             removed: None,
+            description: None,
             subagent: None,
         },
     }
@@ -1134,6 +1139,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 status: ToolStatus::Failed,
                 added: None,
                 removed: None,
+                description: None,
                 subagent: None,
             },
             &ChatItemBody::Permission {

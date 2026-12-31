@@ -260,6 +260,11 @@ pub enum ChatItemBody {
         /// The file, command, pattern or URL. Paths inside the worktree are
         /// relative to it. Null when the tool has no single target.
         target: Option<String>,
+        /// What the call is for, in the agent's own words ("Run the unit
+        /// tests"). Null when the provider gave none. A client shows it in
+        /// place of a command's shell line.
+        #[serde(default)]
+        description: Option<String>,
         status: ToolStatus,
         /// Lines added and removed, for `edit` and `write` once they are done.
         added: Option<u32>,
@@ -573,6 +578,7 @@ mod tests {
                 tool: "Edit".into(),
                 kind: ToolKind::Edit,
                 target: Some("lib/auth.ts".into()),
+                description: None,
                 status: ToolStatus::Done,
                 added: Some(9),
                 removed: Some(4),
@@ -586,13 +592,22 @@ mod tests {
             "tool": "Edit",
             "kind": "edit",
             "target": "lib/auth.ts",
+            "description": null,
             "status": "done",
             "added": 9,
             "removed": 4,
             "subagent": null,
         });
         assert_eq!(serde_json::to_value(&item).unwrap(), json);
-        assert_eq!(serde_json::from_value::<ChatItem>(json).unwrap(), item);
+        assert_eq!(
+            serde_json::from_value::<ChatItem>(json.clone()).unwrap(),
+            item
+        );
+
+        // A transcript saved before `description` existed still loads.
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("description");
+        assert_eq!(serde_json::from_value::<ChatItem>(old).unwrap(), item);
     }
 
     #[test]

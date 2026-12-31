@@ -112,6 +112,11 @@ export interface WorkspaceState extends PaneState {
    */
   trayOpen: boolean | null;
   /**
+   * The Environment menu of a split layout is dropped down from its top bar
+   * button. A menu: closed until asked for, and never remembered.
+   */
+  trayMenuOpen: boolean;
+  /**
    * The tabs closed in this window, the last one closed last, each with the
    * id of the repository it was open in. Not remembered across launches.
    */
@@ -168,6 +173,8 @@ export interface WorkspaceState extends PaneState {
   setTrayTab: (tab: TrayTab) => void;
   /** Opens or pushes away the Environment tray; null hands it back to the window's size. */
   setTrayOpen: (open: boolean | null) => void;
+  /** Drops the Environment menu of a split layout down, or closes it. */
+  setTrayMenuOpen: (open: boolean) => void;
 
   /**
    * Overrides a workspace's status until cleared with null. The daemon only
@@ -475,6 +482,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     workspaceId: null,
     trayTab: "files",
     trayOpen: load().trayOpen ?? null,
+    trayMenuOpen: false,
     closedTabs: [],
     ...initialPanes(),
 
@@ -571,6 +579,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }),
       ),
     setTrayTab: (trayTab) => set({ trayTab }),
+    setTrayMenuOpen: (trayMenuOpen) => {
+      if (get().trayMenuOpen !== trayMenuOpen) set({ trayMenuOpen });
+    },
     setTrayOpen: (trayOpen) => {
       if (get().trayOpen === trayOpen) return;
       set({ trayOpen });
@@ -889,16 +900,17 @@ export const selectSolo = (state: WorkspaceState): boolean => isSolo(state);
 
 /**
  * Where the Environment tray goes. Over the right side of a single pane whose
- * visible tab is an agent or an editor (the view keeps clear of it); beside
- * the panes of a split layout (the stage ends at it). Null: no tray, which is
- * a single pane showing anything else, or no repository.
+ * visible tab is an agent or an editor (the view keeps clear of it). In a
+ * split layout the panes take the whole stage, so it is a menu: the top bar's
+ * Environment button drops it down over them. Null: no tray, which is a
+ * single pane showing anything else, or no repository.
  */
-export type TrayPlace = "over" | "beside";
+export type TrayPlace = "over" | "menu";
 
 export const selectTrayPlace = (state: WorkspaceState): TrayPlace | null => {
   const only = state.panes[0];
   if (state.repo === null || !only) return null;
-  if (state.panes.length > 1) return "beside";
+  if (state.panes.length > 1) return "menu";
   const kind = activeTab(only)?.kind;
   return kind === "agent" || kind === "editor" ? "over" : null;
 };
@@ -1070,6 +1082,7 @@ export function resetWorkspace(): void {
     workspaceId: null,
     trayTab: "files",
     trayOpen: null,
+    trayMenuOpen: false,
     closedTabs: [],
     ...initialPanes(),
   });

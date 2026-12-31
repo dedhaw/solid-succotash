@@ -354,7 +354,7 @@ while IFS= read -r line; do
       say '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Not signed in. Run the sign-in first.","duration_ms":3}' ;;
     *crash*)
       text_start; delta 'Half an ans'
-      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 100"}}]}}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 100","description":"Wait a while"}}]}}'
       printf '%s\n' 'fatal: something broke' >&2
       exit 3 ;;
     *quit*)

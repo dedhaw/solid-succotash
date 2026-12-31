@@ -1,8 +1,12 @@
 /**
  * The Environment tray's state on screen: where the layout puts it, and
- * whether it is open. A person's choice (the arrow tab, the command) wins;
+ * whether it is open.
+ *
+ * Over a single pane a person's choice (the arrow tab, the command) wins;
  * until they make one the tray is open in a window that has room for it and
- * pushed away in one that does not.
+ * pushed away in one that does not. In a split layout it is a menu under the
+ * top bar's Environment button: closed until that button, or the command,
+ * drops it down.
  */
 import { useCallback } from "react";
 import { selectTrayPlace, type TrayPlace, useWorkspace } from "../workspace/store";
@@ -19,11 +23,16 @@ export interface TrayState {
 export function useTray(): TrayState {
   const place = useWorkspace(selectTrayPlace);
   const chosen = useWorkspace((state) => state.trayOpen);
-  const fits = useTrayFits(place);
-  const open = place !== null && (chosen ?? fits);
+  const dropped = useWorkspace((state) => state.trayMenuOpen);
+  const fits = useTrayFits();
+  const open = place === "menu" ? dropped : place !== null && (chosen ?? fits);
   const toggle = useCallback(() => {
     if (place === null) return;
     const next = !open;
+    if (place === "menu") {
+      useWorkspace.getState().setTrayMenuOpen(next);
+      return;
+    }
     // Back to what the window's size would do anyway: the choice is dropped,
     // so the tray follows the window again.
     useWorkspace.getState().setTrayOpen(next === fits ? null : next);

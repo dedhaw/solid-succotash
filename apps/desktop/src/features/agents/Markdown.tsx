@@ -603,7 +603,7 @@ function blocksOf(blocks: Block[], keyBase: string, context: RichContext): React
         );
       case "table":
         return (
-          <div key={key} className="ag-table-wrap">
+          <div key={key} className="ag-table-wrap" data-tray-whole="">
             <table className="ag-table">
               <thead>
                 <tr>

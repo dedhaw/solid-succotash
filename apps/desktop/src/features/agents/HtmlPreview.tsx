@@ -64,7 +64,7 @@ export function HtmlPreview({ html, label, start, onEdit, onClose }: HtmlPreview
   );
   const shown = tooLarge ? "source" : view;
   return (
-    <div className="ag-html">
+    <div className="ag-html" data-tray-whole="">
       <div className="ag-html-bar">
         <span className="ag-html-name" title={label}>
           {label}
@@ -148,10 +148,15 @@ export function FilePreview({
     };
   }, [root, path]);
 
-  if (state === null) return <div className="ag-html ag-html-note">Opening {path}…</div>;
+  if (state === null)
+    return (
+      <div className="ag-html ag-html-note" data-tray-whole="">
+        Opening {path}…
+      </div>
+    );
   if ("error" in state) {
     return (
-      <div className="ag-html ag-html-note" role="alert">
+      <div className="ag-html ag-html-note" data-tray-whole="" role="alert">
         <span>{state.error}</span>
         <button type="button" className="ag-html-btn" aria-label="Close preview" onClick={onClose}>
           ×

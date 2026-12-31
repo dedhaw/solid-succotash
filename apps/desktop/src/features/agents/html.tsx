@@ -418,7 +418,7 @@ export function element(
   }
   if (tag === "table") {
     return (
-      <div key={key} className="ag-table-wrap">
+      <div key={key} className="ag-table-wrap" data-tray-whole="">
         <table className="ag-table" title={title}>
           {children}
         </table>

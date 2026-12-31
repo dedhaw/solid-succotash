@@ -1,0 +1,214 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { ChatItem, SubagentItem, ToolItem } from "./chat";
+import { runRows } from "./ToolRows";
+import { blocks } from "./tools";
+
+const tool = (id: string, more: Partial<ToolItem> = {}): ToolItem => ({
+  id,
+  at_ms: 0,
+  type: "tool",
+  tool: "Bash",
+  kind: "command",
+  target: "ls",
+  status: "done",
+  added: null,
+  removed: null,
+  subagent: null,
+  ...more,
+});
+
+const agent = (id: string, status: SubagentItem["status"]): SubagentItem => ({
+  id,
+  at_ms: 0,
+  type: "subagent",
+  name: "Explore",
+  description: "Find the callers",
+  status,
+});
+
+/** Draws a transcript that is tool activity only. `over`: something came after it. */
+function show(items: ChatItem[], over = false) {
+  const block = blocks(items)[0];
+  if (block?.type !== "run") throw new Error("expected a run");
+  return render(
+    <div>
+      {runRows({
+        units: block.units,
+        active: !over,
+        isFresh: () => false,
+        permission: (item) => (
+          <div key={item.id} className="ag-answered">
+            Allowed {item.target}
+          </div>
+        ),
+      })}
+    </div>,
+  );
+}
+
+const rows = () => [...document.querySelectorAll(".ag-tool")].map((row) => row.textContent);
+
+describe("a command's row", () => {
+  it("says what the command is for and shows the command on demand", async () => {
+    const user = userEvent.setup();
+    show([tool("a", { target: "cd /repo && npm test | tail -20", description: "Run the tests" })]);
+
+    expect(rows()).toEqual(["Run the tests..."]);
+    const more = screen.getByRole("button", { name: "Run the tests" });
+    expect(more).toHaveAttribute("title", "cd /repo && npm test | tail -20");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(document.querySelector(".ag-cmd")).toBeNull();
+
+    more.focus();
+    await user.keyboard("{Enter}");
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(document.querySelector(".ag-cmd")).toHaveTextContent("npm test | tail -20");
+    expect(document.querySelector(".ag-cmd")?.textContent).not.toContain("cd /repo");
+
+    await user.keyboard(" ");
+    expect(document.querySelector(".ag-cmd")).toBeNull();
+  });
+
+  it("shows a command that has no description without its cd", () => {
+    show([tool("a", { target: "cd /repo && npm test", status: "running" })]);
+    expect(rows()).toEqual(["Running...npm test"]);
+    expect(document.querySelector(".ag-tool")).toHaveClass("ag-live");
+  });
+
+  it("is plain text when it already says the whole command", () => {
+    show([tool("a", { target: "npm test" })]);
+    expect(rows()).toEqual(["Ran...npm test"]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says that a described command was refused", () => {
+    show([tool("a", { description: "Delete the build", status: "denied" })]);
+    expect(rows()).toEqual(["Denied...Delete the build"]);
+  });
+});
+
+describe("a run of tool calls", () => {
+  const five = [
+    tool("a", { description: "Install" }),
+    tool("b", { tool: "Read", kind: "read", target: "lib/auth.ts" }),
+    tool("c", { tool: "Edit", kind: "edit", target: "lib/auth.ts", added: 9, removed: 4 }),
+    tool("d", { target: "npm test", status: "failed" }),
+    tool("e", { tool: "Read", kind: "read", target: "README.md" }),
+  ];
+
+  it("folds into one row that opens with a click or a key", async () => {
+    const user = userEvent.setup();
+    show(five, true);
+
+    expect(rows()).toEqual(["Ran 2 commands, read 2 files, edited 1 file1 failed+9 −4"]);
+    const fold = screen.getByRole("button");
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    // A call that failed is counted, and marks the row.
+    expect(fold).toHaveAttribute("data-status", "failed");
+
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(rows().slice(1)).toEqual([
+      "Install...",
+      "Read...lib/auth.ts",
+      "Edited...lib/auth.ts+9 −4",
+      "Ran...npm test",
+      "Read...README.md",
+    ]);
+    expect(document.querySelector('.ag-group-rows [data-status="failed"]')).toHaveTextContent(
+      "npm test",
+    );
+    // Opened rows do not rise in as new ones do.
+    expect(document.querySelector(".ag-group-rows .ag-new")).toBeNull();
+
+    fold.focus();
+    await user.keyboard("{Enter}");
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("keeps the call that runs now in sight", () => {
+    show([...five, tool("f", { description: "Run the tests again", status: "running" })]);
+    expect(rows()).toEqual([
+      "Ran 2 commands, read 2 files, edited 1 file1 failed+9 −4",
+      "Run the tests again...",
+    ]);
+    expect(document.querySelectorAll(".ag-live")).toHaveLength(1);
+  });
+
+  it("stays open as it grows", async () => {
+    const user = userEvent.setup();
+    const view = show([...five, tool("f", { status: "running" })]);
+    await user.click(screen.getByRole("button", { name: /Ran 2 commands/ }));
+    expect(rows()).toHaveLength(7);
+
+    const next = blocks([...five, tool("f"), tool("g", { status: "running" })])[0];
+    if (next?.type !== "run") throw new Error("expected a run");
+    view.rerender(
+      <div>
+        {runRows({
+          units: next.units,
+          active: true,
+          isFresh: () => false,
+          permission: () => null,
+        })}
+      </div>,
+    );
+    const fold = screen.getByRole("button", { name: /Ran 3 commands/ });
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(rows()).toHaveLength(8);
+  });
+
+  it("does not fold a single call", () => {
+    show([tool("a", { target: "npm test" })], true);
+    expect(rows()).toEqual(["Ran...npm test"]);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("a sub-agent", () => {
+  const calls = [
+    tool("a", { tool: "Grep", kind: "search", target: "redirect(", subagent: "g" }),
+    tool("b", { tool: "Read", kind: "read", target: "lib/auth.ts", subagent: "g" }),
+    tool("c", { tool: "Read", kind: "read", target: "lib/session.ts", subagent: "g" }),
+  ];
+
+  it("folds its own calls under its row while it works", () => {
+    show([
+      agent("g", "running"),
+      ...calls,
+      tool("d", {
+        tool: "Grep",
+        kind: "search",
+        target: "login",
+        status: "running",
+        subagent: "g",
+      }),
+    ]);
+    expect(rows()).toEqual([
+      "Explore...Find the callers",
+      "Searched 1 time, read 2 files",
+      "Searching...login",
+    ]);
+    expect(document.querySelector(".ag-group")).toHaveClass("ag-sub");
+    expect(document.querySelectorAll(".ag-tool.ag-live")).toHaveLength(2);
+  });
+
+  it("folds with the calls around it once it is over, and still opens to its calls", async () => {
+    const user = userEvent.setup();
+    show([tool("x", { target: "npm test" }), agent("g", "done"), ...calls], true);
+
+    expect(rows()).toEqual(["Ran 1 command, ran 1 agent"]);
+    await user.click(screen.getByRole("button"));
+    expect(rows().slice(1)).toEqual([
+      "Ran...npm test",
+      "ExploreFind the callers",
+      "Searched 1 time, read 2 files",
+    ]);
+    const group = document.querySelector(".ag-group-rows .ag-group") as HTMLElement;
+    await user.click(within(group).getByRole("button"));
+    expect(within(group).getByText("lib/session.ts")).toBeInTheDocument();
+  });
+});
