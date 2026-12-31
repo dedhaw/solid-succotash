@@ -42,11 +42,12 @@ import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
 import { pullLink, usePull } from "../worktrees/pulls";
-import { closeWorkspace, nameDraft, revealWorkspace } from "./actions";
+import { closeWorkspace, isGroup, nameDraft, revealWorkspace } from "./actions";
 import { NewWorkspace } from "./NewWorkspace";
 import { PullAction, rowTitle, usePullCommands } from "./pull";
 import { type Presence, ROW_MS, Row, reducedMotion, sameRows, usePresence } from "./rows";
 import "./sidebar.css";
+import { WorkspaceNameField, WorktreeList } from "./worktreeRows";
 
 const STATUS_WORDS: Record<Workspace["status"], string> = {
   idle: "idle",
@@ -159,76 +160,162 @@ function WorkspaceRow({
   const selected = useWorkspace((state) => state.workspaceId === workspace.id);
   const selectWorkspace = useWorkspace((state) => state.selectWorkspace);
   const closable = !workspace.main;
+  // The daemon keeps it as a group: it can be named, and a worktree added to it.
+  const grouped = isGroup(workspace);
+  const addable = grouped && !workspace.main;
+  const nested = workspace.worktrees.length > 1;
+  const [renaming, setRenaming] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
   // The pull request of its branch, once the daemon has said.
   const pull = usePull(workspace.path);
   // Only an address a browser tab can show gets the button that opens it.
   const openable = pull !== undefined && pullLink(pull) !== null;
-  const actions = Number(reveal) + Number(closable) + Number(openable);
+  const actions = Number(reveal) + Number(closable) + Number(openable) + Number(addable);
   const acted = actions > 0;
+  const rename = () => {
+    if (grouped && !row.leaving) setRenaming(true);
+  };
+
+  // Back on the row once the name was typed, or the field left, with the keyboard.
+  useEffect(() => {
+    if (renaming || adding || !refocus.current) return;
+    refocus.current = false;
+    button.current?.focus();
+  }, [renaming, adding]);
+
   return (
     <Row
       entering={row.entering}
       leaving={row.leaving}
       order={at}
-      className={actions > 2 ? "sb-ws sb-acted sb-acts-3" : acted ? "sb-ws sb-acted" : "sb-ws"}
+      className={selected ? "sb-ws sb-ws-on" : "sb-ws"}
       rowRef={rowRef}
     >
-      <button
-        type="button"
-        className={selected ? "sb-row sb-row-ws sb-sel" : "sb-row sb-row-ws"}
-        aria-current={selected ? "true" : undefined}
-        title={rowTitle(workspace, opener, pull)}
-        onClick={() => selectWorkspace(workspace.id)}
+      <div
+        className={
+          actions > 3
+            ? "sb-ws-main sb-acted sb-acts-4"
+            : actions > 2
+              ? "sb-ws-main sb-acted sb-acts-3"
+              : acted
+                ? "sb-ws-main sb-acted"
+                : "sb-ws-main"
+        }
       >
-        <span className={opener ? "sb-ico sb-ico-opened" : "sb-ico"}>
-          {opener ? (
-            <GitBranchPlus size={14} strokeWidth={1.6} aria-hidden="true" />
-          ) : (
-            <BranchIcon size={14} />
-          )}
-        </span>
-        <span className="sb-text">
-          <span className="sb-branch">{workspace.name}</span>
-          {opener ? <span className="sr-only">, opened by {opener}</span> : null}
-          <span className="sb-subline">
-            <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
-            {pull ? <PullBadge pull={pull} /> : null}
-          </span>
-        </span>
-        <span className="sb-meta">
-          <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
-          {index < 9 && !row.leaving ? (
-            <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
-          ) : null}
-        </span>
-      </button>
-      {acted ? (
-        <div className="sb-acts">
-          {pull && openable ? <PullAction pull={pull} branch={workspace.branch} /> : null}
-          {reveal ? (
-            <button
-              type="button"
-              className="ws-iconbtn sb-act"
-              aria-label={`Reveal ${workspace.branch} in ${fileManagerName()}`}
-              title={`Reveal in ${fileManagerName()}`}
-              onClick={() => void revealWorkspace(workspace)}
-            >
-              <FolderIcon size={13} />
-            </button>
-          ) : null}
-          {closable ? (
-            <button
-              type="button"
-              className="ws-iconbtn sb-act sb-act-close"
-              aria-label={`Close workspace ${workspace.name}`}
-              title="Close workspace"
-              onClick={() => void closeWorkspace(workspace)}
-            >
-              <XIcon size={13} />
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+        {renaming ? (
+          <div
+            className={
+              selected ? "sb-row sb-row-ws sb-renaming sb-sel" : "sb-row sb-row-ws sb-renaming"
+            }
+          >
+            <span className="sb-ico">
+              <BranchIcon size={14} />
+            </span>
+            <span className="sb-text">
+              <WorkspaceNameField
+                workspace={workspace}
+                onDone={(byKey) => {
+                  refocus.current = byKey;
+                  setRenaming(false);
+                }}
+              />
+              <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
+            </span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            ref={button}
+            className={selected ? "sb-row sb-row-ws sb-sel" : "sb-row sb-row-ws"}
+            aria-current={selected ? "true" : undefined}
+            title={`${rowTitle(workspace, opener, pull)}${grouped ? "\nDouble-click to rename" : ""}`}
+            onClick={() => selectWorkspace(workspace.id)}
+            onDoubleClick={rename}
+            onKeyDown={(event) => {
+              if (event.key !== "F2" || !grouped) return;
+              event.preventDefault();
+              rename();
+            }}
+          >
+            <span className={opener ? "sb-ico sb-ico-opened" : "sb-ico"}>
+              {opener ? (
+                <GitBranchPlus size={14} strokeWidth={1.6} aria-hidden="true" />
+              ) : (
+                <BranchIcon size={14} />
+              )}
+            </span>
+            <span className="sb-text">
+              <span className="sb-branch">{workspace.name}</span>
+              {opener ? <span className="sr-only">, opened by {opener}</span> : null}
+              <span className="sb-subline">
+                <span className="sb-sub">{subtitle(workspace, harness, now)}</span>
+                {/* With several worktrees each draws its own, under the row. */}
+                {pull && !nested ? <PullBadge pull={pull} /> : null}
+              </span>
+            </span>
+            <span className="sb-meta">
+              <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+              {index < 9 && !row.leaving ? (
+                <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
+              ) : null}
+            </span>
+          </button>
+        )}
+        {acted && !renaming ? (
+          <div className="sb-acts">
+            {pull && openable ? <PullAction pull={pull} branch={workspace.branch} /> : null}
+            {reveal ? (
+              <button
+                type="button"
+                className="ws-iconbtn sb-act"
+                aria-label={`Reveal ${workspace.branch} in ${fileManagerName()}`}
+                title={`Reveal in ${fileManagerName()}`}
+                onClick={() => void revealWorkspace(workspace)}
+              >
+                <FolderIcon size={13} />
+              </button>
+            ) : null}
+            {addable ? (
+              <button
+                type="button"
+                className="ws-iconbtn sb-act"
+                aria-label={`Add a worktree to ${workspace.name}`}
+                title="Add worktree"
+                aria-expanded={adding}
+                onClick={() => setAdding(true)}
+              >
+                <PlusIcon size={13} />
+              </button>
+            ) : null}
+            {closable ? (
+              <button
+                type="button"
+                className="ws-iconbtn sb-act sb-act-close"
+                aria-label={`Close workspace ${workspace.name}`}
+                title={
+                  nested
+                    ? `Close workspace (deletes its ${workspace.worktrees.length} worktrees)`
+                    : "Close workspace"
+                }
+                onClick={() => void closeWorkspace(workspace)}
+              >
+                <XIcon size={13} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      <WorktreeList
+        workspace={workspace}
+        adding={adding}
+        from={at + 1}
+        onAddDone={(byKey) => {
+          refocus.current = byKey;
+          setAdding(false);
+        }}
+      />
     </Row>
   );
 }
@@ -287,84 +374,86 @@ function DraftRow({
       entering={row.entering}
       leaving={row.leaving}
       order={at}
-      className="sb-ws sb-acted sb-ws-draft"
+      className="sb-ws sb-ws-draft"
       rowRef={rowRef}
     >
-      {/* A press anywhere on the row selects it; the keyboard gets there through the name field, which selects on focus. */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: the row holds a field, so it cannot be a button */}
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: as above */}
-      <div
-        className={selected ? "sb-row sb-row-ws sb-draft sb-sel" : "sb-row sb-row-ws sb-draft"}
-        aria-current={selected ? "true" : undefined}
-        title="This workspace has no worktree yet. Name it to create one, or ask an agent here: it creates one and names it."
-        onClick={() => selectWorkspace(workspace.id)}
-      >
-        <span className="sb-ico">{busy ? <LoaderMark /> : <BranchIcon size={14} />}</span>
-        <span className="sb-text">
-          <input
-            className="sb-branch sb-name"
-            value={name}
-            placeholder="Name this workspace"
-            aria-label="Workspace name"
-            aria-describedby={error ? errorId : undefined}
-            aria-invalid={error ? true : undefined}
-            disabled={busy || row.leaving}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            autoComplete="off"
-            onChange={(event) => {
-              setName(event.target.value);
-              setError(null);
-            }}
-            onFocus={() => selectWorkspace(workspace.id)}
-            onBlur={() => {
-              // Leaving for another app is not done naming.
-              if (document.hasFocus()) void commit();
-            }}
-            onKeyDown={(event) => {
-              // The Return that picks a word while typing Japanese or Chinese.
-              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void commit();
-              } else if (event.key === "Escape" && (name !== "" || error !== null)) {
-                event.stopPropagation();
-                setName("");
-                setError(null);
-              }
-            }}
-          />
-          {error ? (
-            <span className="sb-sub sb-name-error" id={errorId} role="alert">
-              {error}
-            </span>
-          ) : (
-            <span className="sb-sub">
-              {busy ? "Creating the worktree…" : subtitle(workspace, harness, now)}
-            </span>
-          )}
-        </span>
-        <span className="sb-meta">
-          <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
-          {index >= 0 && index < 9 ? (
-            <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
-          ) : null}
-        </span>
-      </div>
-      <div className="sb-acts">
-        <button
-          type="button"
-          className="ws-iconbtn sb-act sb-act-close"
-          aria-label="Discard the new workspace"
-          title="Discard this workspace (its open tabs move to the main workspace)"
-          disabled={busy}
-          // The press must not take the focus from the name field first: leaving it names the draft.
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => discardDraft(workspace.id)}
+      <div className="sb-ws-main sb-acted">
+        {/* A press anywhere on the row selects it; the keyboard gets there through the name field, which selects on focus. */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: the row holds a field, so it cannot be a button */}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: as above */}
+        <div
+          className={selected ? "sb-row sb-row-ws sb-draft sb-sel" : "sb-row sb-row-ws sb-draft"}
+          aria-current={selected ? "true" : undefined}
+          title="This workspace has no worktree yet. Name it to create one, or ask an agent here: it creates one and names it."
+          onClick={() => selectWorkspace(workspace.id)}
         >
-          <XIcon size={13} />
-        </button>
+          <span className="sb-ico">{busy ? <LoaderMark /> : <BranchIcon size={14} />}</span>
+          <span className="sb-text">
+            <input
+              className="sb-branch sb-name"
+              value={name}
+              placeholder="Name this workspace"
+              aria-label="Workspace name"
+              aria-describedby={error ? errorId : undefined}
+              aria-invalid={error ? true : undefined}
+              disabled={busy || row.leaving}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              onChange={(event) => {
+                setName(event.target.value);
+                setError(null);
+              }}
+              onFocus={() => selectWorkspace(workspace.id)}
+              onBlur={() => {
+                // Leaving for another app is not done naming.
+                if (document.hasFocus()) void commit();
+              }}
+              onKeyDown={(event) => {
+                // The Return that picks a word while typing Japanese or Chinese.
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void commit();
+                } else if (event.key === "Escape" && (name !== "" || error !== null)) {
+                  event.stopPropagation();
+                  setName("");
+                  setError(null);
+                }
+              }}
+            />
+            {error ? (
+              <span className="sb-sub sb-name-error" id={errorId} role="alert">
+                {error}
+              </span>
+            ) : (
+              <span className="sb-sub">
+                {busy ? "Creating the worktree…" : subtitle(workspace, harness, now)}
+              </span>
+            )}
+          </span>
+          <span className="sb-meta">
+            <span className="sb-dot" data-status={workspace.status} aria-hidden="true" />
+            {index >= 0 && index < 9 ? (
+              <span className="sb-hint">{formatShortcut(`Mod+${index + 1}`)}</span>
+            ) : null}
+          </span>
+        </div>
+        <div className="sb-acts">
+          <button
+            type="button"
+            className="ws-iconbtn sb-act sb-act-close"
+            aria-label="Discard the new workspace"
+            title="Discard this workspace (its open tabs move to the main workspace)"
+            disabled={busy}
+            // The press must not take the focus from the name field first: leaving it names the draft.
+            onPointerDown={(event) => event.preventDefault()}
+            onClick={() => discardDraft(workspace.id)}
+          >
+            <XIcon size={13} />
+          </button>
+        </div>
       </div>
     </Row>
   );
@@ -440,6 +529,23 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
     else if (following.current.frame === 0) place();
   }, [rows, workspaceId, names, now, follow, place, snap]);
 
+  // A row grows or shrinks by itself too: its worktrees nested under it come
+  // and go, and its "Add worktree" field opens. The highlight follows.
+  const observer = useRef<ResizeObserver | null>(null);
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const watching = new ResizeObserver(() => {
+      if (!reducedMotion()) follow();
+      else if (following.current.frame === 0) place();
+    });
+    observer.current = watching;
+    for (const element of elements.current.values()) watching.observe(element);
+    return () => {
+      watching.disconnect();
+      observer.current = null;
+    };
+  }, [follow, place]);
+
   useEffect(() => {
     const state = following.current;
     // Row heights depend on the web font: measure again once it is in.
@@ -468,8 +574,12 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
         const workspace = row.item;
         const index = row.leaving ? -1 : live++;
         const rowRef = (element: HTMLLIElement | null) => {
-          if (element) elements.current.set(workspace.id, element);
-          else elements.current.delete(workspace.id);
+          const before = elements.current.get(workspace.id);
+          if (before && before !== element) observer.current?.unobserve(before);
+          if (element) {
+            elements.current.set(workspace.id, element);
+            observer.current?.observe(element);
+          } else elements.current.delete(workspace.id);
         };
         if (workspace.draft) {
           return (

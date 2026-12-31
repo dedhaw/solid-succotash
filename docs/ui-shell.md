@@ -682,11 +682,41 @@ staggered rise.
   once a workspace has a harness), the status dot (`data-status`), the Mod+n
   hint. Click selects. A highlight (`li.sb-hl`) slides behind the selected
   row. On hover or focus the dot and hint give way to **Reveal in Finder**
-  (only where `canReveal()`, `lib/native.ts`) and, except on main, **Close**:
-  `actions.ts` asks with `confirm`, deletes the worktree
-  (`removeWorktree`), asks once more before forcing when git refuses
-  (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
-  refreshes the list.
+  (only where `canReveal()`, `lib/native.ts`), **Add worktree** (below) and,
+  except on main, **Close**: `actions.ts` asks with one `confirm` that lists
+  every worktree the workspace holds, deletes each (`removeWorktree`), asks
+  once more, for all of them together, before forcing those git refuses
+  (`DaemonError.code === "invalid"`, uncommitted changes), says how it went
+  in one toast and refreshes the list. What git refused and was not forced
+  stays.
+- **A workspace with several worktrees** (`workspace.worktrees.length > 1`)
+  lists them under its row, in the same item (`.sb-ws-main` is the row,
+  `ul.sb-wt-list` the worktrees; `worktreeRows.tsx`): branch, status dot and
+  its own pull request badge (`usePull(path)`; the workspace's row then shows
+  none). The current worktree (`workspace.path`, where new tabs open) is lit
+  (`.sb-cur`, `aria-current`; filled while the workspace is selected). A
+  press calls `selectWorktree(path)`: the workspace is selected and that
+  worktree becomes current. The highlight covers the whole item and follows
+  it as nested rows grow in and collapse out (`usePresence` per list, and a
+  `ResizeObserver` on the rows). A one-worktree workspace nests nothing and
+  looks as it always did. Each nested row's hover actions: **Move to…** (a
+  menu drawn on `document.body`, since the list clips: the other workspaces
+  the daemon keeps, never main's, then **Own workspace**; `moveWorktree`,
+  `workspace: null` for its own) and **Remove worktree** (a confirm, the
+  same force-once ask, one toast). Main's worktree has neither.
+- **Add worktree** (the workspace row's `+`, not on main): a branch field in
+  a nested row; Enter → `createWorktree({ workspace: id })`, waits until it
+  is listed, then `selectWorktree` makes it current. A refusal is shown under
+  the field; Escape, or leaving it empty, closes it.
+- **Rename a workspace**: double-click its row, or F2 on it: the name becomes
+  a field (`WorkspaceNameField`). Enter or leaving it keeps the name
+  (`renameWorkspace`, then the list is asked again), Escape does not, and an
+  empty name, or its first worktree's branch typed back, is `null`: the
+  branch shows again. Main can be named too.
+- **An older daemon** keeps no groups: a workspace's id is then its path
+  (`isGroup` in `actions.ts` looks for `main:` / `ws_`). Add worktree, Move
+  and Rename are not offered, and Close deletes the one worktree as before.
+  A move or rename the daemon refuses (404 `not_found` included) is a toast.
 - **A workspace's pull request**: when the branch of a worktree has a pull
   request on GitHub, its row shows a small badge after the subtitle
   (`PullBadge`, features/worktrees/PullBadge.tsx): a mark for the state and
@@ -708,7 +738,11 @@ staggered rise.
   its colon when empty) while the selected workspace has one. Only an
   `https:` or `http:` address is opened (`pullLink`, any host): with another
   the badge shows, and there is no hover action, no command and, on the
-  Worktrees page, no button. A draft shows nothing. The Worktrees settings
+  Worktrees page, no button. The Worktrees page also says which workspace each
+  worktree is in (its name, else its first worktree's branch) and has a
+  **Move to…** select (the other non-main workspaces, and "Own workspace"
+  when it shares one); neither shows on an older daemon, for main, or for a
+  hidden worktree. A draft shows nothing. The Worktrees settings
   page draws the same badge as a button on each worktree's row ("Open pull
   request #108 Title — checks passing", label and tooltip). Both read one
   shared store (`usePull(path)`, `usePulls()`): one `GET /api/worktrees/pulls`

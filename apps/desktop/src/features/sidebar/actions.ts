@@ -1,12 +1,30 @@
-/** What a workspace row's hover buttons do: show its folder, and close it. */
+/**
+ * What a workspace row's hover buttons do: show its folder, close it (every
+ * worktree it holds), add a worktree to it, rename it; and what a nested
+ * worktree's do: move it to another workspace, remove it.
+ */
 import { confirm, toast } from "../../app/overlays";
-import { leaveWorktree, useWorkspace, type Workspace } from "../../app/workspace/store";
+import {
+  leaveWorktree,
+  selectWorktree,
+  useWorkspace,
+  type Workspace,
+  type WorkspaceWorktree,
+} from "../../app/workspace/store";
 import { refreshWorktrees, worktreeListed } from "../../app/workspace/sync";
 import { DaemonError } from "../../lib/daemon";
 import { NativeUnavailableError, revealInFileManager } from "../../lib/native";
 import { useAgentData } from "../agents/agentData";
 import { adoptWorktree } from "../agents/chat";
-import { activity, createWorktree, inUseAt, NO_ACTIVITY, removeWorktree } from "../worktrees/api";
+import {
+  activity,
+  createWorktree,
+  inUseAt,
+  moveWorktree,
+  NO_ACTIVITY,
+  removeWorktree,
+  renameWorkspace,
+} from "../worktrees/api";
 
 function messageOf(failure: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
@@ -41,50 +59,201 @@ async function stillRunning(path: string): Promise<string | null> {
   return inUseAt(await Promise.race([activity(), late]), path);
 }
 
+/** The worktrees a workspace's Close deletes: every one it holds, main's never. */
+function closingWorktrees(workspace: Workspace): { path: string; branch: string }[] {
+  if (workspace.main || workspace.draft) return [];
+  const listed = workspace.worktrees.filter((worktree) => !worktree.main);
+  return listed.length > 0 ? listed : [{ path: workspace.path, branch: workspace.branch }];
+}
+
+/** "a (/x), b (/y) and c (/z)". */
+function listOf(worktrees: { path: string; branch: string }[]): string {
+  const parts = worktrees.map((worktree) => `${worktree.branch} (${worktree.path})`);
+  return parts.length < 2
+    ? (parts[0] ?? "")
+    : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
+
 /**
- * Closes a workspace: after a confirm, its worktree folder is deleted from
- * disk (the branch is kept). The confirm says so when agents or terminals
- * are still running in it. git refuses while the folder has uncommitted
- * changes; that is asked about once more before forcing. The main worktree
- * cannot be closed. Closing the selected workspace shows the one used before
- * it (main when there is none): never the welcome screen.
+ * Deletes worktrees, asked about already: git's refusals (uncommitted
+ * changes) are asked about once more, together, before forcing. Says how it
+ * went in one toast, leaves what was deleted, and refreshes the list.
+ * `what` names them in that toast and the second ask.
+ */
+async function removeAll(
+  repo: string,
+  worktrees: { path: string; branch: string }[],
+  what: string,
+  verb: "close" | "remove" = "close",
+): Promise<void> {
+  const removed: string[] = [];
+  const refused: { path: string; branch: string; message: string }[] = [];
+  const failed: string[] = [];
+  for (const worktree of worktrees) {
+    try {
+      await removeWorktree(repo, worktree.path);
+      removed.push(worktree.path);
+    } catch (failure) {
+      // Only git saying no is worth forcing; a dropped connection is not.
+      if (failure instanceof DaemonError && failure.code === "invalid") {
+        refused.push({ ...worktree, message: failure.message });
+      } else failed.push(`${worktree.branch}: ${messageOf(failure)}`);
+    }
+  }
+  if (refused.length > 0) {
+    const one = refused.length === 1 ? refused[0] : undefined;
+    const force = await confirm({
+      title: one ? `Delete ${one.branch} anyway?` : `Delete ${refused.length} worktrees anyway?`,
+      body: refused.map((worktree) => worktree.message).join(" "),
+      confirmLabel: "Delete anyway",
+      danger: true,
+    });
+    if (force) {
+      for (const worktree of refused) {
+        try {
+          await removeWorktree(repo, worktree.path, true);
+          removed.push(worktree.path);
+        } catch (failure) {
+          failed.push(`${worktree.branch}: ${messageOf(failure)}`);
+        }
+      }
+    }
+  }
+  if (failed.length > 0) {
+    const reason = worktrees.length === 1 ? failed[0]?.replace(/^[^:]*: /, "") : failed.join("; ");
+    toast(`Could not ${verb} ${what}: ${reason}`);
+  } else if (removed.length === 1) toast(`Deleted ${removed[0]}`);
+  else if (removed.length > 1) toast(`Deleted ${removed.length} worktrees of ${what}`);
+  if (removed.length === 0) return;
+  // Straight to the workspace used before it, without waiting for the list.
+  for (const path of removed) leaveWorktree(path);
+  await refreshWorktrees();
+}
+
+/**
+ * Closes a workspace: after one confirm that lists them, every worktree it
+ * holds is deleted from disk (the branches are kept). The confirm says so
+ * when agents or terminals are still running in them. git refuses a folder
+ * with uncommitted changes; those are asked about once more, together,
+ * before forcing. The main worktree cannot be closed. Closing the selected
+ * workspace shows the one used before it (main when there is none): never
+ * the welcome screen.
  */
 export async function closeWorkspace(workspace: Workspace): Promise<void> {
   const repo = useWorkspace.getState().repo;
-  if (workspace.main || !repo || repo.provisional) return;
-  const running = await stillRunning(workspace.path);
+  const worktrees = closingWorktrees(workspace);
+  if (worktrees.length === 0 || !repo || repo.provisional) return;
+  const running = (await Promise.all(worktrees.map((worktree) => stillRunning(worktree.path))))
+    .map((said, index) =>
+      said && worktrees.length > 1 ? `In ${worktrees[index]?.branch}: ${said}` : said,
+    )
+    .filter((said): said is string => said !== null)
+    .map((said) => `${said[0]?.toUpperCase()}${said.slice(1)}`);
   const sure = await confirm({
-    title: `Close ${workspace.branch}?`,
-    body: `This deletes the worktree folder ${workspace.path} from disk. The branch is kept.${
-      running ? ` ${running[0]?.toUpperCase()}${running.slice(1)}` : ""
-    }`,
-    confirmLabel: "Close and delete folder",
+    title: `Close ${workspace.name}?`,
+    body: `${
+      worktrees.length === 1
+        ? `This deletes the worktree folder ${worktrees[0]?.path} from disk. The branch is kept.`
+        : `This deletes the folders of its ${worktrees.length} worktrees from disk: ${listOf(worktrees)}. The branches are kept.`
+    }${running.length > 0 ? ` ${running.join(" ")}` : ""}`,
+    confirmLabel: worktrees.length === 1 ? "Close and delete folder" : "Close and delete folders",
     danger: true,
   });
   if (!sure) return;
+  await removeAll(repo.id, worktrees, workspace.name);
+}
+
+/**
+ * Deletes one worktree of a workspace that holds several (its nested row's
+ * Remove), after a confirm; the rest of the workspace stays. Asks once more
+ * before forcing when git refuses.
+ */
+export async function removeOneWorktree(worktree: WorkspaceWorktree): Promise<void> {
+  const repo = useWorkspace.getState().repo;
+  if (worktree.main || !repo || repo.provisional) return;
+  const running = await stillRunning(worktree.path);
+  const sure = await confirm({
+    title: `Remove ${worktree.branch}?`,
+    body: `This deletes the worktree folder ${worktree.path} from disk. The branch is kept.${
+      running ? ` ${running[0]?.toUpperCase()}${running.slice(1)}` : ""
+    }`,
+    confirmLabel: "Remove and delete folder",
+    danger: true,
+  });
+  if (!sure) return;
+  await removeAll(repo.id, [worktree], worktree.branch, "remove");
+}
+
+/**
+ * Whether the daemon keeps this workspace as a group (`main:…`, `ws_…`): an
+ * older one does not (each worktree is its own, its id the path), and then
+ * nothing can be moved, added to or renamed.
+ */
+export function isGroup(workspace: Pick<Workspace, "id" | "draft">): boolean {
+  return !workspace.draft && (workspace.id.startsWith("ws_") || workspace.id.startsWith("main:"));
+}
+
+/** What a failed move or rename says: an older daemon does not know either. */
+function groupFailure(failure: unknown): string {
+  if (failure instanceof DaemonError && failure.code === "not_found" && failure.status === 404) {
+    return `${messageOf(failure)} (an older daemon cannot do this)`;
+  }
+  return messageOf(failure);
+}
+
+/**
+ * Moves a worktree into another workspace, or with `to: null` into a new
+ * workspace of its own. Toasts what went wrong; the list follows.
+ */
+export async function moveToWorkspace(
+  worktree: { path: string; branch: string },
+  to: { id: string; name: string } | null,
+): Promise<boolean> {
+  const repo = useWorkspace.getState().repo;
+  if (!repo || repo.provisional) return false;
   try {
-    try {
-      await removeWorktree(repo.id, workspace.path);
-    } catch (failure) {
-      // Only git saying no is worth forcing; a dropped connection is not.
-      if (!(failure instanceof DaemonError && failure.code === "invalid")) throw failure;
-      const force = await confirm({
-        title: `Delete ${workspace.branch} anyway?`,
-        body: failure.message,
-        confirmLabel: "Delete anyway",
-        danger: true,
-      });
-      if (!force) return;
-      await removeWorktree(repo.id, workspace.path, true);
-    }
+    await moveWorktree({ repo: repo.id, path: worktree.path, workspace: to?.id ?? null });
   } catch (failure) {
-    toast(`Could not close ${workspace.branch}: ${messageOf(failure)}`);
+    toast(`Could not move ${worktree.branch}: ${groupFailure(failure)}`);
+    return false;
+  }
+  await refreshWorktrees();
+  return true;
+}
+
+/**
+ * Names a workspace. Empty, or its first worktree's branch typed back:
+ * no name of its own, so it shows that branch again.
+ */
+export async function nameWorkspace(workspace: Workspace, typed: string): Promise<void> {
+  const name = typed.trim();
+  const branch = workspace.worktrees[0]?.branch ?? workspace.branch;
+  const next = name === "" || name === branch ? null : name;
+  try {
+    await renameWorkspace(workspace.id, next);
+  } catch (failure) {
+    toast(`Could not rename ${workspace.name}: ${groupFailure(failure)}`);
     return;
   }
-  toast(`Deleted ${workspace.path}`);
-  // Straight to the workspace used before it, without waiting for the list.
-  leaveWorktree(workspace.path);
   await refreshWorktrees();
+}
+
+/**
+ * Adds a worktree for a branch to a workspace (its "Add worktree"), and makes
+ * it the current one once the daemon lists it. Rejects with the daemon's
+ * message when the worktree cannot be made.
+ */
+export async function addWorktree(workspace: Workspace, typed: string): Promise<void> {
+  const repo = useWorkspace.getState().repo;
+  const branch = branchName(typed);
+  if (!repo || repo.provisional || branch === "" || !isGroup(workspace)) return;
+  const created = await createWorktree({ repo: repo.id, branch, workspace: workspace.id });
+  if (!(await worktreeListed(created.path))) {
+    throw new Error(
+      `${branch} was created at ${created.path}, but the daemon does not list it yet.`,
+    );
+  }
+  selectWorktree(created.path);
 }
 
 /** A name as typed, as a branch name: no spaces around it, dashes for those inside. */

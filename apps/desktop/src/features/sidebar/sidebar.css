@@ -127,9 +127,12 @@
     opacity var(--med) ease 240ms;
 }
 
-/* A workspace row: a wide button, and hover actions laid over its right edge. */
+/* A workspace row: a wide button, and hover actions laid over its right edge.
+   The worktrees nested under it are in the same item, below `.sb-ws-main`. */
 .sb-ws,
-.sb-tool {
+.sb-tool,
+.sb-ws-main,
+.sb-wt-main {
   position: relative;
   border-radius: 10px;
 }
@@ -299,8 +302,11 @@
     transform var(--fast) ease;
 }
 
-.sb-ws:hover .sb-acts,
-.sb-ws:focus-within .sb-acts {
+.sb-ws-main:hover > .sb-acts,
+.sb-ws-main:focus-within > .sb-acts,
+.sb-wt-main:hover > .sb-acts,
+.sb-wt-main:focus-within > .sb-acts,
+.sb-wt-main:has([aria-expanded="true"]) > .sb-acts {
   opacity: 1;
   transform: none;
   pointer-events: auto;
@@ -569,4 +575,119 @@
 .sb-acts-3:focus-within .sb-row:not(:has(.sb-hint)) .sb-text {
   -webkit-mask-image: linear-gradient(to left, transparent 58px, #000 78px);
   mask-image: linear-gradient(to left, transparent 58px, #000 78px);
+}
+
+/* Four hover actions (pull request, reveal, add worktree, close). */
+.sb-ws-main.sb-acts-4:hover .sb-row .sb-text,
+.sb-ws-main.sb-acts-4:focus-within .sb-row .sb-text {
+  -webkit-mask-image: linear-gradient(to left, transparent 62px, #000 82px);
+  mask-image: linear-gradient(to left, transparent 62px, #000 82px);
+}
+
+.sb-ws-main.sb-acts-4:hover .sb-row:not(:has(.sb-hint)) .sb-text,
+.sb-ws-main.sb-acts-4:focus-within .sb-row:not(:has(.sb-hint)) .sb-text {
+  -webkit-mask-image: linear-gradient(to left, transparent 84px, #000 104px);
+  mask-image: linear-gradient(to left, transparent 84px, #000 104px);
+}
+
+/* The worktrees of a workspace that holds several, under its row: indented
+   to its name, one line each. The current one (where new tabs open) is lit. */
+.sb-wt-list {
+  padding-bottom: 4px;
+}
+
+.sb-wt {
+  margin-bottom: 1px;
+}
+
+.sb-row-wt {
+  gap: 7px;
+  height: 26px;
+  padding: 0 10px 0 30px;
+  border-radius: 8px;
+}
+
+.sb-row-wt .sb-branch {
+  font-size: 12px;
+}
+
+.sb-row.sb-row-wt .sb-meta {
+  padding-top: 0;
+}
+
+.sb-row-wt.sb-cur {
+  color: var(--text-soft);
+}
+
+.sb-row-wt.sb-cur .sb-ico {
+  color: var(--accent);
+}
+
+/* In the selected workspace the current worktree is where the stage works. */
+.sb-ws-on .sb-row-wt.sb-cur,
+.sb-ws-on .sb-row-wt.sb-cur:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.sb-acts-wt {
+  top: 1px;
+  right: 4px;
+}
+
+.sb-wt-main.sb-acted:hover > .sb-row.sb-row-wt .sb-text,
+.sb-wt-main.sb-acted:focus-within > .sb-row.sb-row-wt .sb-text {
+  -webkit-mask-image: linear-gradient(to left, transparent 4px, #000 20px);
+  mask-image: linear-gradient(to left, transparent 4px, #000 20px);
+}
+
+.sb-wt-main.sb-acted:hover .sb-row-wt > .wt-pr,
+.sb-wt-main.sb-acted:focus-within .sb-row-wt > .wt-pr {
+  opacity: 0;
+}
+
+.sb-wt-main.sb-acts-2:hover > .sb-row.sb-row-wt .sb-text,
+.sb-wt-main.sb-acts-2:focus-within > .sb-row.sb-row-wt .sb-text {
+  -webkit-mask-image: linear-gradient(to left, transparent 30px, #000 46px);
+  mask-image: linear-gradient(to left, transparent 30px, #000 46px);
+}
+
+.sb-wt-add .sb-row-wt {
+  height: auto;
+  min-height: 26px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+/* "Move to…": drawn on the page, below its button (the list clips). */
+.sb-move-menu {
+  position: fixed;
+  z-index: 40;
+  max-width: 260px;
+}
+
+.sb-move-name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A workspace's name, typed in place of it (double-click, F2). */
+.sb-ws-name {
+  color: var(--text);
+}
+
+@media (hover: none) {
+  .sb-wt-main .sb-acts-wt {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+
+  .sb-wt-main > .sb-row-wt {
+    padding-right: 58px;
+  }
 }

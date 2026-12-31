@@ -34,6 +34,7 @@ import {
   inUse,
   isHidden,
   listWorktrees,
+  moveWorktree,
   NO_ACTIVITY,
   type Repo,
   type RepoWorktrees,
@@ -41,6 +42,7 @@ import {
   removeWorktree,
   showWorktree,
   terminalsIn,
+  type WorkspaceGroup,
   type Worktree,
 } from "./api";
 import "./worktrees.css";
@@ -69,6 +71,85 @@ export function worktreeLabel(worktree: Worktree): string {
   if (worktree.bare) return "bare repository";
   if (worktree.head) return worktree.head.slice(0, 7);
   return worktree.path.split("/").filter(Boolean).pop() ?? worktree.path;
+}
+
+/** What a workspace is called: its name, else its first worktree's branch. */
+export function groupName(group: WorkspaceGroup, worktrees: Worktree[]): string {
+  if (group.name) return group.name;
+  const first = worktrees.find((worktree) => samePath(worktree.path, group.worktrees[0] ?? ""));
+  return first ? worktreeLabel(first) : "workspace";
+}
+
+/** "Own workspace", sent as `workspace: null`. */
+const OWN = "\u0000own";
+
+/**
+ * Which workspace a worktree is in, and a menu that moves it to another one
+ * or to one of its own. Only where the daemon keeps workspaces as groups; the
+ * main worktree cannot move, and nothing moves into main's.
+ */
+function WorkspaceOf({
+  worktree,
+  groups,
+  worktrees,
+  onChanged,
+}: {
+  worktree: Worktree;
+  groups: WorkspaceGroup[];
+  worktrees: Worktree[];
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const label = worktreeLabel(worktree);
+  const own = groups.find((group) => group.id === worktree.workspace);
+  if (!own) return null;
+  const name = groupName(own, worktrees);
+  const movable = !worktree.main && !own.id.startsWith("main:");
+  const targets = groups.filter((group) => group.id !== own.id && !group.id.startsWith("main:"));
+  const alone = own.worktrees.length <= 1;
+
+  const move = async (to: string) => {
+    if (to === "") return;
+    setBusy(true);
+    try {
+      await moveWorktree({
+        repo: worktree.repo,
+        path: worktree.path,
+        workspace: to === OWN ? null : to,
+      });
+      onChanged();
+    } catch (failure) {
+      toast(`Could not move ${label}: ${messageOf(failure)}`);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <span className="wt-ws" title={`In the workspace ${name}`}>
+        <span className="sr-only">In the workspace </span>
+        {name}
+      </span>
+      {movable && (targets.length > 0 || !alone) ? (
+        <select
+          className="wt-move"
+          aria-label={`Move ${label} to a workspace`}
+          title="Move to another workspace"
+          value=""
+          disabled={busy}
+          onChange={(event) => void move(event.target.value)}
+        >
+          <option value="">Move to…</option>
+          {targets.map((group) => (
+            <option key={group.id} value={group.id}>
+              {groupName(group, worktrees)}
+            </option>
+          ))}
+          {alone ? null : <option value={OWN}>Own workspace</option>}
+        </select>
+      ) : null}
+    </>
+  );
 }
 
 function flagsOf(worktree: Worktree): string[] {
@@ -226,6 +307,8 @@ function Confirm({
 
 function WorktreeRow({
   worktree,
+  groups,
+  worktrees,
   active,
   agents,
   terminals,
@@ -233,6 +316,9 @@ function WorktreeRow({
   onChanged,
 }: {
   worktree: Worktree;
+  /** The repository's workspaces; absent on an older daemon. */
+  groups: WorkspaceGroup[] | undefined;
+  worktrees: Worktree[];
   active: boolean;
   agents: number;
   /** Running terminals in it that are not an agent's own. */
@@ -349,6 +435,14 @@ function WorktreeRow({
           {label}
         </button>
         {flags.length > 0 ? <span className="wt-flags">{flags.join(", ")}</span> : null}
+        {groups && !hidden ? (
+          <WorkspaceOf
+            worktree={worktree}
+            groups={groups}
+            worktrees={worktrees}
+            onChanged={onChanged}
+          />
+        ) : null}
         {pull && pullLink(pull) !== null ? (
           <button
             type="button"
@@ -554,6 +648,8 @@ function RepoSection({
             <WorktreeRow
               key={worktree.path}
               worktree={worktree}
+              groups={entry.workspaces}
+              worktrees={worktrees}
               active={activeWorktree !== null && samePath(worktree.path, activeWorktree)}
               agents={agentsIn(running.agents, worktree.path)}
               terminals={terminalsIn(running.terminals, worktree.path)}
