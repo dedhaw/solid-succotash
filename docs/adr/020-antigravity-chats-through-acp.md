@@ -47,6 +47,12 @@ What agy does differently, and the owner accepted:
 - The turn, and so "working", goes on while a command runs in the background.
 - No usage limits of the account were seen.
 
+The chat has agy's modes under the names that Claude Code chats use: Ask,
+Accept edits and Plan. The owner asked for the same window, and that window has
+them. A chat is in Ask until the person changes it, and nothing else does. In
+Accept edits agy changes files without a request, and still asks before each
+command.
+
 ## Consequences
 
 ### Positive
