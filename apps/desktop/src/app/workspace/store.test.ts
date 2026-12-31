@@ -58,6 +58,21 @@ beforeEach(() => {
   workspace().syncDaemon([APP, SITE], []);
 });
 
+describe("how long an agent has been working", () => {
+  it("is the start of the newest session still running in the worktree", () => {
+    workspace().openRepo("r1");
+    workspace().syncDaemon(null, [
+      session("/code/app-login", "finished", 5),
+      session("/code/app-login", "running", 9),
+    ]);
+    const [main, login] = workspace().workspaces;
+    expect(login).toMatchObject({ status: "working", since: 9 });
+    expect(main?.since).toBeNull();
+    workspace().syncDaemon(null, [session("/code/app-login", "finished", 9)]);
+    expect(workspace().workspaces[1]).toMatchObject({ status: "done", since: null });
+  });
+});
+
 describe("opening and closing a repository", () => {
   it("starts on the welcome screen: no repository, the sidebar a pill, no tray", () => {
     expect(workspace().repo).toBeNull();
