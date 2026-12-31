@@ -289,8 +289,26 @@ fn words(content: &Value) -> Option<String> {
         }
         None => content.as_str()?.to_string(),
     };
-    let text = text.trim();
-    (!text.is_empty()).then(|| bounded_text(text))
+    let text = task(text.trim());
+    (!text.is_empty()).then(|| bounded_text(&text))
+}
+
+/// The task a script gave, without the note to the model that the CLI puts
+/// before it and the indent it gives each line. Another text stays as it is.
+fn task(text: &str) -> String {
+    let given = text
+        .strip_prefix("[Workflow harness")
+        .and_then(|note| note.split_once("task text follows:\n"));
+    match given {
+        Some((_, task)) => {
+            let lines = task.lines();
+            let lines: Vec<_> = lines
+                .map(|it| it.strip_prefix("  ").unwrap_or(it))
+                .collect();
+            lines.join("\n").trim().to_string()
+        }
+        None => text.to_string(),
+    }
 }
 
 #[cfg(test)]
