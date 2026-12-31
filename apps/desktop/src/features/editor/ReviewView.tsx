@@ -5,7 +5,14 @@
  * whose `ref` is `review:<worktree>` (`open.ts`); the Environment tray's
  * "Review changes" opens it. See docs/features/changes.md.
  */
-import { ChevronRight, List, WrapText } from "lucide-react";
+import {
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  List,
+  RefreshCw,
+  WrapText,
+} from "lucide-react";
 import {
   type KeyboardEvent,
   memo,
@@ -522,11 +529,29 @@ export function ReviewView({ tab, visible, worktree }: TabViewProps & { worktree
         >
           <WrapText size={15} aria-hidden="true" />
         </button>
-        <button type="button" className="ed-btn" disabled={count === 0} onClick={toggleAll}>
-          {allCollapsed ? "Expand all" : "Collapse all"}
+        <button
+          type="button"
+          className="ws-iconbtn"
+          aria-label={allCollapsed ? "Expand all" : "Collapse all"}
+          title={allCollapsed ? "Expand all" : "Collapse all"}
+          disabled={count === 0}
+          onClick={toggleAll}
+        >
+          {allCollapsed ? (
+            <ChevronsUpDown size={15} aria-hidden="true" />
+          ) : (
+            <ChevronsDownUp size={15} aria-hidden="true" />
+          )}
         </button>
-        <button type="button" className="ed-btn ed-quiet" aria-busy={asking} onClick={refresh}>
-          Refresh
+        <button
+          type="button"
+          className="ws-iconbtn"
+          aria-label="Refresh"
+          title="Refresh"
+          aria-busy={asking}
+          onClick={refresh}
+        >
+          <RefreshCw size={14} aria-hidden="true" />
         </button>
       </div>
       {changes?.truncated ? (

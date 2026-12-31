@@ -9,7 +9,7 @@
 
 /* ---------- "3 files changed +12 −3" ---------- */
 .rv-head {
-  gap: 10px;
+  gap: 6px 10px;
   /* Its buttons are taller on a phone. */
   height: auto;
   min-height: 36px;
@@ -55,14 +55,18 @@
   white-space: nowrap;
 }
 
-.rv-wrap {
+.rv-head .ws-iconbtn {
   flex: none;
+}
+
+.rv-head .ws-iconbtn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
 }
 
 /* Only where the list of files has no column of its own. */
 .rv-list-btn {
   display: none;
-  flex: none;
 }
 
 .rv-wrap[aria-pressed="true"] {
