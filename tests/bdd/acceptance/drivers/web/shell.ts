@@ -15,7 +15,8 @@ import { click, clickText, fill, open, press, q, read, see } from "./page.js";
 // as its `aria-label`) and `.st-tab[data-tab]` (the tab in the strip).
 
 const SHELL = ".shell";
-const ONLINE = `${SHELL} [role="status"].status-online`;
+/** The connection status of the top bar. Its class says which: `status-online` while connected. */
+const STATUS = `${SHELL} [role="status"].status`;
 const WELCOME = `${SHELL} [aria-label="Welcome"]`;
 const SWITCHER = `${SHELL} button[aria-label="Switch repository"]`;
 const REPO_MENU = `${SHELL} [role="menu"][aria-label="Repositories"]`;
@@ -337,7 +338,23 @@ export async function closeSettings(ctx: VerbContext): Promise<void> {
 
 /** Waits until the top bar's status says Workspace reaches the daemon. */
 export async function connected(ctx: VerbContext, label: string): Promise<void> {
-  await see(ctx, ONLINE, label);
+  if (!(await online(ctx, label))) throw new Error(`${label}: it never did.`);
+}
+
+/**
+ * Whether the top bar's status turns to connected. While connected it draws
+ * nothing (only words for a screen reader), so there is nothing to wait to
+ * see: the status is read until it says so.
+ */
+export async function online(ctx: VerbContext, label: string, waitMs = 20_000): Promise<boolean> {
+  const found = await read<{ online: boolean }>(
+    ctx,
+    STATUS,
+    '(status) => ({ online: status.classList.contains("status-online") })',
+    label,
+    { done: "(value) => value.online", waitMs, highlight: false },
+  );
+  return found?.online === true;
 }
 
 export const verbs = {
@@ -374,7 +391,7 @@ export const verbs = {
    * there for screen readers.
    */
   async connectionStatus(ctx: VerbContext): Promise<{ status: string; connected: boolean }> {
-    const online = await see(ctx, ONLINE, "Status turns to connected", { optional: true });
+    const isOnline = await online(ctx, "Status turns to connected");
     const status =
       (
         await read<{ text: string }>(
@@ -384,7 +401,7 @@ export const verbs = {
           "Read the connection status",
         )
       )?.text ?? "";
-    return { status, connected: online && status === "Connected" };
+    return { status, connected: isOnline && status === "Connected" };
   },
 
   /** Opens Settings on one of its pages (Notifications, Machines, Connection, ...). */
