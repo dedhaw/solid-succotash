@@ -741,6 +741,18 @@ impl Spawner for Service {
         Ok(info.id)
     }
 
+    fn end(&self, id: &str) {
+        // Not there any more: nothing runs in it.
+        let _ = self.kill(id);
+    }
+
+    fn ended(&self, id: &str) -> Option<Option<i32>> {
+        match lock(&self.terminals).get(id) {
+            Some(terminal) => lock(&terminal.shared.state).exit,
+            None => Some(None),
+        }
+    }
+
     fn last_activity_ms(&self, id: &str) -> Option<u64> {
         let terminals = lock(&self.terminals);
         let at = terminals
