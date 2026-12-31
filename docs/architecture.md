@@ -85,7 +85,9 @@ unchanged.
 | `agent_chat` | `item` | `{ session_id, seq, item }`: a transcript item was added or replaced |
 | `agent_chat` | `delta` | `{ session_id, seq, item_id, text }`: more streamed text |
 | `agent_chat` | `removed` | `{ id }` |
-| `worktrees` | `changed` | `{ repo }` |
+| `worktrees` | `created` | `{ repo, repo_id, path, branch, origin, worktrees }`: a worktree appeared. `origin` is `app` (made through the API) or `external` (made by an agent or by hand); `worktrees` is every worktree path of the repository afterwards |
+| `worktrees` | `removed` | `{ repo, repo_id, path }` |
+| `worktrees` | `changed` | `{ repo }`: follows every `created` and `removed`, and any other change to the list |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `notify` | `history` | `{ unread }` (marked read, cleared, or recorded without announcing) |

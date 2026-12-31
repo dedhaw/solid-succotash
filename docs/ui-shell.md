@@ -82,7 +82,7 @@ stylesheet with its component, `mobile.css` last.
 | `repo` | `RepoRef \| null` | The open repository (`id`, `name`, `path`, `provisional?`). `null` = welcome. |
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
-| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count. |
+| `workspaces` | `Workspace[]` | One per git worktree of `repo`, main first: `id` (= `path`), `branch`, `path`, `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`), `main`, `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, and an agent counts in a worktree it created as well as the one it started in. `opener?` is the provider id of the agent that created the worktree, or null. |
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
 | `layout` | `Layout` | The preset last applied (`single \| cols2 \| rows2 \| left1right2 \| top2bottom1 \| cols3 \| grid`), or `custom` once a tab or handle drag changed the tree. |
@@ -476,6 +476,7 @@ where the engine has no Web Animations (jsdom): then nothing lingers.
 ```ts
 import { toast, confirm } from "../../app/overlays";
 const id = toast("Opened ~/code/app in Finder", { duration? });   // ms, default TOAST_MS
+toast("Claude Code opened feat/login", { action: { label: "Show", run } }); // one button on the toast
 const ok = await confirm({ title, body?, confirmLabel?, cancelLabel?, danger? }); // Promise<boolean>
 ```
 
