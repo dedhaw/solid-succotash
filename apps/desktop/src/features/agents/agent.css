@@ -2762,7 +2762,7 @@ label.ag-choice:hover {
 
 /* Room for the harness, its model and a title. */
 .st-tab.st-active[data-kind="agent"] {
-  max-width: min(420px, calc(100% - 32px));
+  max-width: min(420px, calc(100cqw - 44px));
 }
 
 /* A narrow pane: the harness, its model and the arrow stay whole for as long
