@@ -124,7 +124,7 @@ describe("Browser view outside the desktop app (iframe fallback)", () => {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }
     expect(frames()).toHaveLength(0);
-    expect(address()).toHaveAttribute("placeholder", "Enter a URL");
+    expect(address()).toHaveAttribute("placeholder", "Search Google or enter a URL");
     expect(document.querySelector(".tl-frame")).toHaveAttribute("data-blank", "true");
     await waitFor(() => expect(address()).toHaveFocus());
   });
@@ -209,6 +209,13 @@ describe("Browser view outside the desktop app (iframe fallback)", () => {
     expect(address()).not.toHaveFocus();
     expect(address()).toHaveValue("http://localhost:3000/");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("searches Google for what is typed that is not an address", async () => {
+    render(<View />);
+    await visit("tauri webview");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(frames()[0]).toHaveAttribute("src", "https://www.google.com/search?q=tauri%20webview");
   });
 
   it("refuses the app's own address", async () => {
