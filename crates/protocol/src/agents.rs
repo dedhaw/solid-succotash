@@ -220,6 +220,12 @@ pub struct WorktreeSpawned {
     /// daemon that did not say it.
     #[serde(default)]
     pub from: String,
+    /// Id of the workspace (`WorkspaceGroup`) the new worktree joined: the one
+    /// that holds the agent's home, or for an agent at home in the main
+    /// worktree the workspace its first worktree started. Empty when the
+    /// worktree is no worktree of a registered repository.
+    #[serde(default)]
+    pub workspace: String,
 }
 
 /// One entry of `GET /api/agents/spawned`: a worktree an agent created, and
@@ -1231,6 +1237,7 @@ mod tests {
             },
             moved: true,
             from: "/repo-wt/earlier".into(),
+            workspace: "ws_1".into(),
         };
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -1246,6 +1253,7 @@ mod tests {
                 },
                 "moved": true,
                 "from": "/repo-wt/earlier",
+                "workspace": "ws_1",
             })
         );
     }

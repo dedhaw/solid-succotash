@@ -217,7 +217,7 @@ saved as failed and not started again.
 |---|---|---|
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
-| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, moved, from }` |
+| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, moved, from, workspace }` |
 | `agents` | `moved` | `{ id, provider, home }`: a terminal session's `home` changed (see "Where an agent belongs") |
 
 `finished` is published for failures too; `exit_code` tells them apart (0 is
@@ -280,6 +280,13 @@ The agent's session is changed and announced first, so whoever hears
   if it changed), then `agents`/`worktree_spawned`.
 - A terminal session: it is saved, then `agents`/`moved` if its `home`
   changed, then `agents`/`worktree_spawned`.
+
+Before that event the worktree is shown and joins the agent's workspace (see
+"Workspaces: groups of worktrees" in [worktrees.md](worktrees.md)): the one
+holding the agent's `home` as it was then, or for an agent at home in the
+main worktree the workspace its first worktree started. `workspace` is that
+workspace's id; empty when the worktrees feature is not at hand or the path
+is no worktree of a registered repository.
 
 Who made it is also written to `<data dir>/agents/spawned.json` (path,
 provider, kind, time) and listed by `GET /spawned`. That record outlasts the

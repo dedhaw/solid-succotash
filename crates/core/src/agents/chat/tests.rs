@@ -1258,6 +1258,7 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
             },
             "moved": true,
             "from": h.dir("b"),
+            "workspace": "",
         })]
     );
 }

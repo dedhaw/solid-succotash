@@ -701,6 +701,8 @@ async fn a_worktree_made_outside_the_app_is_linked_to_the_only_agent_there_if_it
             },
             "moved": true,
             "from": fx.worktree("wt-a"),
+            // No worktrees feature here to join one.
+            "workspace": "",
         })
     );
     assert_eq!(fx.spawned().await, [[fx.worktree("wt-new")]]);
@@ -1637,10 +1639,23 @@ async fn the_worktrees_of_agents_are_shown_as_workspaces() {
     assert_eq!(worktrees.shown(), [fx.worktree("wt-a")]);
     let mut events = fx.events.subscribe();
     fx.worktree_created("wt-new");
-    next_agents_event(&mut events, "worktree_spawned").await;
+    let spawned = next_agents_event(&mut events, "worktree_spawned").await;
     assert_eq!(
         worktrees.shown(),
         [fx.worktree("wt-a"), fx.worktree("wt-new")]
+    );
+    // It joins the workspace of the agent's home, which the event names.
+    assert_eq!(
+        worktrees.joined(),
+        [(
+            fx.worktree("wt-new"),
+            fx.worktree("wt-a"),
+            format!("terminal:{}", session.id)
+        )]
+    );
+    assert_eq!(
+        spawned.payload["workspace"],
+        format!("ws:{}", fx.worktree("wt-a"))
     );
     drop(session);
 }

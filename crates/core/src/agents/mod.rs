@@ -94,6 +94,12 @@ pub trait Worktrees: Send + Sync {
     /// Makes the worktree at `path` one of the user's workspaces. Nothing
     /// happens for a path that is no worktree of a registered repository.
     async fn show(&self, path: &str);
+    /// Shows the worktree at `path`, which `agent` (`<kind>:<id>`) made, and
+    /// puts it into the agent's workspace: the one holding `home`, or for an
+    /// agent at home in the main worktree the one its first worktree
+    /// started. Returns the workspace's id; `None` for a path that is no
+    /// worktree of a registered repository.
+    async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Option<String>;
 }
 
 /// A repository as [`Worktrees::repositories`] lists it.
@@ -139,6 +145,12 @@ impl Worktrees for crate::worktrees::Service {
     async fn show(&self, path: &str) {
         // Not a worktree of a registered repository: nothing to show.
         let _ = crate::worktrees::Service::show(self, path).await;
+    }
+
+    async fn show_joining(&self, path: &str, home: &str, agent: &str) -> Option<String> {
+        crate::worktrees::Service::show_joining(self, path, home, agent)
+            .await
+            .ok()
     }
 }
 
@@ -960,9 +972,21 @@ impl Shared {
             at_ms: now,
         });
         drop(sessions);
-        // An agent of the app made it: it is one of the user's workspaces.
+        // An agent of the app made it: it is one of the user's worktrees, in
+        // the workspace of the agent's home as it was before this one
+        // (`from`: the agent may just have moved its home to it).
         // Said here too, so that it does not hang on the event below.
-        self.show(&created.path).await;
+        let kind = match agent.kind {
+            AgentKind::Terminal => "terminal",
+            AgentKind::Chat => "chat",
+        };
+        let workspace = match self.worktrees.get() {
+            Some(worktrees) => worktrees
+                .show_joining(&created.path, &from, &format!("{kind}:{}", agent.id))
+                .await
+                .unwrap_or_default(),
+            None => String::new(),
+        };
         if let Some(session) = terminal_moved {
             self.events.publish("agents", "moved", session);
         }
@@ -976,6 +1000,7 @@ impl Shared {
                 agent,
                 moved,
                 from,
+                workspace,
             },
         );
     }

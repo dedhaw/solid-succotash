@@ -45,6 +45,29 @@ pub struct Worktree {
     /// worktrees.
     #[serde(default)]
     pub shown: bool,
+    /// Id of the [`WorkspaceGroup`] that holds it. Absent when `shown` is
+    /// false: only the user's workspaces belong to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+/// A workspace: a named group of worktrees of one repository, which clients
+/// show as one unit of work with one stage. Every shown worktree belongs to
+/// exactly one. The main worktree is always alone in the repository's main
+/// workspace, whose id is `main:<repo id>`; every other id is `ws_<unique>`
+/// and opaque.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceGroup {
+    pub id: String,
+    /// What the user named it. `None`: clients show the branch of the first
+    /// worktree in `worktrees`.
+    pub name: Option<String>,
+    /// Absolute paths of its worktrees, in the order they joined: the first
+    /// is the one it was made with.
+    pub worktrees: Vec<String>,
+    /// When it was made, in milliseconds since the Unix epoch. 0 for the main
+    /// workspace.
+    pub created_ms: u64,
 }
 
 /// A repository together with its worktrees. One per repository in
@@ -56,6 +79,11 @@ pub struct RepoWorktrees {
     /// Set when the worktrees could not be listed (for example the
     /// repository was deleted from disk). `worktrees` is empty then.
     pub error: Option<String>,
+    /// The repository's workspaces: the main one first, then the others by
+    /// `created_ms`. Empty when `error` is set. Absent from an older daemon,
+    /// whose every shown worktree is a workspace of its own.
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceGroup>,
 }
 
 /// Body of `POST /api/worktrees/repos`.
@@ -87,6 +115,32 @@ pub struct CreateWorktree {
     /// sibling of the repository: `<parent>/<repo name>-<branch>`.
     #[serde(default)]
     pub path: Option<String>,
+    /// Id of the [`WorkspaceGroup`] the new worktree joins. Omitted: it is a
+    /// workspace of its own. The main workspace takes no other worktree.
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+/// Body of `POST /api/workspaces/move`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveWorktree {
+    /// Id of the [`Repo`].
+    pub repo: String,
+    /// Absolute path of a shown linked worktree of that repository.
+    pub path: String,
+    /// Id of the [`WorkspaceGroup`] it moves into, of the same repository.
+    /// `None`: a new workspace of its own.
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+/// Body of `PATCH /api/workspaces/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameWorkspace {
+    /// The new name. `None` (or only blanks): back to the first worktree's
+    /// branch.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// Query of `DELETE /api/worktrees`.
@@ -278,6 +332,111 @@ mod tests {
         assert_eq!(request.new_branch, None);
         assert_eq!(request.base, None);
         assert_eq!(request.path, None);
+    }
+
+    #[test]
+    fn create_worktree_joins_no_workspace_unless_asked() {
+        let request: CreateWorktree =
+            serde_json::from_str(r#"{ "repo": "r1", "branch": "feature" }"#).unwrap();
+        assert_eq!(request.workspace, None);
+        let request: CreateWorktree =
+            serde_json::from_str(r#"{ "repo": "r1", "branch": "feature", "workspace": "ws_1" }"#)
+                .unwrap();
+        assert_eq!(request.workspace.as_deref(), Some("ws_1"));
+    }
+
+    #[test]
+    fn workspaces_serialise_in_the_documented_shape() {
+        let listed = RepoWorktrees {
+            repo: Repo {
+                id: "r1".into(),
+                path: "/r".into(),
+                name: "r".into(),
+            },
+            worktrees: vec![
+                Worktree {
+                    repo: "r1".into(),
+                    path: "/r".into(),
+                    branch: Some("main".into()),
+                    head: None,
+                    detached: false,
+                    bare: false,
+                    locked: false,
+                    prunable: false,
+                    main: true,
+                    dirty: false,
+                    shown: true,
+                    workspace: Some("main:r1".into()),
+                },
+                Worktree {
+                    repo: "r1".into(),
+                    path: "/elsewhere".into(),
+                    branch: None,
+                    head: None,
+                    detached: true,
+                    bare: false,
+                    locked: false,
+                    prunable: false,
+                    main: false,
+                    dirty: false,
+                    shown: false,
+                    workspace: None,
+                },
+            ],
+            error: None,
+            workspaces: vec![
+                WorkspaceGroup {
+                    id: "main:r1".into(),
+                    name: None,
+                    worktrees: vec!["/r".into()],
+                    created_ms: 0,
+                },
+                WorkspaceGroup {
+                    id: "ws_a".into(),
+                    name: Some("Auth".into()),
+                    worktrees: vec!["/r-x".into(), "/r-y".into()],
+                    created_ms: 7,
+                },
+            ],
+        };
+        let value = serde_json::to_value(&listed).unwrap();
+        assert_eq!(value["worktrees"][0]["workspace"], "main:r1");
+        // Not shown: no workspace, and no key for it.
+        assert!(value["worktrees"][1].get("workspace").is_none());
+        assert_eq!(
+            value["workspaces"],
+            serde_json::json!([
+                { "id": "main:r1", "name": null, "worktrees": ["/r"], "created_ms": 0 },
+                { "id": "ws_a", "name": "Auth", "worktrees": ["/r-x", "/r-y"], "created_ms": 7 },
+            ])
+        );
+        // What an older daemon sends still reads.
+        let old: RepoWorktrees = serde_json::from_value(serde_json::json!({
+            "repo": { "id": "r1", "path": "/r", "name": "r" },
+            "worktrees": [{
+                "repo": "r1", "path": "/r", "branch": "main", "head": null,
+                "detached": false, "bare": false, "locked": false,
+                "prunable": false, "main": true, "dirty": false,
+            }],
+            "error": null,
+        }))
+        .unwrap();
+        assert!(old.workspaces.is_empty());
+        assert_eq!(old.worktrees[0].workspace, None);
+    }
+
+    #[test]
+    fn move_and_rename_take_null_for_their_own_workspace_and_the_branch() {
+        let moved: MoveWorktree =
+            serde_json::from_str(r#"{ "repo": "r1", "path": "/x", "workspace": null }"#).unwrap();
+        assert_eq!(moved.workspace, None);
+        let moved: MoveWorktree =
+            serde_json::from_str(r#"{ "repo": "r1", "path": "/x", "workspace": "ws_a" }"#).unwrap();
+        assert_eq!(moved.workspace.as_deref(), Some("ws_a"));
+        let renamed: RenameWorkspace = serde_json::from_str(r#"{ "name": null }"#).unwrap();
+        assert_eq!(renamed.name, None);
+        let renamed: RenameWorkspace = serde_json::from_str(r#"{ "name": "Auth" }"#).unwrap();
+        assert_eq!(renamed.name.as_deref(), Some("Auth"));
     }
 
     #[test]

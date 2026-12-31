@@ -109,14 +109,14 @@ unchanged.
 | `terminal` | `exited` | `{ id, exit_code }` (`exit_code` null if killed) |
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
-| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree } }`: an agent created a worktree |
+| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, workspace }`: an agent created a worktree; `workspace` is the id of the workspace (group) it joined, empty when it is no worktree of a registered repository |
 | `agent_chat` | `session` | a whole `ChatSession`: started, or its status, pending permission requests or sub-agents changed |
 | `agent_chat` | `item` | `{ session_id, seq, item }`: a transcript item was added or replaced |
 | `agent_chat` | `delta` | `{ session_id, seq, item_id, text }`: more streamed text |
 | `agent_chat` | `removed` | `{ id }` |
 | `worktrees` | `created` | `{ repo, repo_id, path, branch, origin, shown, worktrees }`: a worktree appeared. `origin` is `app` (made through the API) or `external` (made by an agent or by hand); `shown` is whether it is one of the user's workspaces; `worktrees` is every worktree path of the repository afterwards |
 | `worktrees` | `removed` | `{ repo, repo_id, path }`. A worktree removed and made again at the same path is `removed`, then `created` |
-| `worktrees` | `changed` | `{ repo }`: follows every `created` and `removed`, and any other change to the list (a branch switch, a lock, a worktree shown or hidden) |
+| `worktrees` | `changed` | `{ repo }`: follows every `created` and `removed`, and any other change to the list (a branch switch, a lock, a worktree shown or hidden, a change to a workspace: `POST /api/workspaces/move`, `PATCH /api/workspaces/{id}`, a worktree joining or leaving one) |
 | `worktrees` | `listed` | `{ repo, repo_id, worktrees }`: every worktree path of a repository, shown or not, at the daemon's first look at it (at start, and when it is registered). For reconciling remembered paths: what went away meanwhile got no `removed` |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
