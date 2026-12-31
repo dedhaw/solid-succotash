@@ -14,15 +14,17 @@ import { EditorTabLabel, EditorTabView, saveDoc } from "./EditorTab";
 import { marksFromDiff } from "./marks";
 import { fileRef, openFile, parseFileRef } from "./open";
 import { flushDrafts, isDirty, tabId, useEditor } from "./store";
+import { editUntitled, flushUntitled, untitledText, useUntitled } from "./untitled";
 // Registers the editor kind's close guard, as the app does.
 import "./tab";
 
 // CodeMirror needs real layout; the tab only relies on this small contract.
 vi.mock("./CodeEditor", () => ({
-  CodeEditor: ({ path, initialValue, value, revision, onChange }: CodeEditorProps) => (
+  CodeEditor: ({ path, language, initialValue, value, revision, onChange }: CodeEditorProps) => (
     <textarea
       key={revision}
       aria-label={`Contents of ${path}`}
+      data-language={language ?? "plain"}
       defaultValue={value ?? initialValue}
       onChange={(event) => onChange(event.target.value)}
     />
@@ -136,6 +138,8 @@ async function renderMain() {
 beforeEach(async () => {
   await resetDaemon();
   useEditor.setState({ tabs: [], activeId: null });
+  useUntitled.setState({ texts: {}, asking: null });
+  localStorage.removeItem("editor.untitled");
   useOverlays.setState({ toasts: [], confirm: null });
   resetWorkspace();
   useShell.setState({ activeWorktree: "/repo", welcomeDismissed: true });
@@ -415,29 +419,249 @@ describe("EditorTabView", () => {
     expect(editorTabs()).toHaveLength(0);
     expect(doc()).toBeUndefined();
   });
+});
 
-  it("opens or creates a file from a tab that has none", async () => {
-    const daemon = repo({
-      "POST /api/fs/create": ({ body }) => ({
-        json: { name: "new.ts", path: body?.path, kind: "file", size: 0, symlink: false },
-      }),
-    });
-    act(() => useWorkspace.getState().openTab("editor"));
-    const [blank] = editorTabs();
+/** The tab as the stage draws it: from the store, so a change of `ref` shows. */
+function Live({ id, paneId }: { id: string; paneId: string }) {
+  const tab = useWorkspace((state) =>
+    state.panes.flatMap((pane) => pane.tabs).find((candidate) => candidate.id === id),
+  );
+  return tab ? <EditorTabView tab={tab} paneId={paneId} visible focused /> : null;
+}
+
+describe("an editor tab with no file", () => {
+  const PYTHON = "import os\n\ndef main():\n    print(os.getcwd())\n";
+
+  const created = {
+    "POST /api/fs/create": ({ body }: Call) => ({
+      json: { name: "x", path: body?.path, kind: "file", size: 0, symlink: false },
+    }),
+  };
+  const tree = {
+    "GET /api/fs/tree": ({ query }: Call) => ({
+      json: {
+        path: query.path ?? "",
+        entries: [{ name: "README.md", path: "README.md", kind: "file", size: 8, symlink: false }],
+        truncated: false,
+      },
+    }),
+  };
+
+  /** A new editor tab, drawn with the editor's commands beside it. */
+  function renderBlank() {
+    act(() => useWorkspace.getState().openTab("editor", { fresh: true }));
+    const blank = editorTabs().find((tab) => !tab.ref);
     const paneId = useWorkspace.getState().focusedPane;
     if (!blank) throw new Error("no editor tab");
-    render(<EditorTabView tab={blank} paneId={paneId} visible focused />);
-
-    await userEvent.type(screen.getByLabelText("File path"), "src/new.ts");
-    await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    await waitFor(() =>
-      expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "src/new.ts")]),
+    const view = render(
+      <>
+        <CommandLayer />
+        <EditorBackground />
+        <Live id={blank.id} paneId={paneId} />
+      </>,
     );
+    const buffer = screen.getByLabelText("Contents of Untitled") as HTMLTextAreaElement;
+    return { blank, paneId, buffer, ...view };
+  }
+
+  it("shows the worktree's files beside an empty plain-text buffer", async () => {
+    const daemon = repo(tree);
+    const { blank, buffer, container } = renderBlank();
+    expect(buffer).toHaveValue("");
+    expect(buffer).toHaveAttribute("data-language", "plain");
+    expect(container.querySelector(".ed-file")).toHaveTextContent("Untitled");
+    expect(screen.getByText("Plain text")).toBeInTheDocument();
+    expect(blank.dirty).toBeFalsy();
+
+    const files = screen.getByRole("navigation", { name: "Files" });
+    expect(files).toBeInTheDocument();
+    expect(daemon.sent("GET", "/api/fs/tree")[0]?.query).toMatchObject({ root: "/repo" });
+
+    // A file picked from the tree takes the empty tab's place.
+    await userEvent.click(await screen.findByRole("button", { name: "README.md" }));
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "README.md")]);
+  });
+
+  it("names the tab Untitled", () => {
+    repo();
+    act(() => useWorkspace.getState().openTab("editor"));
+    const [blank] = editorTabs();
+    if (!blank) throw new Error("no editor tab");
+    render(<EditorTabLabel tab={blank} active />);
+    expect(screen.getByText("Untitled")).toBeInTheDocument();
+  });
+
+  it("detects the language from what is typed, and marks the tab unsaved", async () => {
+    repo();
+    const { blank, buffer } = renderBlank();
+    await userEvent.click(buffer);
+    await userEvent.paste(PYTHON);
+    expect(await screen.findByText("Python")).toBeInTheDocument();
+    expect(buffer).toHaveAttribute("data-language", "py");
+    expect(untitledText(blank.id)).toBe(PYTHON);
+    expect(editorTabs()[0]?.dirty).toBe(true);
+
+    // Back to nothing: plain text again, and nothing to save.
+    await userEvent.clear(buffer);
+    expect(await screen.findByText("Plain text")).toBeInTheDocument();
+    expect(editorTabs()[0]?.dirty).toBeFalsy();
+  });
+
+  it("saves with Mod+Shift+S: asks for a path, writes the file, and becomes its tab", async () => {
+    const daemon = repo(created);
+    const { blank, buffer } = renderBlank();
+    await userEvent.click(buffer);
+    await userEvent.paste(PYTHON);
+    await screen.findByText("Python");
+
+    const mac = /Mac/.test(navigator.platform);
+    await userEvent.keyboard(
+      mac ? "{Meta>}{Shift>}s{/Shift}{/Meta}" : "{Control>}{Shift>}S{/Shift}{/Control}",
+    );
+    const field = (await screen.findByLabelText("Save as")) as HTMLInputElement;
+    // The extension follows the language; the name is selected, ready to be replaced.
+    expect(field).toHaveValue("untitled.py");
+    expect(field).toHaveFocus();
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, "untitled".length]);
+
+    await userEvent.keyboard("tools/list{Enter}");
+    await waitFor(() =>
+      expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "tools/list.py")]),
+    );
+    expect(editorTabs()[0]?.id).toBe(blank.id);
+    expect(editorTabs()[0]?.dirty).toBeFalsy();
     expect(daemon.sent("POST", "/api/fs/create")[0]?.body).toEqual({
       root: "/repo",
-      path: "src/new.ts",
+      path: "tools/list.py",
       kind: "file",
     });
+    expect(daemon.sent("PUT", "/api/fs/file")[0]?.body).toEqual({
+      root: "/repo",
+      path: "tools/list.py",
+      content: PYTHON,
+    });
+    expect(untitledText(blank.id)).toBe("");
+    // It is a file's tab now.
+    expect(await screen.findByLabelText("Contents of tools/list.py")).toBeInTheDocument();
+  });
+
+  it("saves the same way with plain Save, and Escape calls it off", async () => {
+    const daemon = repo(created);
+    renderBlank();
+    expect(listCommands().find((command) => command.id === "editor.saveAs")?.shortcut).toBe(
+      "Mod+Shift+S",
+    );
+    await act(async () => {
+      await runCommand("editor.save");
+    });
+    const field = await screen.findByLabelText("Save as");
+    expect(field).toHaveValue("untitled.txt");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Save as")).toBeNull();
+    expect(daemon.sent("POST", "/api/fs/create")).toHaveLength(0);
+
+    // The button in the header asks too; an empty buffer makes an empty file.
+    await userEvent.click(screen.getByRole("button", { name: "Save as…" }));
+    await userEvent.clear(await screen.findByLabelText("Save as"));
+    await userEvent.keyboard("/notes.txt{Enter}");
+    await waitFor(() =>
+      expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "notes.txt")]),
+    );
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+  });
+
+  it("asks before replacing a file that is already there", async () => {
+    const daemon = repo({
+      "POST /api/fs/create": () => ({
+        status: 400,
+        json: { code: "invalid", message: "README.md already exists" },
+      }),
+    });
+    const { blank, buffer } = renderBlank();
+    await userEvent.click(buffer);
+    await userEvent.paste("# Notes\n");
+    act(() => {
+      void runCommand("editor.saveAs");
+    });
+    const field = await screen.findByLabelText("Save as");
+    await userEvent.clear(field);
+    await userEvent.type(field, "README.md{Enter}");
+    await waitFor(() => expect(useOverlays.getState().confirm?.title).toBe("Replace README.md?"));
+
+    // No: nothing is written and the text stays.
+    await act(async () => settleConfirm(false));
+    expect(daemon.sent("PUT", "/api/fs/file")).toHaveLength(0);
+    expect(untitledText(blank.id)).toBe("# Notes\n");
+    expect(screen.getByLabelText("Save as")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(useOverlays.getState().confirm).not.toBeNull());
+    await act(async () => settleConfirm(true));
+    await waitFor(() =>
+      expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "README.md")]),
+    );
+    expect(daemon.sent("PUT", "/api/fs/file")[0]?.body).toMatchObject({ content: "# Notes\n" });
+  });
+
+  it("says why a save failed and keeps the text", async () => {
+    repo({
+      "POST /api/fs/create": () => ({
+        status: 400,
+        json: { code: "invalid", message: "../x leaves the root" },
+      }),
+    });
+    const { blank } = renderBlank();
+    act(() => editUntitled(blank.id, "keep me"));
+    act(() => {
+      void runCommand("editor.saveAs");
+    });
+    await userEvent.type(await screen.findByLabelText("Save as"), "{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("../x leaves the root");
+    expect(untitledText(blank.id)).toBe("keep me");
+    expect(editorTabs()[0]?.ref).toBeUndefined();
+  });
+
+  it("is not used up by another file once it has text, and asks before closing", async () => {
+    repo();
+    const { blank, paneId } = renderBlank();
+    act(() => editUntitled(blank.id, "a thought"));
+    openTabFor("/repo", "README.md");
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([undefined, fileRef("/repo", "README.md")]);
+
+    act(() => useWorkspace.getState().closeTab(paneId, blank.id));
+    expect(useOverlays.getState().confirm?.title).toBe("Close Untitled?");
+    await act(async () => settleConfirm(false));
+    expect(editorTabs()).toHaveLength(2);
+
+    act(() => useWorkspace.getState().closeTab(paneId, blank.id));
+    await act(async () => settleConfirm(true));
+    expect(editorTabs().map((tab) => tab.ref)).toEqual([fileRef("/repo", "README.md")]);
+    expect(untitledText(blank.id)).toBe("");
+  });
+
+  it("keeps its text across a reload of the window", () => {
+    repo();
+    const { blank, paneId, unmount } = renderBlank();
+    act(() => editUntitled(blank.id, "half a thought"));
+    flushUntitled();
+    expect(localStorage.getItem("editor.untitled")).toContain("half a thought");
+    unmount();
+
+    render(<EditorTabView tab={blank} paneId={paneId} visible focused />);
+    expect(screen.getByLabelText("Contents of Untitled")).toHaveValue("half a thought");
+
+    act(() => editUntitled(blank.id, ""));
+    flushUntitled();
+    expect(localStorage.getItem("editor.untitled")).toBeNull();
+  });
+
+  it("has no file tree and nothing to save to without a worktree", () => {
+    repo();
+    act(() => useShell.setState({ activeWorktree: null }));
+    renderBlank();
+    expect(screen.queryByRole("navigation", { name: "Files" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save as…" })).toBeNull();
+    expect(listCommands().some((command) => command.id === "editor.saveAs")).toBe(false);
   });
 });
 

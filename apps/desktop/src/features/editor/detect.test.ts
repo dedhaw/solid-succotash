@@ -31,7 +31,7 @@ const samples: [name: string, expected: string | null, text: string][] = [
   [
     "TypeScript",
     "ts",
-    "interface User {\n  name: string;\n}\n\nexport function greet(user: User): string {\n  return "Hello " + user.name;\n}\n",
+    "interface User {\n  name: string;\n}\n\nexport function greet(user: User): string {\n  return 'Hello ' + user.name;\n}\n",
   ],
   [
     "JSX",
