@@ -33,6 +33,4 @@ export interface TabKindDef {
   View: ComponentType<TabViewProps>;
   /** Replaces the icon and title inside the tab's button: a live title, a status dot. */
   Label?: ComponentType<TabLabelProps>;
-  /** Extra controls in the tab, between its title and its close button (the agent's harness menu). */
-  Extra?: ComponentType<TabLabelProps>;
 }

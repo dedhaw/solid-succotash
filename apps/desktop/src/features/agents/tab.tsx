@@ -10,8 +10,8 @@ import type { TabKindDef, TabLabelProps } from "../tabs";
 import { AgentView } from "./AgentView";
 import { harnessFor, providerName, useAgentData } from "./agentData";
 
-/** The harness in the tab, with its status dot. */
-function AgentLabel({ tab }: TabLabelProps) {
+/** The harness in the tab, with its status dot and, on the tab in front, its menu button. */
+function AgentLabel({ tab, active }: TabLabelProps) {
   const fallback = useWorkspace((state) => tabWorkspace(state, tab)?.harness);
   const chat = useAgentData((state) =>
     tab.ref ? state.chats?.find((candidate) => candidate.id === tab.ref) : undefined,
@@ -26,6 +26,7 @@ function AgentLabel({ tab }: TabLabelProps) {
         <span className="st-dot" data-status={status} />
       </span>
       <span className="st-tab-title">{providerName(providers, id)}</span>
+      <HarnessButton tab={tab} active={active} />
     </>
   );
 }
@@ -42,7 +43,10 @@ function HarnessButton({ tab, active }: TabLabelProps) {
       aria-haspopup="menu"
       aria-expanded={open}
       data-ag-menu={tab.id}
-      onClick={() => {
+      // The tab around it is a control too: a press here is not a press on the tab.
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
         const workspace = useWorkspace.getState();
         const pane = findTab(workspace, (other) => other.id === tab.id)?.pane;
         if (pane) workspace.focusPane(pane.id);
@@ -61,7 +65,6 @@ const tab: TabKindDef = {
   Icon: Bot,
   View: AgentView,
   Label: AgentLabel,
-  Extra: HarnessButton,
 };
 
 export default tab;

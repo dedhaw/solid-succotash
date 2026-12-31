@@ -44,7 +44,7 @@ vi.mock("../statusline/StatusPills", () => ({
 }));
 
 const { DaemonError } = await import("../../lib/daemon");
-const { View, Label, Extra } = tabKind;
+const { View, Label } = tabKind;
 
 function emit(kind: string, payload: unknown, topic = "agent_chat") {
   act(() => {
@@ -195,7 +195,6 @@ function Views() {
     pane.tabs.map((tab) => (
       <section key={tab.id} data-testid={`view-${tab.id}`}>
         {Label ? <Label tab={tab} active={pane.active === tab.id} /> : null}
-        {Extra ? <Extra tab={tab} active={pane.active === tab.id} /> : null}
         <View tab={tab} paneId={pane.id} visible={pane.active === tab.id} focused={false} />
       </section>
     )),
