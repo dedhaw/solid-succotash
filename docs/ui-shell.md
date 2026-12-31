@@ -900,8 +900,20 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   and there `showAgentTab` brings that chat's tab to the front. A home that is
   gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
   is gone." and nothing is opened.
-- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
-  what needs your attention").
+- `Bell.tsx`: the button, badge and popover; commands `attention.show` ("Show
+  what needs your attention") and `attention.next` (`Mod+Shift+J`, "Go to the
+  next agent that needs you"). The number is of agents that wait; with none
+  waiting, a small dot says that something finished.
+- `next.ts`: `goToNextAgent()`: the chats that wait, oldest request first, then
+  the unseen ones (`finishedItems`), in every open repository. It keeps what
+  was visited, so the round goes on when a chat leaves the list because it was
+  looked at, and a new request comes first.
+- `seen.ts`: takes the mark off a finished chat (`ChatSession.unseen`) once it
+  is looked at: its tab in front in its pane, Settings closed, the window in
+  front, and a pointer or key used in the last minute (or as soon as one is).
+  The mark is a green dot on the tab, the sidebar's rows and the Environment
+  tray's agents (`data-unseen`), and a section of its own in the bell's list,
+  where "Clear" takes them all off.
 
 The system notification goes through the notifications feature's
 `showNative` in the one window where `announcesNatively()` is true, so it is
