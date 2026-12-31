@@ -92,6 +92,7 @@ impl CommandRunner for FakeRunner {
 #[derive(Default)]
 pub struct FakeSpawner {
     requests: StdMutex<Vec<SpawnRequest>>,
+    respawns: StdMutex<Vec<(String, SpawnRequest)>>,
     fail: bool,
     /// When set, the "process" exits with this code before `spawn` returns.
     exits_at_once: Option<(EventBus, i32)>,
@@ -118,6 +119,11 @@ impl FakeSpawner {
     pub fn requests(&self) -> Vec<SpawnRequest> {
         self.requests.lock().unwrap().clone()
     }
+
+    /// Every terminal started again so far, as (terminal id, request).
+    pub fn respawns(&self) -> Vec<(String, SpawnRequest)> {
+        self.respawns.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
@@ -140,6 +146,24 @@ impl Spawner for FakeSpawner {
             tokio::task::yield_now().await;
         }
         Ok(id)
+    }
+
+    fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
+        if self.fail {
+            return Err(Error::other("no pty available"));
+        }
+        self.respawns
+            .lock()
+            .unwrap()
+            .push((id.to_string(), request));
+        if let Some((events, exit_code)) = &self.exits_at_once {
+            events.publish(
+                "terminal",
+                "exited",
+                serde_json::json!({ "id": id, "exit_code": exit_code }),
+            );
+        }
+        Ok(())
     }
 }
 

@@ -32,4 +32,19 @@ pub struct SpawnRequest {
 #[async_trait]
 pub trait Spawner: Send + Sync {
     async fn spawn(&self, request: SpawnRequest) -> Result<String>;
+
+    /// Starts a process in the terminal `id` again, after that terminal's
+    /// process has ended: the terminal keeps its id, its place in the list and
+    /// what it showed so far, and the new process prints below that. This is
+    /// how a feature continues its work in a terminal that was restored as
+    /// ended when the daemon started. If no terminal has this id, one is
+    /// started under it. Fails if the terminal's process is still running.
+    ///
+    /// Not async, so that it can be used while services are being built.
+    fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {
+        let _ = request;
+        Err(crate::Error::other(format!(
+            "this spawner cannot start terminal {id} again"
+        )))
+    }
 }

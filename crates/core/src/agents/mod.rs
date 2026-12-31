@@ -6,7 +6,10 @@
 //! - **Sessions** run in daemon-owned terminals started through the injected
 //!   [`Spawner`]. This service only tracks them: it listens for
 //!   `terminal`/`exited` on the event bus and turns that into a session status
-//!   and an `agents`/`finished` event.
+//!   and an `agents`/`finished` event. They are saved in
+//!   `data_dir/agents/sessions.json` and come back when the daemon starts
+//!   again: one that was running is started again in its terminal, with the
+//!   provider's arguments for continuing its last conversation.
 //!
 //! - **Chat sessions** ([`chat`]) run a provider as a structured conversation
 //!   instead: a plain child process speaking JSON lines, with a transcript,
@@ -26,6 +29,7 @@ pub mod testing;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,9 +53,15 @@ const MAX_PROMPT_BYTES: usize = 16 * 1024;
 const MAX_TITLE_CHARS: usize = 120;
 /// How much of a prompt is used as the default title.
 const TITLE_FROM_PROMPT_CHARS: usize = 60;
+/// File name of the saved sessions, inside `data_dir/agents/`.
+pub const SESSIONS_FILE: &str = "sessions.json";
 
 struct Shared {
     events: EventBus,
+    /// Where `sessions` is saved after every change.
+    sessions_file: PathBuf,
+    /// Set by [`Service::shutdown`]: nothing is saved from then on.
+    frozen: AtomicBool,
     /// In start order. Held across `Spawner::spawn` in [`Service::start`] so
     /// the exit of a short-lived process is never handled before its session
     /// is recorded.
@@ -95,13 +105,27 @@ impl Service {
         chat_adapters: HashMap<String, Arc<dyn chat::ChatAdapter>>,
     ) -> Self {
         let chat = chat::Service::new(ctx.clone(), runner.clone(), chat_adapters);
+        // Subscribe before anything is started so no exit can be missed.
+        let mut events = ctx.events.subscribe();
+        let agents_dir = ctx.data_dir.join("agents");
+        let sessions_file = agents_dir.join(SESSIONS_FILE);
+        let mut sessions = load_sessions(&sessions_file);
+        let resumed = resume_sessions(
+            &mut sessions,
+            &agents_dir,
+            spawner.as_ref(),
+            runner.as_ref(),
+        );
         let shared = Arc::new(Shared {
             events: ctx.events.clone(),
-            sessions: Mutex::new(Vec::new()),
+            sessions_file,
+            frozen: AtomicBool::new(false),
+            sessions: Mutex::new(sessions.clone()),
             chats: chat.chats(),
         });
-        // Subscribe before returning so no exit can be missed.
-        let mut events = ctx.events.subscribe();
+        if resumed {
+            shared.save(&sessions);
+        }
         let listener = tokio::spawn({
             let shared = shared.clone();
             async move {
@@ -269,6 +293,7 @@ impl Service {
             spawned: Vec::new(),
         };
         sessions.push(session.clone());
+        self.shared.save(&sessions);
         // Published before the lock is released so `started` always precedes
         // `finished`, even for a process that exits at once.
         self.shared.events.publish(
@@ -283,6 +308,14 @@ impl Service {
         );
         drop(sessions);
         Ok(session)
+    }
+
+    /// Stops saving sessions for good. Call it before the daemon goes away:
+    /// its terminals are killed then, and that must not be remembered as the
+    /// agents having ended, or none would be started again next time.
+    /// Everything up to here is already on disk.
+    pub fn shutdown(&self) {
+        self.shared.frozen.store(true, Ordering::Release);
     }
 
     /// Every tracked session, oldest first.
@@ -304,6 +337,7 @@ impl Service {
             ));
         }
         sessions.remove(index);
+        self.shared.save(&sessions);
         Ok(())
     }
 }
@@ -315,6 +349,17 @@ impl Drop for Service {
 }
 
 impl Shared {
+    /// Writes the sessions to disk. Failing to is reported in the log and
+    /// otherwise ignored: the sessions themselves are unaffected.
+    fn save(&self, sessions: &[Session]) {
+        if self.frozen.load(Ordering::Acquire) {
+            return;
+        }
+        if let Err(error) = save_sessions(&self.sessions_file, sessions) {
+            tracing::warn!(path = %self.sessions_file.display(), %error, "could not save agent sessions");
+        }
+    }
+
     async fn on_event(&self, event: &Event) {
         match (event.topic.as_str(), event.kind.as_str()) {
             ("terminal", "exited") => self.on_terminal_exited(event).await,
@@ -347,12 +392,14 @@ impl Shared {
             } else {
                 SessionStatus::Failed
             };
-            SessionFinished {
+            let finished = SessionFinished {
                 id: session.id.clone(),
                 provider: session.provider.clone(),
                 worktree: session.worktree.clone(),
                 exit_code,
-            }
+            };
+            self.save(&sessions);
+            finished
         };
         self.events.publish("agents", "finished", finished);
     }
@@ -423,6 +470,7 @@ impl Shared {
                 if let Some(session) = sessions.iter_mut().find(|session| session.id == agent.id) {
                     session.spawned.push(created.path.clone());
                 }
+                self.save(&sessions);
             }
             // Publishes `agent_chat`/`session`, so chat lists refresh.
             AgentKind::Chat => self.chats.add_spawned(&agent.id, &created.path),
@@ -445,9 +493,17 @@ impl Shared {
         let Some(path) = event.payload.get("path").and_then(|path| path.as_str()) else {
             return;
         };
-        for session in self.sessions.lock().await.iter_mut() {
+        let mut sessions = self.sessions.lock().await;
+        let mut changed = false;
+        for session in sessions.iter_mut() {
+            let before = session.spawned.len();
             session.spawned.retain(|spawned| spawned != path);
+            changed |= session.spawned.len() != before;
         }
+        if changed {
+            self.save(&sessions);
+        }
+        drop(sessions);
         self.chats.remove_spawned(path);
     }
 }
@@ -502,6 +558,92 @@ async fn canonical(path: &str) -> PathBuf {
             PathBuf::from(if tidy.is_empty() { "/" } else { tidy })
         }
     }
+}
+
+/// The sessions saved in `path`. A missing file is normal. One that cannot be
+/// read is reported in the log and ignored, so it never stops the daemon from
+/// starting.
+fn load_sessions(path: &Path) -> Vec<Session> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "cannot read saved agent sessions; starting with none");
+            return Vec::new();
+        }
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        tracing::warn!(path = %path.display(), %error, "ignoring saved agent sessions that cannot be read");
+        Vec::new()
+    })
+}
+
+/// Writes to a temporary file and renames it, so a crash never leaves a
+/// half-written list.
+fn save_sessions(path: &Path, sessions: &[Session]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec_pretty(sessions).map_err(Error::other)?,
+    )?;
+    std::fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+/// Starts every saved session that was running again, in its own terminal.
+/// One that cannot be started (its provider or its worktree is gone, or the
+/// terminal would not start) becomes a failed session instead. Returns whether
+/// any session changed.
+fn resume_sessions(
+    sessions: &mut [Session],
+    agents_dir: &Path,
+    spawner: &dyn Spawner,
+    runner: &dyn CommandRunner,
+) -> bool {
+    let mut changed = false;
+    for session in sessions
+        .iter_mut()
+        .filter(|session| session.status == SessionStatus::Running)
+    {
+        if let Err(error) = resume_session(session, agents_dir, spawner, runner) {
+            tracing::warn!(session = %session.id, provider = %session.provider, %error, "could not start an agent session again");
+            session.status = SessionStatus::Failed;
+            session.exit_code = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn resume_session(
+    session: &Session,
+    agents_dir: &Path,
+    spawner: &dyn Spawner,
+    runner: &dyn CommandRunner,
+) -> Result<()> {
+    let provider = find_definition(agents_dir, &session.provider)?;
+    let program = locate_installed(runner, &provider)?;
+    let worktree = PathBuf::from(&session.worktree);
+    if !worktree.is_absolute() || !worktree.is_dir() {
+        return Err(Error::Invalid(format!(
+            "worktree \"{}\" is not a directory on this machine",
+            session.worktree
+        )));
+    }
+    spawner.respawn(
+        &session.terminal_id,
+        SpawnRequest {
+            cwd: worktree,
+            program,
+            // Never the original prompt: that would do the work again.
+            args: provider.resume_session_args(),
+            env: runner.env(),
+            title: Some(session.title.clone()),
+        },
+    )
 }
 
 fn find_definition(agents_dir: &Path, id: &str) -> Result<ProviderDef> {

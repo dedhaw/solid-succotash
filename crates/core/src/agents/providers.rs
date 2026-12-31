@@ -37,6 +37,11 @@ pub struct ProviderDef {
     /// Arguments that start an interactive session.
     pub args: Vec<String>,
     pub prompt: PromptStyle,
+    /// Arguments, added after `args`, that make an interactive session carry
+    /// on with the most recent conversation in its directory instead of
+    /// starting a new one. Used to bring a session back after the daemon
+    /// restarted. `None`: the tool is started afresh then.
+    pub resume_args: Option<Vec<String>>,
     /// Arguments that start the tool's own sign-in flow. `None`: no sign-in.
     pub login_args: Option<Vec<String>>,
     /// Arguments that start the tool's own sign-out command. `None`: no
@@ -64,6 +69,16 @@ impl ProviderDef {
         }
         args
     }
+
+    /// Arguments for an interactive session that carries on where the last
+    /// one in the same directory stopped, for a provider that can; otherwise
+    /// for a new session. Never includes a prompt: handing the original one
+    /// over again would make the agent do the work twice.
+    pub fn resume_session_args(&self) -> Vec<String> {
+        let mut args = self.args.clone();
+        args.extend(self.resume_args.iter().flatten().cloned());
+        args
+    }
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -74,7 +89,8 @@ fn strings(items: &[&str]) -> Vec<String> {
 ///
 /// Checked against `--help` of Claude Code 2.1, Codex CLI 0.179, opencode 2.5
 /// and Antigravity CLI 1.6. Gemini CLI was not installed when this was
-/// written, so its entry follows its documentation and is unconfirmed.
+/// written, so its entry follows its documentation and is unconfirmed, and it
+/// has no `resume_args`.
 pub fn builtin() -> Vec<ProviderDef> {
     vec![
         ProviderDef {
@@ -83,6 +99,8 @@ pub fn builtin() -> Vec<ProviderDef> {
             program: "claude".into(),
             args: vec![],
             prompt: PromptStyle::PositionalAfterSeparator,
+            // "Continue the most recent conversation in the current directory".
+            resume_args: Some(strings(&["--continue"])),
             login_args: Some(strings(&["auth", "login"])),
             logout_args: Some(strings(&["auth", "logout"])),
             status_args: Some(strings(&["auth", "status"])),
@@ -95,6 +113,9 @@ pub fn builtin() -> Vec<ProviderDef> {
             program: "codex".into(),
             args: vec![],
             prompt: PromptStyle::PositionalAfterSeparator,
+            // "Continue the most recent session without showing the picker";
+            // sessions of other directories are left out unless `--all`.
+            resume_args: Some(strings(&["resume", "--last"])),
             login_args: Some(strings(&["login"])),
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "status"])),
@@ -107,6 +128,8 @@ pub fn builtin() -> Vec<ProviderDef> {
             program: "gemini".into(),
             args: vec![],
             prompt: PromptStyle::Flag("--prompt-interactive".into()),
+            // Not installed when this was written, so no flag is confirmed.
+            resume_args: None,
             // Gemini CLI has no login subcommand: it asks the user to sign in
             // when it starts, so "sign in" just starts it.
             login_args: Some(vec![]),
@@ -122,6 +145,8 @@ pub fn builtin() -> Vec<ProviderDef> {
             program: "opencode".into(),
             args: vec![],
             prompt: PromptStyle::Flag("--prompt".into()),
+            // "Continue the last session"; starts a new one when there is none.
+            resume_args: Some(strings(&["--continue"])),
             login_args: Some(strings(&["auth", "login"])),
             // Asks which stored integration to remove.
             logout_args: Some(strings(&["auth", "logout"])),
@@ -138,6 +163,8 @@ pub fn builtin() -> Vec<ProviderDef> {
             args: vec![],
             // Not `--prompt`: that one prints an answer and exits.
             prompt: PromptStyle::Flag("--prompt-interactive".into()),
+            // "Continue the most recent conversation".
+            resume_args: Some(strings(&["--continue"])),
             login_args: Some(strings(&["login"])),
             logout_args: Some(strings(&["logout"])),
             status_args: Some(strings(&["login", "--status"])),
@@ -166,6 +193,7 @@ struct UserProvider {
     logout_args: Option<Vec<String>>,
     status_args: Option<Vec<String>>,
     prompt_flag: Option<String>,
+    resume_args: Option<Vec<String>>,
     version_args: Option<Vec<String>>,
 }
 
@@ -215,6 +243,8 @@ fn no_nul(what: &str, name: &str, values: &[String]) -> Result<()> {
 /// id = "aider"              # optional, derived from the name
 /// args = ["--no-auto-commits"]
 /// prompt_flag = "--message" # optional; default: prompt is the last argument
+/// resume_args = ["--restore-chat-history"] # optional; added after args to
+///                           # continue the last conversation after a restart
 /// login_args = ["--login"]  # optional; enables "Sign in"
 /// logout_args = ["--logout"] # optional; enables "Sign out"
 /// status_args = ["whoami"]  # optional; must exit 0 only when signed in
@@ -255,6 +285,7 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             &entry.login_args,
             &entry.logout_args,
             &entry.status_args,
+            &entry.resume_args,
             &entry.version_args,
         ]
         .into_iter()
@@ -277,6 +308,7 @@ pub fn parse_user_providers(text: &str) -> Result<Vec<ProviderDef>> {
             program,
             args: entry.args,
             prompt,
+            resume_args: entry.resume_args,
             login_args: entry.login_args,
             logout_args: entry.logout_args,
             status_args: entry.status_args,
@@ -343,6 +375,46 @@ mod tests {
     fn session_args_without_a_prompt_are_just_the_base_args() {
         assert!(def("claude").session_args(None).is_empty());
         assert!(def("opencode").session_args(None).is_empty());
+    }
+
+    #[test]
+    fn resume_args_carry_on_the_last_conversation_and_never_take_a_prompt() {
+        let resume = |id: &str| def(id).resume_session_args();
+        assert_eq!(resume("claude"), ["--continue"]);
+        assert_eq!(resume("codex"), ["resume", "--last"]);
+        assert_eq!(resume("opencode"), ["--continue"]);
+        assert_eq!(resume("agy"), ["--continue"]);
+        // Unconfirmed, so it is started afresh.
+        assert_eq!(def("gemini").resume_args, None);
+        assert!(resume("gemini").is_empty());
+    }
+
+    #[test]
+    fn user_providers_can_say_how_to_resume() {
+        let parsed = parse_user_providers(
+            r#"
+            [[provider]]
+            name = "Aider"
+            program = "aider"
+            args = ["--no-auto-commits"]
+            resume_args = ["--restore-chat-history"]
+
+            [[provider]]
+            name = "Plain"
+            program = "plain"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed[0].resume_session_args(),
+            ["--no-auto-commits", "--restore-chat-history"]
+        );
+        assert_eq!(parsed[1].resume_args, None);
+        assert!(parsed[1].resume_session_args().is_empty());
+        assert!(parse_user_providers(
+            "[[provider]]\nname = \"A\"\nprogram = \"a\"\nresume_args = [\"a\\u0000b\"]\n"
+        )
+        .is_err());
     }
 
     #[test]
