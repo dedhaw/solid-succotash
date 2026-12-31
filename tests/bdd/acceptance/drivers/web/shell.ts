@@ -10,8 +10,9 @@ import { click, clickText, fill, open, q, read, see } from "./page.js";
 // Controls are found by role and name inside `.shell`, so that a control
 // moving from one bar to another does not break the suite. The few hooks that
 // are not names are the ones docs/ui-shell.md gives as the shell's contract:
-// `.shell[data-repo]`, the regions' `aria-label`s, and `.st-view` with the
-// tab kind's label as its `aria-label`.
+// `.shell[data-repo]` and `[data-tray]`, the regions' `aria-label`s, and the
+// stage's `.st-view[data-tab][data-kind]` (a tab's view, with the kind's label
+// as its `aria-label`) and `.st-tab[data-tab]` (the tab in the strip).
 
 const SHELL = ".shell";
 const ONLINE = `${SHELL} [role="status"].status-online`;
@@ -161,7 +162,9 @@ export async function workspaces(
   done?: string,
 ): Promise<Listed> {
   const project = `(list) => {
-    const rows = Array.from(list.querySelectorAll("li > button")).map((row) => ({
+    // With no repository open the last list stays in the page, out of reach.
+    const reachable = (row) => !row.closest('[inert], [aria-hidden="true"]');
+    const rows = Array.from(list.querySelectorAll("li > button")).filter(reachable).map((row) => ({
       branch: (row.querySelector(".sb-branch")?.textContent ?? "").trim(),
       path: row.getAttribute("title") ?? "",
       selected: row.getAttribute("aria-current") === "true",
@@ -220,82 +223,100 @@ const KINDS: Record<string, string> = {
   Diagrams: "draw",
 };
 
-/**
- * Brings a tab of one kind (Terminal, Editor, Agent, ...) to the front of the
- * stage, opening one if there is none. A repository must be open.
- *
- * Which control does it depends on what is on screen, as it does for a
- * person. A pane with several tabs has a tab strip: the tab itself, or the
- * strip's "New tab" menu. A pane with a single tab has no strip; then the
- * sidebar's "New terminal" opens the terminal, and the Environment tray's
- * Files tab opens the editor.
- */
-export async function showTab(ctx: VerbContext, kind: string): Promise<void> {
+/** The view of one tab of the stage, by the tab's id (`data-tab`), in front or not. */
+export function viewOf(tab: string): string {
+  return `${SHELL} .st-view[data-tab=${q(tab)}]`;
+}
+
+/** The tab of the strip with this id: what a person clicks to bring it to the front. */
+export function stripTab(tab: string): string {
+  return `${SHELL} .st-tab[data-tab=${q(tab)}] > [role="tab"]`;
+}
+
+/** The ids of the open tabs of one kind (Terminal, Editor, ...), and the one in front. */
+export async function tabsOf(
+  ctx: VerbContext,
+  kind: string,
+  label: string,
+  done?: string,
+): Promise<{ ids: string[]; front: string }> {
   const dataKind = KINDS[kind];
   if (!dataKind) throw new Error(`"${kind}" is not a kind of tab.`);
-  const view = tabView(kind);
   const project = `(shell) => {
-    const strip = shell.querySelector(".st-pane.st-focused .st-strip") ?? shell.querySelector(".st-strip");
-    const usable = !!strip && !strip.closest('[inert], [aria-hidden="true"]');
-    return {
-      front: !!shell.querySelector(${JSON.stringify(`.st-view[aria-label=${q(kind)}][aria-hidden="false"]`)}),
-      strip: usable,
-      tab: usable && !!strip.querySelector(${JSON.stringify(`[data-kind=${q(dataKind)}] [role="tab"]`)}),
-    };
+    const views = Array.from(shell.querySelectorAll(${JSON.stringify(`.st-view[data-kind=${q(dataKind)}]`)}));
+    const front = views.find(
+      (view) => view.getAttribute("aria-hidden") === "false" && !view.closest("[inert]"),
+    );
+    return { ids: views.map((view) => view.dataset.tab ?? ""), front: front?.dataset.tab ?? "" };
   }`;
-  const now = await read<{ front: boolean; strip: boolean; tab: boolean }>(
+  const found = await read<{ ids: string[]; front: string }>(ctx, SHELL, project, label, {
+    highlight: false,
+    ...(done ? { done } : {}),
+  });
+  return found ?? { ids: [], front: "" };
+}
+
+/**
+ * Brings the first open tab of one kind (Agent, Terminal, ...) to the front,
+ * by clicking it in its pane's tab strip. Does nothing when a tab of that
+ * kind is in front already. To open a new terminal or a file, use
+ * `openTerminal` (./terminal.ts) and `openFileFromTree`: a tab is one
+ * terminal or one file.
+ */
+export async function showTab(ctx: VerbContext, kind: string): Promise<void> {
+  const open = await tabsOf(ctx, kind, `See whether the ${kind} tab is in front`);
+  if (open.front) return;
+  const first = open.ids[0];
+  if (!first) throw new Error(`No ${kind} tab is open.`);
+  await click(ctx, stripTab(first), `Switch to the ${kind} tab`);
+  await see(ctx, tabView(kind), `The ${kind} tab is in front`);
+}
+
+/**
+ * Opens a file of the selected worktree from the Files tab of the Environment
+ * tray and returns a selector for the editor view that shows it. The tray is
+ * beside a lone pane whose tab in front is the agent or an editor; with
+ * something else in front (a terminal) the agent tab is brought forward
+ * first, which is what a person has to do to get the tray back.
+ */
+export async function openFileFromTree(ctx: VerbContext, file: string): Promise<string> {
+  const root = await selectedWorktree(ctx);
+  if (!root) throw new Error("No worktree is selected, so there are no files to open.");
+  const tray = await read<{ shown: boolean }>(
     ctx,
     SHELL,
-    project,
-    `See whether the ${kind} tab is in front`,
+    '(shell) => ({ shown: shell.dataset.tray === "shown" })',
+    "See whether the Environment tray is on screen",
     { highlight: false },
   );
-  if (!now) throw new Error("Workspace's window is not on screen.");
-  if (now.front) return;
-  if (now.tab) {
-    await click(
-      ctx,
-      `${SHELL} .st-pane.st-focused .st-strip [data-kind=${q(dataKind)}] [role="tab"]`,
-      `Switch to the ${kind} tab`,
-    );
-  } else if (now.strip) {
-    await click(
-      ctx,
-      `${SHELL} .st-pane.st-focused .st-strip button[aria-label="New tab"]`,
-      "Open the new-tab menu",
-    );
-    await clickText(
-      ctx,
-      {
-        within: `${SHELL} .st-pane.st-focused .st-strip [role="menu"]`,
-        candidates: '[role="menuitem"]',
-        text: kind,
-      },
-      `Open a ${kind} tab`,
-    );
-  } else if (kind === "Terminal") {
-    // The sidebar's own button, not the Terminal panel's of the same name.
-    await click(
-      ctx,
-      `${SHELL} nav[aria-label="Workspace"] section[aria-label="Terminals"] button[aria-label="New terminal"]`,
-      "Open the terminal from the sidebar",
-    );
-  } else if (kind === "Editor") {
-    const tray = `${SHELL} [aria-label="Environment"]`;
-    await clickText(
-      ctx,
-      { within: `${tray}[role="tablist"]`, candidates: '[role="tab"]', text: "Files" },
-      "Show the Files tab of the Environment tray",
-    );
-    await clickText(
-      ctx,
-      { within: `${tray} [role="tabpanel"]`, candidates: "button", text: "Open the editor" },
-      "Open the editor",
-    );
-  } else {
-    throw new Error(`Nothing on screen opens a ${kind} tab from a pane with a single tab.`);
-  }
-  await see(ctx, view, `The ${kind} tab is in front`);
+  if (!tray?.shown) await showTab(ctx, "Agent");
+  const environment = `${SHELL} aside[aria-label="Environment"]`;
+  await clickText(
+    ctx,
+    { within: `${environment} [role="tablist"]`, candidates: '[role="tab"]', text: "Files" },
+    "Show the Files tab of the Environment tray",
+  );
+  const entry = `${environment} nav[aria-label="Files"] button[title=${q(file)}]`;
+  await see(ctx, entry, `${file} is in the file tree`);
+  await click(ctx, entry, `Open ${file} from the file tree`);
+  // The editor's header carries the file's full path.
+  const view = `${tabView("Editor")}:has([title=${q(`${root}/${file}`)}])`;
+  await see(ctx, `${view} .cm-content`, `${file} opens in the editor`);
+  return view;
+}
+
+/** The name of the tab in front of the focused pane, as its tab strip shows it; "" with no strip. */
+export async function frontTabTitle(ctx: VerbContext): Promise<string> {
+  const project = `(shell) => {
+    const pane = shell.querySelector(".st-pane.st-focused") ?? shell.querySelector(".st-pane");
+    const tab = pane?.querySelector('[role="tab"][aria-selected="true"]');
+    const title = tab && !tab.closest("[inert]") ? tab.querySelector(".st-tab-title") ?? tab : null;
+    return { title: (title?.textContent ?? "").replace(/\\s+/g, " ").trim() };
+  }`;
+  const found = await read<{ title: string }>(ctx, SHELL, project, "Read the tab in front", {
+    highlight: false,
+  });
+  return found?.title ?? "";
 }
 
 /** Which kind of tab is in front of the focused pane ("Editor", "Terminal", ...); "" for none. */
@@ -385,12 +406,6 @@ export const verbs = {
     return { status, connected: online && status === "Connected" };
   },
 
-  /** Brings a tab of one kind (Terminal, Editor, ...) to the front of the stage. */
-  async showMainTab(ctx: VerbContext, body: { tab: string }): Promise<{ shown: boolean }> {
-    await showTab(ctx, body.tab);
-    return { shown: true };
-  },
-
   /** Opens Settings on one of its pages (Notifications, Machines, Connection, ...). */
   async openSettings(ctx: VerbContext, body: { panel: string }): Promise<{ opened: boolean }> {
     await openSettings(ctx, body.panel);
@@ -401,6 +416,5 @@ export const verbs = {
 export const verbsMeta = {
   openConnected: { title: "Open Workspace, already connected to the machine" },
   connectionStatus: { title: "Read the connection status in the top bar" },
-  showMainTab: { title: "Bring a kind of tab to the front" },
   openSettings: { title: "Open a Settings page" },
 };

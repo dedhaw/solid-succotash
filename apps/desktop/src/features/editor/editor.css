@@ -7,12 +7,6 @@
   min-height: 0;
 }
 
-/* The Environment tray floats over the stage's right side: keep clear of it,
-   or it covers the notice's buttons ("Save and close") and the ends of lines. */
-.shell[data-tray="shown"] .editor {
-  padding-right: 264px;
-}
-
 /* ---- file tree ---- */
 
 .editor-files {

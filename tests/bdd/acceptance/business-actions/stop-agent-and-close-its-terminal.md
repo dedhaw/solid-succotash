@@ -6,8 +6,9 @@ aliases:
 
 # When: stop an agent and close its terminal
 
-The user stops the agent from the agents list, then closes the agent's tab in
-the Terminal tab: they are done with it.
+The user stops the agent from the agents list (Settings, Terminal agents),
+opens its terminal from there, and closes that terminal's tab: they are done
+with it.
 
 ```yaml runspec=primary
 version: 2

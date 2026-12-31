@@ -1,7 +1,8 @@
 import type { VerbContext } from "@sageox/attest";
 import { daemonCall, repoPath } from "../daemon/api.js";
-import { click, clickText, press, q, read, see, typeKeys } from "./page.js";
-import { closeSettings, openSettings, showTab } from "./shell.js";
+import { clickText, read } from "./page.js";
+import { closeSettings, openSettings } from "./shell.js";
+import { openTerminal, runIn } from "./terminal.js";
 import { openWorktreesPage } from "./worktrees.js";
 
 const SETTINGS = '[role="dialog"][aria-label="Settings"]';
@@ -50,47 +51,9 @@ async function onDisk(
   return false;
 }
 
-/**
- * Opens a terminal in the selected worktree, whose directory is `cwd`, and
- * runs one command in it.
- *
- * Every window lists every terminal on the daemon, and until its own new one
- * exists the window shows somebody else's. So this waits for the tab in front
- * to be one that started in `cwd` (each scenario has its own repository, so
- * that is this scenario's terminal) and types into exactly that pane.
- */
-async function runInTerminal(ctx: VerbContext, cwd: string, command: string): Promise<void> {
-  await showTab(ctx, "Terminal");
-  try {
-    await click(ctx, ".terminal-new", "Open a new terminal");
-  } catch {
-    // The button is redrawn when the first terminal of the daemon appears,
-    // which another scenario can cause in the middle of the click.
-    await see(ctx, ".terminal-new", "The new-terminal button is back");
-    await click(ctx, ".terminal-new", "Open a new terminal (again)");
-  }
-  const tab = `.terminal-tab.selected [role="tab"][title=${q(cwd)}]`;
-  await see(ctx, tab, "The new terminal is in front");
-  const found = await read<{ pane: string }>(
-    ctx,
-    tab,
-    '(tab) => ({ pane: tab.getAttribute("aria-controls") ?? "" })',
-    "Find the new terminal's pane",
-  );
-  if (!found?.pane) throw new Error("The new terminal has no pane.");
-  const pane = `[id=${q(found.pane)}]`;
-  await see(ctx, `${pane} .xterm-rows`, "The terminal appears");
-  // The shell has started once it has printed a prompt.
-  await read(
-    ctx,
-    `${pane} .xterm-rows`,
-    '(screen) => ({ text: screen.textContent ?? "" })',
-    "Wait for the shell prompt",
-    { done: '(value) => value.text.replace(/\\s/g, "").length > 0' },
-  );
-  await click(ctx, `${pane} .xterm-screen`, "Click into the terminal");
-  await typeKeys(ctx, command, "Type the command");
-  await press(ctx, "Enter", "Press Enter");
+/** Opens a terminal in the selected worktree and runs one command in it. */
+async function runInTerminal(ctx: VerbContext, command: string): Promise<void> {
+  await runIn(ctx, await openTerminal(ctx), command);
 }
 
 /** The row of one worktree on the Worktrees page, found by its branch. */
@@ -128,7 +91,7 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; branch: string },
   ): Promise<{ added: boolean }> {
-    await runInTerminal(ctx, repoPath(ctx, body.repo), `git worktree add ${body.branch}`);
+    await runInTerminal(ctx, `git worktree add ${body.branch}`);
     const added = await onDisk(ctx, body.repo, (worktrees) =>
       worktrees.some((worktree) => worktree.branch === body.branch),
     );
@@ -141,11 +104,7 @@ export const verbs = {
     body: { repo: string; branch: string },
   ): Promise<{ removed: boolean }> {
     // Typed in the worktree itself, which is where the selection put the terminal.
-    await runInTerminal(
-      ctx,
-      `${repoPath(ctx, body.repo)}/${body.branch}`,
-      `git worktree remove ${body.branch}`,
-    );
+    await runInTerminal(ctx, `git worktree remove ${body.branch}`);
     const removed = await onDisk(
       ctx,
       body.repo,
@@ -159,7 +118,7 @@ export const verbs = {
     ctx: VerbContext,
     body: { repo: string; branch: string },
   ): Promise<{ dirty: boolean }> {
-    await runInTerminal(ctx, repoPath(ctx, body.repo), "touch scratch");
+    await runInTerminal(ctx, "touch scratch");
     const dirty = await onDisk(ctx, body.repo, (worktrees) =>
       worktrees.some((worktree) => worktree.branch === body.branch && worktree.dirty),
     );
@@ -218,9 +177,10 @@ export const verbs = {
   ): Promise<{ deselected: boolean; selected: string; stillListed: boolean }> {
     const gone = `${repoPath(ctx, body.repo)}/${body.branch}`;
     const project = `(shell) => {
+      // With no repository open the last list stays in the page, out of reach.
       const rows = Array.from(
         shell.querySelectorAll('nav[aria-label="Workspace"] section[aria-label="Workspaces"] li > button'),
-      );
+      ).filter((row) => !row.closest('[inert], [aria-hidden="true"]'));
       return {
         stillListed: rows.some((row) => row.getAttribute("title") === ${JSON.stringify(gone)}),
         selected: rows.find((row) => row.getAttribute("aria-current") === "true")?.getAttribute("title") ?? "",

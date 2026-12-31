@@ -7,8 +7,7 @@ Feature: Shell state
   Scenario: Dana finds her worktree and tab again after reloading Workspace
     Given Dana has the repository "repo-13" in Workspace
     And Dana has Workspace open and connected to the machine
-    And Dana has selected the "main" worktree of "repo-13"
-    And Dana has brought the "Editor" tab to the front
+    And Dana has the file "notes.txt" of "repo-13" open in the editor
     When Dana reloads the Workspace window
     Then Dana finds the main worktree of "repo-13" still selected
     And Dana finds the "Editor" tab still in front

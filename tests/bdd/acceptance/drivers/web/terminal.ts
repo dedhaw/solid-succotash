@@ -1,137 +1,90 @@
 import type { VerbContext } from "@sageox/attest";
-import { click, clickText, press, q, read, see, typeKeys } from "./page.js";
-import { selectedWorktree, showTab } from "./shell.js";
+import { click, press, q, read, see, typeKeys } from "./page.js";
+import { selectedWorktree, tabsOf, viewOf } from "./shell.js";
 
-// The Terminal tab of the stage (apps/desktop/src/features/terminal): one
-// panel that holds every terminal, each under a tab of its own.
+// Terminal tabs (apps/desktop/src/features/terminal). One tab of the stage is
+// one terminal on the machine: a new tab starts a shell in the selected
+// worktree, and closing the tab ends it.
 //
-// Terminals are shared. Scenarios run at the same time against one daemon,
-// and every window lists every terminal on it. Until this window's own new
-// terminal exists, the panel shows whichever terminal is last in the list,
-// which may belong to another scenario. So nothing here ever addresses "the
-// terminal in front": a verb first finds this scenario's own tab, then works
-// in that tab's pane only.
+// The daemon is shared by every scenario of a run, but a window only shows
+// the terminals of its own tabs. A verb still never addresses "the terminal
+// in front": it keeps the id of the tab it opened and works in that tab's
+// view only, so a second terminal or a reload cannot confuse it.
 
-const TAB = '.terminal-tabs [role="tab"]';
-/** Where `run` leaves the pane it opened, for `shows`. */
-const PANE_KEY = "terminal.pane";
+/** Where `run` leaves the tab it opened, for `shows`. */
+const TAB_KEY = "terminal.tab";
 
-/** The ids of every terminal tab the window lists right now. */
-async function tabIds(ctx: VerbContext, label: string): Promise<string[]> {
-  const found = await read<{ ids: string[] }>(
-    ctx,
-    "body",
-    `(main) => ({ ids: Array.from(main.querySelectorAll(${JSON.stringify(TAB)})).map((tab) => tab.id) })`,
-    label,
-    { highlight: false },
-  );
-  return found?.ids ?? [];
-}
+/** The lines a terminal shows, top to bottom. xterm draws one element per line. */
+export const SCREEN_TEXT = `(screen) => ({
+  text: Array.from(screen.children).map((row) => row.textContent ?? "").join("\\n").replace(/\\u00a0/g, " "),
+})`;
 
 /**
- * Opens a new terminal in the selected worktree and returns a selector for
- * its pane, once its shell has printed a prompt. The terminal is recognised
- * as this scenario's own by three things together: its tab did not exist
- * before, it is the selected tab, and it started in the selected worktree.
+ * Opens a new terminal in the selected worktree, with the sidebar's "New
+ * terminal", and returns the id of its tab once its shell has printed a
+ * prompt. `viewOf(tab)` is then the selector of its view.
  */
-export async function openTerminal(ctx: VerbContext): Promise<string> {
-  const worktree = { path: await selectedWorktree(ctx) };
-  if (!worktree.path) {
-    throw new Error(
-      "No worktree is selected. Select one first: a terminal in the home folder cannot be told apart from another scenario's.",
-    );
+export async function openTerminal(
+  ctx: VerbContext,
+  label = "Open a new terminal",
+): Promise<string> {
+  if (!(await selectedWorktree(ctx))) {
+    throw new Error("No worktree is selected. Select one first: the terminal starts there.");
   }
-  await showTab(ctx, "Terminal");
-  const before = await tabIds(ctx, "Note the terminals that are already open");
-  // By its words, not its class: when the list of terminals failed to load,
-  // the same spot holds a "Try again" button with the same class.
-  const newTerminal = { within: ".terminal", candidates: "button", text: "New terminal" };
-  try {
-    await clickText(ctx, newTerminal, "Open a new terminal");
-  } catch {
-    // Either the list failed to load (a dropped request; "Try again" reloads
-    // it), or the button was redrawn in the middle of the click because the
-    // daemon's first terminal appeared. Neither attempt created a terminal.
-    const retry = await read<{ shown: boolean }>(
-      ctx,
-      ".terminal",
-      `(panel) => ({ shown: Array.from(panel.querySelectorAll("button")).some((button) => (button.textContent ?? "").trim() === "Try again") })`,
-      "Check whether the terminal list failed to load",
-      { highlight: false },
-    );
-    if (retry?.shown) {
-      await clickText(
-        ctx,
-        { within: ".terminal", candidates: "button", text: "Try again" },
-        "Load the terminal list again",
-      );
-    }
-    await clickText(ctx, newTerminal, "Open a new terminal (again)");
-  }
-  const mine = await read<{ pane: string }>(
+  const before = await tabsOf(ctx, "Terminal", "Note the terminals that are already open");
+  await click(
     ctx,
-    "body",
-    `(main) => {
-      const before = new Set(${JSON.stringify(before)});
-      const tab = Array.from(main.querySelectorAll(${JSON.stringify(TAB)})).find(
-        (candidate) =>
-          !before.has(candidate.id) &&
-          candidate.getAttribute("aria-selected") === "true" &&
-          candidate.getAttribute("title") === ${JSON.stringify(worktree.path)},
-      );
-      return { pane: tab ? (tab.getAttribute("aria-controls") ?? "") : "" };
-    }`,
-    "Find this scenario's own new terminal",
-    { done: "(value) => value.pane.length > 0", highlight: false },
+    '.shell nav[aria-label="Workspace"] section[aria-label="Terminals"] button[aria-label="New terminal"]',
+    label,
   );
-  if (!mine?.pane) throw new Error("The new terminal never came to the front.");
-  const pane = `[id=${q(mine.pane)}]`;
-  await see(ctx, `${pane} .xterm-rows`, "The terminal appears");
+  const known = JSON.stringify(before.ids);
+  const after = await tabsOf(
+    ctx,
+    "Terminal",
+    "Find the new terminal's tab",
+    `(value) => value.front !== "" && !${known}.includes(value.front)`,
+  );
+  if (!after.front || before.ids.includes(after.front)) {
+    throw new Error("The new terminal never came to the front.");
+  }
+  const view = viewOf(after.front);
+  await see(ctx, `${view} .xterm-rows`, "The terminal appears");
   // The shell has started once it has printed a prompt.
   await read(
     ctx,
-    `${pane} .xterm-rows`,
+    `${view} .xterm-rows`,
     '(screen) => ({ text: screen.textContent ?? "" })',
     "Wait for the shell prompt",
     { done: '(value) => value.text.replace(/\\s/g, "").length > 0' },
   );
-  return pane;
+  return after.front;
 }
 
-/** Types a command into the terminal in `pane` (from `openTerminal`) and enters it. */
-export async function runIn(ctx: VerbContext, pane: string, command: string): Promise<void> {
-  await click(ctx, `${pane} .xterm-screen`, "Click into the terminal");
+/** Types a command into the terminal of `tab` (from `openTerminal`) and enters it. */
+export async function runIn(ctx: VerbContext, tab: string, command: string): Promise<void> {
+  await click(ctx, `${viewOf(tab)} .xterm-screen`, "Click into the terminal");
   await typeKeys(ctx, command, "Type the command");
   await press(ctx, "Enter", "Press Enter");
 }
 
-/** What the terminal in `pane` shows, after waiting for it to contain `wanted`. */
-export async function screenOf(ctx: VerbContext, pane: string, wanted: string): Promise<string> {
-  // xterm draws one element per line, so read line by line.
-  const project = `(screen) => ({
-    text: Array.from(screen.children).map((row) => row.textContent ?? "").join("\\n").replace(/\\u00a0/g, " "),
-  })`;
+/** What the terminal of `tab` shows, after waiting for it to contain `wanted`. */
+export async function screenOf(ctx: VerbContext, tab: string, wanted: string): Promise<string> {
   const found = await read<{ text: string }>(
     ctx,
-    `${pane} .xterm-rows`,
-    project,
+    `${viewOf(tab)} .xterm-rows`,
+    SCREEN_TEXT,
     "Read the terminal",
-    {
-      done: `(value) => value.text.includes(${JSON.stringify(wanted)})`,
-    },
+    { done: `(value) => value.text.includes(${JSON.stringify(wanted)})` },
   );
-  return plain(found?.text ?? "").trimEnd();
+  return (found?.text ?? "").trimEnd();
 }
-
-/** xterm pads its rows with non-breaking spaces; make them ordinary. */
-const plain = (text: string) => text.replace(/\u00a0/g, " ");
 
 export const verbs = {
   /** Opens a new terminal (it starts in the selected worktree) and runs one command in it. */
   async run(ctx: VerbContext, body: { command: string }): Promise<{ ran: boolean }> {
-    const pane = await openTerminal(ctx);
-    ctx.state.set(PANE_KEY, pane);
-    await runIn(ctx, pane, body.command);
+    const tab = await openTerminal(ctx);
+    ctx.state.set(TAB_KEY, tab);
+    await runIn(ctx, tab, body.command);
     return { ran: true };
   },
 
@@ -140,11 +93,11 @@ export const verbs = {
     ctx: VerbContext,
     body: { text: string },
   ): Promise<{ shown: boolean; screen: string }> {
-    const pane = ctx.state.get(PANE_KEY);
-    if (typeof pane !== "string") {
+    const tab = ctx.state.get(TAB_KEY);
+    if (typeof tab !== "string") {
       throw new Error("This scenario has not opened a terminal yet.");
     }
-    const screen = await screenOf(ctx, pane, body.text);
+    const screen = await screenOf(ctx, tab, body.text);
     return { shown: screen.includes(body.text), screen };
   },
 };
