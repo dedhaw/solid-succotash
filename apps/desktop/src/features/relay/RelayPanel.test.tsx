@@ -375,6 +375,17 @@ describe("Relay settings panel", () => {
     expect(screen.getByLabelText("Relay URL")).toHaveValue("https://relay.example.com");
   });
 
+  it("says why disconnecting failed, and stays connected", async () => {
+    api.mockResolvedValueOnce(connected);
+    render(<RelayPanel />);
+    const button = await screen.findByRole("button", { name: "Disconnect" });
+    api.mockRejectedValueOnce(new DaemonError(500, "internal", "daemon is not reachable"));
+    await userEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("daemon is not reachable");
+    expect(screen.getByText("URL for cloud agents")).toBeInTheDocument();
+    expect(button).toBeEnabled();
+  });
+
   it("warns about plain HTTP to another machine and names an env-var secret", async () => {
     api.mockResolvedValueOnce(
       status({

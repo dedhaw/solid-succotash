@@ -400,6 +400,81 @@ describe("Machines panel", () => {
   });
 });
 
+describe("how to reach the connected machine from elsewhere", () => {
+  /** The panel on a daemon that says this about itself; everything else as usual. */
+  function on(info: SelfInfo, daemon: Parameters<typeof setDaemon>[0] = { url: LOCAL }) {
+    network();
+    const usual = fetch;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+      input.endsWith("/api/network/self") ? Promise.resolve(json(info)) : usual(input, init),
+    );
+    setDaemon(daemon);
+    render(<Panel />);
+    return screen.getByRole("region", { name: "Connected machine" });
+  }
+  const closed: SelfInfo = {
+    ...selfInfo,
+    port: 9000,
+    addresses: selfInfo.addresses.map((address) => ({ ...address, reachable: false })),
+  };
+
+  it("gives the command that opens a daemon which only answers on its own machine", async () => {
+    const current = on(closed);
+    await waitFor(() =>
+      expect(current).toHaveTextContent(
+        "this daemon only answers on the machine itself. To reach it from another device, run this there and keep it running: workspaced --host 100.64.10.1 --port 9000 --token <a-long-secret>",
+      ),
+    );
+  });
+
+  it("does not suggest the random port of the app's built-in daemon", async () => {
+    const current = on(closed, { url: "http://127.0.0.1:50000", embedded: true });
+    await waitFor(() => expect(current).toHaveTextContent("the daemon built into this app"));
+    expect(current).toHaveTextContent("workspaced --host 100.64.10.1 --token");
+    expect(current).not.toHaveTextContent("--port");
+  });
+
+  it("says so when the machine is on no mesh network", async () => {
+    const current = on({ ...selfInfo, addresses: [] });
+    await waitFor(() => expect(current).toHaveTextContent("is not on a mesh network"));
+  });
+});
+
+describe("Machines panel without a mesh network", () => {
+  it("names the ones it knows, and looks again on Refresh", async () => {
+    network();
+    let installed = false;
+    const usual = fetch;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+      input.includes("/api/network/peers") && !installed
+        ? Promise.resolve(json({ providers: [], peers: [] }))
+        : usual(input, init),
+    );
+    render(<Panel />);
+    expect(await screen.findByText(/No mesh network was found/)).toHaveTextContent("Tailscale");
+
+    installed = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("build-box")).toBeInTheDocument();
+    expect(screen.queryByText(/No mesh network was found/)).not.toBeInTheDocument();
+  });
+
+  it("lists a machine whose address is not known, with nothing to connect to", async () => {
+    network();
+    const usual = fetch;
+    const nowhere = { ...peers.peers[2], name: "ghost", addresses: [] };
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+      input.includes("/api/network/peers")
+        ? Promise.resolve(json({ ...peers, peers: [nowhere] }))
+        : usual(input, init),
+    );
+    render(<Panel />);
+    const row = (await screen.findByText("ghost")).closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("address unknown");
+    expect(within(row).queryByRole("button")).not.toBeInTheDocument();
+  });
+});
+
 describe("Machines panel with an unexpected daemon", () => {
   it("does not break when the daemon answers with a different shape", async () => {
     vi.stubGlobal(
@@ -422,6 +497,38 @@ describe("checkMachine", () => {
       message: "That machine needs a token. Enter the one workspaced was started with.",
     });
     expect(await checkMachine(BUILD_BOX, "s3cret")).toEqual({ ok: true, version: "0.1.0" });
+  });
+
+  it("says the connection dropped when only the first question was answered", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/health")) return json({ name: "workspaced", version: "0.1.0" });
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await checkMachine(BUILD_BOX, "s3cret")).toEqual({
+      ok: false,
+      message: `The connection to ${BUILD_BOX} dropped while checking the token.`,
+    });
+  });
+
+  it("gives up on a machine that never answers", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise((_, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new DOMException("", "AbortError")));
+        }),
+    );
+    try {
+      const checked = checkMachine(BUILD_BOX, "");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await checked).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("Nothing answered"),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

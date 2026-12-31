@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCommands, runCommand } from "../../app/commands";
+import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { getDaemon, setDaemon } from "../../lib/daemon";
@@ -539,6 +540,29 @@ describe("Worktrees panel", () => {
     expect(useShell.getState().activeWorktree).toBeNull();
   });
 
+  it("says why a repository could not be forgotten, and keeps it", async () => {
+    daemon({
+      "GET /api/worktrees": { body: [repo([MAIN])] },
+      "DELETE /api/worktrees/repos/r1": {
+        status: 500,
+        body: { code: "internal", message: "disk on fire" },
+      },
+    });
+    useShell.setState({ activeWorktree: MAIN.path });
+    render(<WorktreesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove repository app" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("disk on fire");
+    expect(useShell.getState().activeWorktree).toBe(MAIN.path);
+
+    // Cancelling takes the message away; asking again starts clean.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Remove repository app" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled();
+  });
+
   it("reloads when the daemon reports a worktrees change", async () => {
     let worktrees = [MAIN];
     const fake = daemon({ "GET /api/worktrees": () => ({ body: [repo(worktrees)] }) });
@@ -963,6 +987,28 @@ describe("Worktrees panel", () => {
       expect(useShell.getState().activeWorktree).not.toBe(OURS.path);
       // Still there to be removed.
       expect(screen.getByRole("button", { name: "Remove worktree feature" })).toBeInTheDocument();
+    });
+
+    it("says so when it could not be hidden, and leaves it on screen", async () => {
+      useOverlays.setState({ toasts: [] });
+      daemon({
+        "GET /api/worktrees": { body: [repo([{ ...MAIN, shown: true }, OURS])] },
+        "POST /api/worktrees/hide": {
+          status: 500,
+          body: { code: "internal", message: "disk on fire" },
+        },
+      });
+      useShell.setState({ activeWorktree: OURS.path });
+      render(<WorktreesPanel />);
+      const hide = await screen.findByRole("button", { name: "Hide feature from workspaces" });
+      await userEvent.click(hide);
+      await waitFor(() =>
+        expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
+          "Could not hide feature: disk on fire",
+        ]),
+      );
+      expect(useShell.getState().activeWorktree).toBe(OURS.path);
+      expect(hide).toBeEnabled();
     });
 
     it("offers nothing on a daemon that does not say which are workspaces", async () => {

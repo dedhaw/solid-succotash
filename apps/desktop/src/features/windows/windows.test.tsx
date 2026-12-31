@@ -7,6 +7,7 @@ import { FakeBroadcastChannel } from "../../test/fakeBroadcastChannel";
 import type { WindowInfo } from "./api";
 import { WindowsCommands } from "./Background";
 import feature, { newWorkspaceWindow, popOut } from "./index";
+import { startIntentBridge } from "./intents";
 import { WindowsPanel as Panel } from "./Panel";
 import { mountWidgetChrome, WidgetChrome } from "./WidgetChrome";
 
@@ -546,5 +547,40 @@ describe("requests for a panel this window does not show", () => {
     window.removeEventListener("workspace:made-up", onEvent);
     expect(onEvent).not.toHaveBeenCalled();
     expect(useShell.getState().activeMain).toBe("editor");
+  });
+
+  it("bring the window that opened this one to the front, when the browser lets them", () => {
+    const opener = window.opener;
+    window.history.replaceState(null, "", "/?view=terminal");
+    try {
+      const focus = vi.fn();
+      window.opener = { focus };
+      request("workspace:open-url", { url: "http://localhost:3000/" });
+      expect(focus).toHaveBeenCalledTimes(1);
+
+      // Refused, as for a window of another origin: the request goes all the same.
+      window.opener = {
+        focus: () => {
+          throw new DOMException("cross-origin", "SecurityError");
+        },
+      };
+      request("workspace:open-url", { url: "http://localhost:4000/" });
+      expect(received).toHaveLength(2);
+    } finally {
+      window.opener = opener;
+    }
+  });
+
+  it("are no longer carried once the bridge is stopped", () => {
+    window.history.replaceState(null, "", "/?view=agents");
+    const unsubscribe = vi.fn();
+    const channel = { post: vi.fn(), subscribe: vi.fn(() => unsubscribe) };
+    const stop = startIntentBridge(channel);
+    request("workspace:open-file", { path: "/repo/a.ts" });
+    expect(channel.post).toHaveBeenCalledTimes(1);
+    stop();
+    request("workspace:open-file", { path: "/repo/b.ts" });
+    expect(channel.post).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 });

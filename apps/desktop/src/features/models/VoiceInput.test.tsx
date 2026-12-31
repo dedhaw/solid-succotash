@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setDaemon } from "../../lib/daemon";
@@ -203,6 +203,87 @@ describe("VoiceInput", () => {
     expect(stopTrack).toHaveBeenCalled();
     expect(recorders[0]?.state).toBe("inactive");
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(onText).not.toHaveBeenCalled();
+  });
+
+  it("says so when the microphone is taken, or the recorder cannot start", async () => {
+    getUserMedia.mockRejectedValueOnce(named("NotReadableError"));
+    const { unmount } = render(<VoiceInput onText={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("in use by another app");
+    unmount();
+
+    vi.spyOn(FakeRecorder.prototype, "start").mockImplementationOnce(() => {
+      throw named("InvalidStateError");
+    });
+    render(<VoiceInput onText={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Recording could not be started.");
+    // The microphone was already open: it does not stay on.
+    expect(stopTrack).toHaveBeenCalled();
+  });
+
+  it("lets go of the microphone when removed before permission is given", async () => {
+    let allow: (media: unknown) => void = () => {};
+    getUserMedia.mockReturnValue(
+      new Promise((resolve) => {
+        allow = resolve;
+      }),
+    );
+    const { unmount } = render(<VoiceInput onText={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
+    unmount();
+    allow({ getTracks: () => [{ stop: stopTrack }] });
+    await waitFor(() => expect(stopTrack).toHaveBeenCalledTimes(1));
+    expect(recorders).toHaveLength(0);
+  });
+
+  it("recovers when the recorder breaks off", async () => {
+    render(<VoiceInput onText={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    await screen.findByRole("button", { name: "Stop" });
+    act(() => recorders[0]?.onerror?.());
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dictate" })).toBeEnabled();
+    expect(stopTrack).toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not send an empty recording", async () => {
+    render(<VoiceInput onText={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    const recorder = recorders[0] as FakeRecorder;
+    const deliver = recorder.ondataavailable;
+    recorder.ondataavailable = () => deliver?.({ data: new Blob([]) });
+    await userEvent.click(stop);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Nothing was recorded.");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Dictate" })).toBeEnabled();
+  });
+
+  it("says the daemon could not be reached, and keeps quiet about it once removed", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const { unmount } = render(<VoiceInput onText={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not reach the daemon");
+    unmount();
+
+    let answer: (response: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const onText = vi.fn();
+    const later = render(<VoiceInput onText={onText} />);
+    await userEvent.click(screen.getByRole("button", { name: "Dictate" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    later.unmount();
+    await act(async () => answer(json({ text: "too late", backend: "whisper", duration_ms: 5 })));
     expect(onText).not.toHaveBeenCalled();
   });
 

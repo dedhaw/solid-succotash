@@ -119,6 +119,14 @@ describe("the search palette mode", () => {
     expect(asked).toEqual([]);
   });
 
+  it("does not wait at all for a search that is already over", async () => {
+    // Nothing moves this clock on: a wait would never end.
+    vi.useFakeTimers();
+    const asked = daemon();
+    expect(await searchMode.search("greet", AbortSignal.abort())).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
   it("drops an answer that is no longer wanted, and passes a real failure on", async () => {
     vi.useFakeTimers();
     const typing = new AbortController();

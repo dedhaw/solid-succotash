@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyOrder,
   circleCount,
@@ -6,6 +6,7 @@ import {
   fitCount,
   loadPrefs,
   moveInOrder,
+  PREFS_EVENT,
   STORAGE_KEY,
   savePrefs,
   shortLabel,
@@ -150,5 +151,31 @@ describe("loadPrefs and savePrefs", () => {
     expect(loadPrefs()).toEqual({ order: [1, 0], shown: null });
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ order: "210", shown: "2" }));
     expect(loadPrefs()).toEqual({ order: [], shown: null });
+  });
+
+  it("does without storage where the browser refuses it", () => {
+    const refused = vi.spyOn(globalThis, "localStorage", "get").mockImplementation(() => {
+      throw new DOMException("denied", "SecurityError");
+    });
+    try {
+      expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+      expect(() => savePrefs({ order: [1, 0], shown: 1 })).not.toThrow();
+    } finally {
+      refused.mockRestore();
+    }
+  });
+
+  it("still tells the other lines of pills when the disk is full", async () => {
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const heard: unknown[] = [];
+    const listen = (event: Event) => heard.push((event as CustomEvent).detail);
+    window.addEventListener(PREFS_EVENT, listen);
+    savePrefs({ order: [1, 0], shown: null });
+    await Promise.resolve();
+    window.removeEventListener(PREFS_EVENT, listen);
+    full.mockRestore();
+    expect(heard).toEqual([{ order: [1, 0], shown: null }]);
   });
 });
