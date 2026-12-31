@@ -5,23 +5,19 @@
  * login`, ...) running in a daemon terminal that is shown here, under the
  * provider's row. Workspace never sees a credential.
  */
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useShell } from "../../app/store";
 import { type DaemonTarget, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { isLoopbackUrl } from "../network/address";
 import { hostLabel } from "../network/machines";
+import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { AgentLogo } from "./AgentLogo";
 import { fetchProviders, removeTerminal, startLogin, startLogout } from "./api";
 import type { Provider } from "./types";
 import "../terminal/terminal.css";
 import "./accounts.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
-
-// Loaded on first use, as the Terminal tab does: xterm.js is large.
-const TerminalView = lazy(() =>
-  import("../terminal/TerminalView").then((module) => ({ default: module.TerminalView })),
-);
 
 type FlowKind = "login" | "logout";
 
@@ -358,14 +354,12 @@ export function AccountsPanel() {
                         </button>
                       </div>
                       <div className="accounts-terminal">
-                        <Suspense fallback={null}>
-                          <TerminalView
-                            key={shown.terminalId}
-                            id={shown.terminalId}
-                            title={flowTitle(shown)}
-                            active={shown.exit === undefined}
-                          />
-                        </Suspense>
+                        <TerminalEmbed
+                          key={shown.terminalId}
+                          id={shown.terminalId}
+                          title={flowTitle(shown)}
+                          active={shown.exit === undefined}
+                        />
                       </div>
                     </div>
                   ) : null}

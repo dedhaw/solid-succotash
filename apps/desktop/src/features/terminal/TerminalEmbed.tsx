@@ -6,20 +6,16 @@
  * It fills its parent, which gives it a size. Set `--tl-bg` on the parent if
  * the terminal sits on something other than a pane's surface.
  */
-import { lazy, Suspense } from "react";
+import { Lazy, lazySource } from "../../app/ui/lazyView";
 import type { TerminalViewProps } from "./TerminalView";
 import "./terminal.css";
 
-const TerminalView = lazy(() =>
-  import("./TerminalView").then((module) => ({ default: module.TerminalView })),
+const terminal = lazySource<TerminalViewProps>("The terminal", () =>
+  import("./TerminalView").then((module) => module.TerminalView),
 );
 
 export function TerminalEmbed(props: TerminalViewProps) {
-  return (
-    <Suspense fallback={null}>
-      <TerminalView {...props} />
-    </Suspense>
-  );
+  return <Lazy source={terminal} props={props} />;
 }
 
 export type { TerminalViewProps } from "./TerminalView";

@@ -4,10 +4,12 @@
 //! A feature pull request edits only its own module; this file and
 //! `context.rs`, `error.rs`, `events.rs` are shared and should not need edits.
 
+mod blocking;
 pub mod context;
 pub mod error;
 pub mod events;
 mod path;
+mod process;
 mod unseen;
 
 pub mod agents;
@@ -24,10 +26,15 @@ pub mod worktrees;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use context::{Context, SpawnRequest, Spawner};
 pub use error::{Error, Result};
 pub use events::EventBus;
+
+/// Longest that quitting takes, whatever hangs. The agents of chats need most
+/// of it: they get 2 seconds to leave before they are killed.
+const QUIT_LIMIT: Duration = Duration::from_secs(3);
 
 /// Everything the daemon knows how to do, one service per feature.
 pub struct Core {
@@ -87,15 +94,36 @@ impl Core {
     pub fn shutdown(&self) {
         self.notify.shutdown();
         self.agents.shutdown();
-        self.agents.chat.shutdown();
-        self.terminal.shutdown();
+        // Side by side: neither waits for the other's disk or locks.
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.agents.chat.shutdown());
+            self.terminal.shutdown();
+        });
     }
 
-    /// Call after [`Core::shutdown`], before the process ends: waits for the
-    /// agents of the chats to leave, for a few seconds at most, so that their
-    /// commands end with them.
-    pub async fn gone(&self) {
-        self.agents.chat.gone().await;
+    /// All there is to do before the process ends, in [`QUIT_LIMIT`] at most:
+    /// [`Core::shutdown`], and then the wait for the agents of the chats to
+    /// leave, so that their commands end with them.
+    ///
+    /// Taking a lock or writing to a disk can hang for good. So the process
+    /// must not wait after this for what is still being done.
+    pub async fn quit(self: &Arc<Self>) {
+        let (done, shut_down) = tokio::sync::oneshot::channel();
+        let core = self.clone();
+        std::thread::spawn(move || {
+            core.shutdown();
+            let _ = done.send(());
+        });
+        let core = self.clone();
+        // A task of its own, so that the limit holds whatever it waits for.
+        let leaving = tokio::spawn(async move {
+            if shut_down.await.is_ok() {
+                core.agents.chat.gone().await;
+            }
+        });
+        if tokio::time::timeout(QUIT_LIMIT, leaving).await.is_err() {
+            tracing::warn!("ending without waiting any longer");
+        }
     }
 }
 

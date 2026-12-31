@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::terminal::family::{self, Member};
 
 /// How often a working agent is looked at. A command it started less than
-/// this before it died is not known, and stays.
+/// this before it crashed is not known, and stays.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How long a command gets to leave after a hang-up before it is killed.
 const GRACE: Duration = Duration::from_millis(250);
@@ -42,6 +42,25 @@ impl Leftovers {
                 let look = tokio::task::spawn_blocking(move || family::descendants(agent));
                 self.seen = look.await.unwrap_or_default();
             }
+        }
+    }
+
+    /// Call just before killing the agent: looks once more, with the agent held
+    /// still, so that it cannot start anything after the look.
+    pub(super) async fn hold_and_look(&mut self) {
+        let Some(agent) = self.agent.filter(|pid| *pid > 1) else {
+            return;
+        };
+        let look = tokio::task::spawn_blocking(move || {
+            // SAFETY: `kill` takes two integers and touches no memory of ours.
+            // The agent has not been collected yet, so the id is still its own.
+            unsafe {
+                libc::kill(agent, libc::SIGSTOP);
+            }
+            family::descendants(agent)
+        });
+        if let Ok(seen) = look.await {
+            self.seen = seen;
         }
     }
 

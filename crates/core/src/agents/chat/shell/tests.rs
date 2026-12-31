@@ -1,3 +1,5 @@
+use std::sync::{mpsc, Mutex};
+
 use workspace_protocol::agents::{ChatSettingsPatch, ChatStatus, ChatTranscript, StartChat};
 
 use super::super::tests::{replay, texts, Harness};
@@ -305,8 +307,188 @@ async fn a_chat_that_waits_for_a_worktree_runs_in_the_main_one_and_says_so() {
     h.until(&id, over).await;
 
     std::fs::remove_dir(&made).unwrap();
-    let gone = h.agents.chat.run_shell(&id, "true").unwrap_err();
-    assert!(gone.to_string().contains("no longer there"), "{gone}");
+    h.agents.chat.run_shell(&id, "true").unwrap();
+    let gone = h.until(&id, over).await;
+    let last = commands(&gone).pop().unwrap();
+    assert_eq!((last.1, last.2), (ToolStatus::Failed, None));
+    assert!(last.3.unwrap().contains("no longer there"), "{last:?}");
+    // It never ran, so the agent is told of the two before it only.
+    let entry = h.agents.chat.entry(&id).unwrap();
+    let told = entry.state.lock().unwrap().shell.untold.context().unwrap();
+    assert_eq!(told.matches("<bash-input>").count(), 2, "{told}");
+}
+
+/// A chat whose first command hangs while it is started, until the sender is
+/// used or dropped. The receiver hears of each start.
+fn hanging() -> (Harness, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (starts, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let released = Mutex::new(Some(released));
+    let h = Harness::with_runner(Arc::new(tempfile::tempdir().unwrap()), true, |runner| {
+        runner.starting(move || {
+            let _ = starts.send(());
+            let first = released.lock().unwrap().take();
+            if let Some(released) = first {
+                let _: std::result::Result<(), _> = released.recv();
+            }
+        })
+    });
+    (h, started, release)
+}
+
+const LONG: Duration = Duration::from_secs(60);
+
+/// A folder on a drive that is gone, say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_that_hangs_holds_up_nobody_who_reads_the_chat() {
+    let (h, started, release) = hanging();
+    let h = Arc::new(h);
+    let id = h.start(None).await.id;
+    let (runs, run) = mpsc::channel();
+    let (reads, read) = mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn({
+        let (h, id, runtime) = (h.clone(), id.clone(), runtime.clone());
+        move || {
+            let _runtime = runtime.enter();
+            let _ = runs.send(h.agents.chat.run_shell(&id, "echo ran >>ran").is_ok());
+        }
+    });
+    started.recv_timeout(LONG).unwrap();
+    std::thread::spawn({
+        let (h, id) = (h.clone(), id.clone());
+        move || {
+            let _ = reads.send((
+                h.agents.chat.transcript(&id).unwrap(),
+                h.agents.chat.sessions().len(),
+            ));
+        }
+    });
+    let during = read.recv_timeout(Duration::from_secs(5));
+    if during.is_err() {
+        // Let everybody go, or the test hangs instead of failing.
+        drop(release);
+        panic!("the chat could not be read during the start");
+    }
+    let (transcript, chats) = during.unwrap();
+    assert_eq!(chats, 1);
+    assert_eq!(commands(&transcript)[0].1, ToolStatus::Running);
+    assert!(run.recv_timeout(LONG).unwrap());
+
+    // The next command waits for this one, a message does not.
+    let refused = h.agents.chat.run_shell(&id, "echo two").unwrap_err();
+    assert!(refused.to_string().contains("still running"), "{refused}");
+    h.agents.chat.send(&id, "hello").await.unwrap();
+    let answered = h.until_status(&id, ChatStatus::Done).await;
+    assert!(matches!(answered.items[0].body, ChatItemBody::Shell { .. }));
+    assert_eq!(commands(&answered)[0].1, ToolStatus::Running);
+
+    release.send(()).unwrap();
+    let ended = h.until(&id, over).await;
+    assert_eq!(commands(&ended)[0].1, ToolStatus::Done);
+    assert_eq!(commands(&ended).len(), 1);
+    let ran = std::fs::read_to_string(h.root().join("ran")).unwrap();
+    assert_eq!(ran, "ran\n", "once");
+    assert!(started.try_recv().is_err(), "started once");
+}
+
+/// Long enough for a start that was let go to have gone on, if it does.
+async fn moment() {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+#[tokio::test]
+async fn stopped_during_the_start_it_is_over_at_once_and_never_runs() {
+    let (h, started, release) = hanging();
+    let id = h.start(None).await.id;
+    let first = h.agents.chat.run_shell(&id, "echo one >>ran").unwrap();
+    started.recv_timeout(LONG).unwrap();
+    h.agents.chat.stop_shell(&id, &first.id).unwrap();
+    let stopped = h.until(&id, over).await;
+    assert_eq!(commands(&stopped)[0].1, ToolStatus::Stopped);
+
+    // The next one does not wait for the start that hangs.
+    h.agents.chat.run_shell(&id, "echo two >>ran").unwrap();
+    let ended = h.until(&id, over).await;
+    let how: Vec<_> = commands(&ended).iter().map(|ran| ran.1).collect();
+    assert_eq!(how, [ToolStatus::Stopped, ToolStatus::Done]);
+    release.send(()).unwrap();
+    moment().await;
+    let ran = std::fs::read_to_string(h.root().join("ran")).unwrap();
+    assert_eq!(ran, "two\n");
+    let now = h.agents.chat.transcript(&id).unwrap();
+    assert_eq!(now.items, ended.items, "the late start changes nothing");
+}
+
+#[tokio::test]
+async fn a_chat_deleted_during_the_start_goes_at_once_and_the_command_never_runs() {
+    let (h, started, release) = hanging();
+    let id = h.start(None).await.id;
+    h.agents.chat.run_shell(&id, "echo one >>ran").unwrap();
+    started.recv_timeout(LONG).unwrap();
+    let removed = tokio::time::timeout(LONG, h.agents.chat.remove(&id)).await;
+    removed.expect("it does not wait for the start").unwrap();
+    assert!(h.agents.chat.transcript(&id).is_err());
+    release.send(()).unwrap();
+    moment().await;
+    assert!(!h.root().join("ran").exists());
+}
+
+#[tokio::test]
+async fn a_daemon_that_ends_during_the_start_does_not_run_the_command() {
+    let (h, started, release) = hanging();
+    let id = h.start(None).await.id;
+    h.agents.chat.run_shell(&id, "echo one >>ran").unwrap();
+    started.recv_timeout(LONG).unwrap();
+    h.agents.chat.entry(&id).unwrap().kill_shell();
+    release.send(()).unwrap();
+    let ended = h.until(&id, over).await;
+    assert_eq!(commands(&ended)[0].1, ToolStatus::Stopped);
+    assert!(!h.root().join("ran").exists());
+}
+
+/// The system may have started it already when the daemon is told to stop. A
+/// daemon that was gone by then could not end it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_daemon_waits_for_a_command_that_is_just_being_started() {
+    let (h, started, release) = hanging();
+    let h = Arc::new(h);
+    let id = h.start(None).await.id;
+    h.agents.chat.run_shell(&id, "echo one >>ran").unwrap();
+    started.recv_timeout(LONG).unwrap();
+    h.agents.chat.shutdown();
+    let gone = tokio::spawn({
+        let h = h.clone();
+        async move { h.agents.chat.gone().await }
+    });
+    moment().await;
+    assert!(!gone.is_finished(), "it may yet run");
+    release.send(()).unwrap();
+    gone.await.unwrap();
+    let entry = h.agents.chat.entry(&id).unwrap();
+    assert!(!entry.state.lock().unwrap().command_runs());
+    assert!(!h.root().join("ran").exists());
+}
+
+/// Whatever comes first, a command that says it was stopped before it started
+/// did not go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_at_any_moment_of_the_start_ends_it() {
+    let h = Harness::new();
+    let id = h.start(None).await.id;
+    for round in 0..40 {
+        let command = format!("echo {round} >>ran; exec sleep 600");
+        let item = h.agents.chat.run_shell(&id, &command).unwrap();
+        tokio::time::sleep(Duration::from_micros(round * 250)).await;
+        h.agents.chat.stop_shell(&id, &item.id).unwrap();
+        let ended = h.until(&id, over).await;
+        assert_eq!(commands(&ended).last().unwrap().1, ToolStatus::Stopped);
+    }
+    let ran = std::fs::read_to_string(h.root().join("ran")).unwrap_or_default();
+    let mut rounds: Vec<&str> = ran.lines().collect();
+    let count = rounds.len();
+    rounds.dedup();
+    assert_eq!(rounds.len(), count, "none ran twice: {ran}");
 }
 
 #[tokio::test]
