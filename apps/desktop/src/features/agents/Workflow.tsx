@@ -3,11 +3,12 @@
  * every phase and agent. The view takes the place of the chat, as a
  * sub-agent's does.
  */
-import { memo, type ReactNode, useState } from "react";
+import { memo, type ReactNode, useRef, useState } from "react";
 import type { WorkflowAgent, WorkflowItem } from "./chat";
 import { AgentPreviews, Figures, StateWord } from "./SwarmParts";
 import { agentName, countsText, type PhaseGroup, phaseGroups, workflowText } from "./swarm";
 import { rowClass } from "./ToolRows";
+import { useTrayExclusion } from "./useTrayExclusion";
 import { WorkflowAgentView } from "./WorkflowTranscript";
 import "./swarm.css";
 
@@ -81,12 +82,19 @@ export function WorkflowView({
 }) {
   /** The `index` of the agent whose transcript is on show. */
   const [shown, setShown] = useState<number | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  // The phases level with the Environment tray end to its left, as a chat's rows do.
+  useTrayExclusion(scroller);
   const agent = item.agents.find((one) => one.index === shown);
   const groups = phaseGroups(item);
   const running = item.status === "running";
   return (
     <>
-      <div className="ag-scroll ag-layer-in" data-covered={agent ? "true" : undefined}>
+      <div
+        ref={scroller}
+        className="ag-scroll ag-layer-in"
+        data-covered={agent ? "true" : undefined}
+      >
         <section className="ag-chat" aria-label={`Workflow ${item.name}`}>
           {head}
           <div className="wf-sum">
