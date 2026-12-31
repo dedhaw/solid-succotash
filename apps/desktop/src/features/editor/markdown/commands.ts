@@ -108,6 +108,13 @@ export function codeFence(span: string): number {
   return /^ [\s\S]* $/.test(code) && code.trim() ? ticks + 1 : ticks;
 }
 
+/** The marks that make `code` a code span: a fence its own backticks do not end. */
+export function codeMarks(code: string): [open: string, close: string] {
+  const longest = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  return /^`|`$/.test(code) ? [`${fence} `, ` ${fence}`] : [fence, fence];
+}
+
 export function toggleInline(mark: InlineMark): StateCommand {
   const name = NODE_OF[mark];
   const size = mark.length;
@@ -172,7 +179,20 @@ export function toggleInline(mark: InlineMark): StateCommand {
           for (const node of inner) strip(node);
           const start = Math.min(part.from, ...inner.map((node) => node.from));
           const end = Math.max(part.to, ...inner.map((node) => node.to));
-          changes.push({ from: start, insert: mark }, { from: end, insert: mark });
+          let marks: [string, string] = [mark, mark];
+          if (mark === "`") {
+            // Without the fences of the code that is taken into it.
+            let code = "";
+            let at = start;
+            for (const node of inner) {
+              const fence = sizeOf(node);
+              code += state.sliceDoc(at, node.from);
+              code += state.sliceDoc(node.from + fence, node.to - fence);
+              at = node.to;
+            }
+            marks = codeMarks(code + state.sliceDoc(at, end));
+          }
+          changes.push({ from: start, insert: marks[0] }, { from: end, insert: marks[1] });
         });
       }
       const set = state.changes(changes);

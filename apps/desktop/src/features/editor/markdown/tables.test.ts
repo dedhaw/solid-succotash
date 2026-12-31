@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { destination, slugOf } from "./links";
-import { cellChange, editTable, parseTable, writeTable } from "./tables";
+import { cellChange, editTable, parseTable, type TableEdit } from "./tables";
 
 const TABLE = "| Name   | Use |\n| :----- | --: |\n| a \\| b | 1   |\n| c      |";
 
@@ -28,11 +28,8 @@ describe("tables", () => {
     expect(put("a | b\n--|--\n1 | 2", 1, 0, "")).toBe("a | b\n--|--\n|  | 2 |");
   });
   it("adds and removes rows and columns", () => {
-    const model = parseTable("| a | b |\n| --- | --- |\n| 1 | 2 |");
-    const write = (...args: [Parameters<typeof editTable>[1], number, number]) => {
-      const next = editTable(model, ...args);
-      return next && writeTable(next);
-    };
+    const source = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+    const write = (...args: [TableEdit, number, number]) => editTable(source, ...args);
     expect(write("rowBelow", 0, 0)).toBe("| a | b |\n| --- | --- |\n|  |  |\n| 1 | 2 |");
     expect(write("columnRight", 0, 1)).toBe("| a | b |  |\n| --- | --- | --- |\n| 1 | 2 |  |");
     expect(write("deleteRow", 1, 0)).toBe("| a | b |\n| --- | --- |");
