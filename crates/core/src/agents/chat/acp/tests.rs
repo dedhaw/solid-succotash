@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::chat::ToolCall;
-use workspace_protocol::agents::{PermissionDetail, ToolKind, ToolStatus};
+use workspace_protocol::agents::{ChatMode, PermissionDetail, ToolKind, ToolStatus};
 
 const SID: &str = "51463171";
 
@@ -215,6 +215,72 @@ fn it_says_whether_the_persons_settings_have_it_never_ask() {
         assert_eq!(told, never);
         assert_eq!(lines(&updates)[0]["method"], "session/new");
     }
+}
+
+#[test]
+fn it_is_in_the_mode_of_the_chat_before_a_message() {
+    for (mode, id) in [
+        (ChatMode::AcceptEdits, "accept-edits"),
+        (ChatMode::Plan, "plan"),
+    ] {
+        let mut codec = codec();
+        codec.begin(Beginning {
+            mode: Some(mode),
+            ..Default::default()
+        });
+        codec.hello();
+        codec.user_message("Go");
+        codec.decode(&reply(1, json!({ "protocolVersion": 1 })));
+        let line = &lines(&codec.decode(&reply(2, opened("default"))))[0];
+        assert_eq!(line["method"], "session/set_mode");
+        assert_eq!(line["params"]["modeId"], id);
+        let prompt = &lines(&codec.decode(&reply(3, json!({}))))[0];
+        assert_eq!(prompt["method"], "session/prompt");
+    }
+}
+
+#[test]
+fn the_mode_can_be_changed_during_a_turn_and_twice() {
+    let (mut codec, _) = working();
+    let first = sent(&codec.set_mode(ChatMode::AcceptEdits).unwrap());
+    assert_eq!(first["params"]["modeId"], "accept-edits");
+    // Before agy has answered that one.
+    assert_eq!(codec.set_mode(ChatMode::Ask).as_deref(), Some(""));
+    // agy says what it was told: that is not where the chat is any more.
+    assert!(codec.decode(&moved_to("accept-edits")).is_empty());
+    let last = lines(&codec.decode(&reply(first["id"].as_u64().unwrap(), json!({})))).remove(0);
+    assert_eq!(last["params"]["modeId"], "default");
+    let updates = codec.decode(&reply(last["id"].as_u64().unwrap(), json!({})));
+    assert!(lines(&updates).is_empty());
+    assert!(codec.in_mode);
+}
+
+#[test]
+fn an_answer_about_an_older_mode_does_not_count() {
+    let (mut codec, turn) = working();
+    codec.decode(&reply(turn, json!({ "stopReason": "end_turn" })));
+    let first = sent(&codec.set_mode(ChatMode::AcceptEdits).unwrap());
+    codec.set_mode(ChatMode::Ask);
+    // Written before agy read the first change.
+    assert!(codec.decode(&moved_to("default")).is_empty());
+    assert_eq!(codec.user_message("Next"), "");
+    let next = lines(&codec.decode(&reply(first["id"].as_u64().unwrap(), json!({}))));
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0]["method"], "session/set_mode");
+    assert_eq!(next[0]["params"]["modeId"], "default");
+}
+
+#[test]
+fn a_mode_that_is_refused_between_turns_is_said() {
+    let (mut codec, turn) = working();
+    codec.decode(&reply(turn, json!({ "stopReason": "end_turn" })));
+    let line = sent(&codec.set_mode(ChatMode::Plan).unwrap());
+    let updates = codec.decode(&failure(line["id"].as_u64().unwrap(), -32603, "no"));
+    assert!(matches!(&updates[..], [Update::Notice { .. }]));
+    assert_eq!(
+        sent(&codec.user_message("Next"))["method"],
+        "session/set_mode"
+    );
 }
 
 /// agy says that it is in another mode now.

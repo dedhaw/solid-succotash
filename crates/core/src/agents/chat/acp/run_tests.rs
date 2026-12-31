@@ -10,8 +10,8 @@ use super::{AcpCodec, AntigravityAdapter};
 use crate::agents::testing::FakeRunner;
 use crate::{Context, EventBus};
 use workspace_protocol::agents::{
-    AnswerPermission, ChatItem, ChatItemBody, ChatStatus, ChatTranscript, PermissionDecision,
-    StartChat, ToolStatus,
+    AnswerPermission, ChatItem, ChatItemBody, ChatMode, ChatStatus, ChatTranscript,
+    PermissionDecision, StartChat, ToolStatus,
 };
 
 struct Scripted;
@@ -43,6 +43,7 @@ while IFS= read -r line; do
           say '{"sessionUpdate":"agent_message_chunk","messageId":"s","content":{"type":"text","text":"ne"}}'
           answer '{"stopReason":"end_turn"}' "$turn" ;;
       esac ;;
+    *'"method":"session/set_mode"'*) answer '{}' "$id" ;;
     *'"method":"session/cancel"'*)
       say "{\"sessionUpdate\":\"tool_call_update\",\"status\":\"failed\",$CALL}"
       answer '{"stopReason":"cancelled"}' "$turn" ;;
@@ -63,6 +64,14 @@ impl ChatAdapter for Scripted {
 
     fn resume_args(&self, session_id: &str) -> Option<Vec<String>> {
         AntigravityAdapter.resume_args(session_id)
+    }
+
+    fn default_mode(&self) -> Option<ChatMode> {
+        AntigravityAdapter.default_mode()
+    }
+
+    fn modes(&self) -> &'static [ChatMode] {
+        AntigravityAdapter.modes()
     }
 
     fn told_in_conversation(&self) -> bool {
@@ -96,11 +105,16 @@ impl Bench {
     }
 
     async fn start(prompt: &str) -> (Self, String) {
+        Self::start_in(prompt, None).await
+    }
+
+    async fn start_in(prompt: &str, mode: Option<ChatMode>) -> (Self, String) {
         let bench = Self::at(tempfile::tempdir().unwrap());
         let request = StartChat {
             provider: "agy".into(),
             worktree: bench.tmp.path().to_str().unwrap().into(),
             prompt: Some(prompt.into()),
+            mode,
             ..StartChat::default()
         };
         let id = bench.chat.start(request).await.unwrap().id;
@@ -145,6 +159,24 @@ fn antigravity_is_offered_as_a_chat() {
     let adapters = builtin_adapters();
     assert_eq!(adapters["agy"].args(), ["acp"]);
     assert!(adapters["agy"].takes_images());
+}
+
+#[tokio::test]
+async fn it_has_no_mode_that_acts_by_itself() {
+    // The app's usual mode, which agy does not have.
+    let (bench, id) = Bench::start_in("hello", Some(ChatMode::Auto)).await;
+    let transcript = bench.until(&id, is(ChatStatus::Done)).await;
+    assert_eq!(transcript.session.mode, Some(ChatMode::Ask));
+    assert!(bench.chat.set_mode(&id, ChatMode::Auto).is_err());
+    let session = bench.chat.set_mode(&id, ChatMode::Plan).unwrap();
+    assert_eq!(session.mode, Some(ChatMode::Plan));
+    for _ in 0..500 {
+        if bench.sent().contains(r#""modeId":"plan""#) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{}", bench.sent());
 }
 
 #[tokio::test]

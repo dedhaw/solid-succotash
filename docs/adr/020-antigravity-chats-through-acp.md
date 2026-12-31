@@ -51,6 +51,12 @@ What agy does differently, and the owner accepted:
   without asking, as the person set it, with a note that is always visible. The
   other choice was to send nothing until the setting is changed.
 
+The chat has agy's modes under the names that Claude Code chats use: Ask,
+Accept edits and Plan. The owner asked for the same window, and that window has
+them. Each new chat starts in Ask, also when the person last picked another mode, and
+is in it until they change it there. In Accept edits agy changes files without
+a request, and still asks before each command.
+
 ## Consequences
 
 ### Positive
@@ -66,10 +72,13 @@ What agy does differently, and the owner accepted:
   shown as raw text until the codec learns it.
 
 ### Rules
-- The conversation MUST be in the mode that asks (`default`) before a message
-  is sent. If agy refuses that, nothing is sent.
+- The conversation MUST be in the mode the person chose for the chat before a
+  message is sent, and in the one that asks (`default`) if they chose none. If
+  agy refuses that, nothing is sent.
+- A mode picked for another agent MUST NOT become that of an Antigravity chat.
 - A chat that runs without asking MUST say so for as long as it is shown, also
-  while it is still empty. `agy acp` has no switch against that setting. Settings that cannot be read count as that. Rules
+  while it is still empty, and offers no choice of mode. `agy acp` has no switch
+  against that setting. Settings that cannot be read count as that. Rules
   there that allow a single command hold, as Codex's do.
 - A request MUST be shown with all that its call is given. What the codec does
   not know, or where agy says two different things, is shown as it came. What
@@ -82,7 +91,10 @@ What agy does differently, and the owner accepted:
 
 ## Enforced by
 
+- `crates/core/src/agents/chat/acp/run_tests.rs`:
+  `it_has_no_mode_that_acts_by_itself`.
 - `crates/core/src/agents/chat/acp/tests.rs`:
+  `it_is_in_the_mode_of_the_chat_before_a_message`,
   `a_message_waits_until_the_conversation_asks_first`,
   `nothing_is_sent_if_it_cannot_be_made_to_ask`,
   `it_says_whether_the_persons_settings_have_it_never_ask`,
@@ -90,6 +102,9 @@ What agy does differently, and the owner accepted:
   `what_is_not_known_is_shown_as_it_came`, `what_agy_says_twice_has_to_agree`,
   `what_cannot_be_read_is_refused`, `after_an_interrupt_nothing_is_asked` and
   `a_request_that_is_too_long_ends_the_turn`.
+- `apps/desktop/src/features/agents/AgentView.test.tsx`: "starts at Ask for a
+  harness without Auto, whatever was picked before" and "gives way to a note
+  before the first message when the harness never asks".
 - Review only for which agents are registered in `builtin_adapters`.
 
 ## Alternatives considered

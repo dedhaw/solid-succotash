@@ -494,9 +494,19 @@ export function chatModeDoes(mode: ChatMode): string {
   return MODE_LABELS[mode].does;
 }
 
+/** The modes chats of a provider can be in. */
+export function chatModes(provider?: { chat_modes?: ChatMode[] }): readonly ChatMode[] {
+  return provider?.chat_modes?.length ? provider.chat_modes : CHAT_MODES;
+}
+
+/** `mode`, or for a provider that does not have it the first it has. */
+export function modeAmong(mode: ChatMode, modes: readonly ChatMode[]): ChatMode {
+  return modes.includes(mode) ? mode : (modes[0] ?? DEFAULT_CHAT_MODE);
+}
+
 /** The mode after `mode` in the switch's order, around to the first. */
-export function nextChatMode(mode: ChatMode): ChatMode {
-  return CHAT_MODES[(CHAT_MODES.indexOf(mode) + 1) % CHAT_MODES.length] ?? DEFAULT_CHAT_MODE;
+export function nextChatMode(mode: ChatMode, modes: readonly ChatMode[] = CHAT_MODES): ChatMode {
+  return modes[(modes.indexOf(mode) + 1) % modes.length] ?? DEFAULT_CHAT_MODE;
 }
 
 export interface ChatSession {

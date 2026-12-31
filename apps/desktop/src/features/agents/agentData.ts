@@ -33,6 +33,8 @@ const lastEffortKey = (providerId: string) => `agents.effort.${providerId}`;
 
 /** The mode picked last, which the next empty chat starts in. */
 const LAST_MODE_KEY = "agents.mode";
+/** The provider that mode was picked for. */
+const MODE_OF_KEY = "agents.modeOf";
 
 /** A model picked for a tab. It counts only while the tab's harness is `provider`. */
 export interface ModelPick {
@@ -227,10 +229,19 @@ export function lastMode(): ChatMode {
   return mode !== null && CHAT_MODES.includes(mode) ? mode : DEFAULT_CHAT_MODE;
 }
 
-/** The person picked a mode: the next empty chat starts in it. */
-export function rememberMode(mode: ChatMode): void {
+/**
+ * Whether `lastMode` can be used for `provider` while nothing is known of it:
+ * nothing was picked yet, or it was picked for that one.
+ */
+export function lastModeIsFor(provider: string): boolean {
+  return stored(LAST_MODE_KEY) === null || stored(MODE_OF_KEY) === provider;
+}
+
+/** The person picked a mode for `provider`: the next empty chat starts in it. */
+export function rememberMode(mode: ChatMode, provider: string): void {
   try {
     localStorage.setItem(LAST_MODE_KEY, mode);
+    localStorage.setItem(MODE_OF_KEY, provider);
   } catch {
     // Private mode: the choice lasts for this tab.
   }
