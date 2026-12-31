@@ -344,3 +344,35 @@
     white-space: nowrap;
   }
 }
+
+/* Settings, "Terminal". */
+.tl-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 720px;
+}
+
+.tl-settings h2 {
+  margin: 0;
+  font-size: var(--text-l);
+  font-weight: 600;
+}
+
+.tl-settings h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-m);
+  font-weight: 600;
+}
+
+.tl-settings-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 30px;
+}
+
+.tl-settings-note {
+  margin: 0;
+  color: var(--text-muted);
+}

@@ -8,6 +8,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import { useOptionKey } from "./optionKey";
 
 export interface XtermHandle {
   /** Writes output from the process to the screen. */
@@ -182,7 +183,8 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       cursorBlink: true,
       cursorStyle: "block",
       scrollback: 10_000,
-      macOptionIsMeta: true,
+      // Off, Option types what the layout has there: on many, # @ [ ] { } | ~.
+      macOptionIsMeta: useOptionKey.getState().meta,
       // Links a program marks itself (OSC 8) open like the ones found in its
       // text. Without this xterm asks in a system dialog, then opens a window.
       linkHandler: { activate: (_event, url) => callbacks.current.onLink?.(url) },
@@ -209,6 +211,9 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
         callbacks.current.onInput(encoder.encode(override));
       }
       return false;
+    });
+    const unwatchOption = useOptionKey.subscribe(({ meta }) => {
+      term.options.macOptionIsMeta = meta;
     });
     const subscriptions = [
       term.onData((text) => callbacks.current.onInput(encoder.encode(text))),
@@ -301,6 +306,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink }: XtermProps) {
       fitNow.current = () => {};
       scheme?.removeEventListener("change", retheme);
       observer?.disconnect();
+      unwatchOption();
       for (const subscription of subscriptions) subscription.dispose();
       terminal.current = null;
       fitted.current = false;

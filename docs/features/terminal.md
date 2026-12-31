@@ -385,6 +385,12 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
   clears it, and Option+Left and Right move by a word. Off the Mac,
   Ctrl+Shift+C copies the selection (Ctrl+C interrupts).
+- **Option on a Mac types characters** (`#` on a UK layout, `@ [ ] { } | ~` on
+  a German one, accents on any), as in Terminal.app, iTerm2 and VS Code. It
+  used to be Meta always, which made those characters impossible to type.
+  Settings → Terminal → "Use Option as Meta" brings that back for shells and
+  agents that use Option+letter; the choice is kept per Mac
+  (`optionKey.ts`, localStorage) and open terminals follow it at once.
 - A file dropped on a terminal, or a picture pasted into it, is sent to the
   daemon (`POST /api/fs/drop`, see editor.md) and its path is typed at the
   prompt, quoted for the shell. Pasted text is pasted as text.
