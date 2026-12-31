@@ -329,6 +329,14 @@ pub struct ClaudeCodec {
     closed_text: Option<String>,
     /// Tool-use ids that are sub-agents.
     subagents: HashSet<String>,
+    /// What the last `rate_limit_event` said of the request it came with: a
+    /// limit refused it, and when that one resets. `None`: none did.
+    refused_by_limit: Option<Option<u64>>,
+    /// The agent's last words in this turn are the CLI's, that a limit was
+    /// reached.
+    limit_hit: bool,
+    /// A limit ended the last turn, and when it resets was not said yet.
+    owes_reset: bool,
     /// Tool-use ids of `Workflow` calls that have not ended.
     workflows: HashSet<String>,
     /// Input of each unanswered permission request: allowing one echoes it.
@@ -380,6 +388,14 @@ pub struct ClaudeCodec {
 }
 
 impl ClaudeCodec {
+    /// Reads the lines of one agent alone: those whose `parent_tool_use_id`
+    /// is `key`, which the caller sees to.
+    pub(super) fn of_agent(worktree: &Path, key: &str) -> Self {
+        let mut codec = Self::new(worktree);
+        codec.subagents.insert(key.to_string());
+        codec
+    }
+
     pub fn new(worktree: &Path) -> Self {
         let mut roots = vec![worktree.to_path_buf()];
         if let Ok(real) = worktree.canonicalize() {
@@ -394,6 +410,9 @@ impl ClaudeCodec {
             open_text: None,
             closed_text: None,
             subagents: HashSet::new(),
+            refused_by_limit: None,
+            limit_hit: false,
+            owes_reset: false,
             workflows: HashSet::new(),
             permission_inputs: HashMap::new(),
             permission_suggestions: HashMap::new(),
@@ -902,6 +921,11 @@ impl ClaudeCodec {
 
     fn on_assistant(&mut self, message: &Value, updates: &mut Vec<Update>) {
         let parent = message["parent_tool_use_id"].as_str().map(str::to_string);
+        if parent.is_none() {
+            // Also what the CLI calls a server that is busy: then no limit
+            // refused the request, and the line about limits does not say so.
+            self.limit_hit = message["error"] == "rate_limit";
+        }
         let Some(blocks) = message["message"]["content"].as_array() else {
             return;
         };
@@ -1046,6 +1070,10 @@ impl ClaudeCodec {
             let is_subagent = self.subagents.contains(id);
             if !failed && result["status"] == "async_launched" && self.workflows.contains(id) {
                 // It goes on in the background until its `task_notification`.
+                updates.extend(workflow::folder(result).map(|dir| Update::WorkflowFolder {
+                    key: id.to_string(),
+                    dir,
+                }));
                 continue;
             }
             self.workflows.remove(id);
@@ -1480,6 +1508,14 @@ impl ClaudeCodec {
             output_tokens: message["usage"]["output_tokens"].as_u64(),
             num_turns: count(&message["num_turns"]),
         });
+        let limit_hit = std::mem::take(&mut self.limit_hit) && !ok;
+        let reset = self.refused_by_limit.flatten();
+        self.owes_reset = limit_hit && reset.is_none();
+        if limit_hit {
+            updates.push(Update::LimitReached {
+                resets_at_ms: reset,
+            });
+        }
         // How full the context is now. The CLI's own count: the window a
         // `result` line names for a model is not always the one in use.
         self.context_requests += 1;
@@ -1537,6 +1573,21 @@ impl ClaudeCodec {
         }
         if !limits.is_empty() {
             updates.push(Update::Limits(limits));
+        }
+        // The line's own status and time are of the limit that decided over
+        // the request; the windows are all there are. Where only paying more
+        // helps, no time is of use.
+        self.refused_by_limit = (info["status"] == "rejected").then(|| {
+            info["resetsAt"]
+                .as_u64()
+                .filter(|_| info["errorCode"] != "credits_required")
+                .map(|seconds| seconds.saturating_mul(1000))
+        });
+        if let (true, Some(Some(resets_at_ms))) = (self.owes_reset, self.refused_by_limit) {
+            self.owes_reset = false;
+            updates.push(Update::LimitReached {
+                resets_at_ms: Some(resets_at_ms),
+            });
         }
     }
 }
@@ -2084,7 +2135,7 @@ pub(super) fn bounded_target(text: &str) -> String {
 }
 
 /// A sub-agent's task or words, cut at [`MAX_SUBAGENT_TEXT_CHARS`].
-fn bounded_text(text: &str) -> String {
+pub(super) fn bounded_text(text: &str) -> String {
     text.chars().take(MAX_SUBAGENT_TEXT_CHARS).collect()
 }
 

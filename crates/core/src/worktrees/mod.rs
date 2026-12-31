@@ -31,6 +31,7 @@ mod copy;
 mod feedback;
 pub(crate) mod git;
 mod groups;
+mod looks;
 mod porcelain;
 mod pulls;
 mod run;
@@ -82,7 +83,9 @@ struct Inner {
     /// Tells the watching task that the list of repositories changed.
     wake: Arc<tokio::sync::Notify>,
     /// Looks for uncommitted changes.
-    looks: Arc<uncommitted::Looks>,
+    looks: Arc<looks::Looks<bool>>,
+    /// Looks for the worktrees of a repository.
+    listings: Arc<looks::Looks<Listing>>,
     /// Which linked worktrees are the user's workspaces.
     shown: shown::Store,
     /// Which workspace each of them is in.
@@ -92,6 +95,9 @@ struct Inner {
     /// How the setup command of each worktree stands.
     runs: run::Runs,
 }
+
+/// The worktrees git names, or why it did not. Shared, so the error is too.
+type Listing = Result<Vec<porcelain::Entry>, Arc<Error>>;
 
 /// Held while a repository's worktrees are compared with the last look, and
 /// while this service changes them, so one change is never reported twice.
@@ -178,7 +184,8 @@ impl Service {
             ctx,
             repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
-            looks: uncommitted::Looks::new(),
+            looks: looks::Looks::new(),
+            listings: looks::Looks::new(),
             wake: Arc::new(tokio::sync::Notify::new()),
         });
         listen(&inner);
@@ -1036,6 +1043,26 @@ impl Inner {
             .map(|(repo, worktrees, _)| (repo, worktrees)))
     }
 
+    /// [`list_entries`], shared with whoever asks for the same repository
+    /// before git is started for it.
+    async fn entries(&self, dir: &Path) -> Result<Vec<porcelain::Entry>> {
+        let listing = self
+            .listings
+            .ask(dir, |dir| async move {
+                list_entries(&dir).await.map_err(Arc::new)
+            })
+            .await;
+        match listing {
+            Some(Ok(entries)) => Ok(entries),
+            // Everyone who shares the listing gets the error.
+            Some(Err(error)) => Err(match &*error {
+                Error::Invalid(message) => Error::Invalid(message.clone()),
+                other => Error::other(other),
+            }),
+            None => Err(Error::other("could not list the worktrees")),
+        }
+    }
+
     /// [`Inner::worktrees_of`] with the repository's workspaces, main first.
     /// A shown worktree in no workspace gets one of its own here, and one
     /// that is gone or hidden leaves its own.
@@ -1046,7 +1073,7 @@ impl Inner {
     ) -> Result<Option<(Repo, Vec<Worktree>, Vec<WorkspaceGroup>)>> {
         // Before git is asked: what joins a workspace from here on may be missing below.
         let asof = self.groups.moment();
-        let entries = list_entries(Path::new(&repo.path)).await?;
+        let entries = self.entries(Path::new(&repo.path)).await?;
         let Some(repo) = self.resolved(repo, &entries) else {
             return Ok(None);
         };

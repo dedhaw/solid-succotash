@@ -1,4 +1,7 @@
-/** Shell commands from the text bar (`!git status`), and their rows. */
+/**
+ * Shell commands from the text bar (`!git status`), and their rows. And going
+ * on after a usage limit, switched from there.
+ */
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,6 +103,16 @@ beforeEach(() => {
       const [, id = "", rest] = /^\/api\/agents\/chats\/([^/]+)(\/.*)?$/.exec(path) ?? [];
       if (rest === "/shell" && refusal) throw refusal;
       if (rest === "/messages") return said("i20", "sent");
+      if (rest === "/continue-at-reset") {
+        if (refusal) throw refusal;
+        const { on } = options.body as { on: boolean };
+        const seq = (chats.get("c1")?.session.seq ?? 0) + 1;
+        const session = { ...chat({ seq }), ...(on ? { continue_at_reset: true } : {}) };
+        chats.set("c1", { session, items: [] });
+        const event = { topic: "agent_chat", kind: "session", payload: session, ts_ms: 1 };
+        for (const handler of [...handlers]) handler(event as DaemonEvent);
+        return session;
+      }
       if (rest === "/fork") return chats.get("c2")?.session;
       if (id && !rest) return chats.get(id);
       if (path === "/api/fs/files") return { files: ["src/main.ts"], truncated: false };
@@ -375,5 +388,47 @@ describe("a shell command in the transcript", () => {
     await show({ status: "failed" }, [said("i1", "Fix it"), failed, ran()]);
     await user.click(await screen.findByRole("button", { name: "Retry" }));
     expect(posts("/api/agents/chats/c1/messages")).toEqual([{ text: "Fix it" }]);
+  });
+});
+
+describe("going on after a usage limit", () => {
+  const path = "/api/agents/chats/c1/continue-at-reset";
+  const resets_at_ms = Date.now() + 3_600_000;
+  const limit_stop = { resets_at_ms, continues_at_ms: null };
+
+  it("is switched on where the limit is told, and off again", async () => {
+    const user = userEvent.setup();
+    await show({ status: "failed", limit_stop }, [said("i1", "Fix it")]);
+    await user.click(await screen.findByRole("button", { name: "Continue then" }));
+    expect(posts(path)).toEqual([{ on: true }]);
+    await user.click(await screen.findByRole("button", { name: "Turn off" }));
+    expect(posts(path)).toEqual([{ on: true }, { on: false }]);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Usage limit" })).toBeNull());
+    // Nothing is said to the agent by any of it.
+    expect(posts("/api/agents/chats/c1/messages")).toEqual([]);
+  });
+
+  it("is a command too, which is not sent to the agent", async () => {
+    const user = userEvent.setup();
+    await show({}, [said("i1", "Fix it")]);
+    await user.type(box(), "/auto-continue on{Enter}");
+    await waitFor(() => expect(posts(path)).toEqual([{ on: true }]));
+    expect(await screen.findByText("Continues by itself after a usage limit")).toBeInTheDocument();
+    // Without a word it is the other way round.
+    await user.type(box(), "/auto-continue {Enter}");
+    await waitFor(() => expect(posts(path)).toEqual([{ on: true }, { on: false }]));
+    await user.type(box(), "/auto-continue maybe{Enter}");
+    expect(await screen.findByText('"maybe" is not on or off.')).toBeInTheDocument();
+    expect(posts(path)).toHaveLength(2);
+    expect(posts("/api/agents/chats/c1/messages")).toEqual([]);
+  });
+
+  it("says so when it cannot be switched, and stays as it was", async () => {
+    const user = userEvent.setup();
+    await show({ status: "failed", limit_stop }, [said("i1", "Fix it")]);
+    refusal = new DaemonError(404, "not_found", "no such chat");
+    await user.click(await screen.findByRole("button", { name: "Continue then" }));
+    expect(await screen.findByText(/no such chat/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue then" })).toBeInTheDocument();
   });
 });

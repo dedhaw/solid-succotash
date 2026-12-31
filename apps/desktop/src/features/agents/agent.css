@@ -1826,6 +1826,23 @@ label.ag-choice:hover {
   white-space: nowrap;
 }
 
+/* What becomes of the chat after a usage limit. The time in it is the point:
+   it wraps where there is no room. */
+.ag-continue {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0 6px 0 12px;
+  color: var(--text-muted);
+  font: 11.5px / 18px var(--font-ui);
+}
+
+.ag-continue-what {
+  flex: 1;
+  min-width: 0;
+}
+
 .ag-queue-act {
   flex: none;
   height: 22px;
@@ -2999,5 +3016,49 @@ label.ag-choice:hover {
   .shell[data-sidebar="pill"] .ag-root[data-corner="true"] .ag-foot,
   .shell[data-sidebar="pill"] .ag-root[data-corner="true"][data-solo="true"] .ag-foot {
     padding-left: 16px;
+  }
+}
+
+/* A window hardly higher than the text bar, such as a phone on its side: the
+   chat, or what is on show in its place, always has room. The agents' panel
+   scrolls in a small part of the height, and lines about the queue share a row. */
+@media (max-height: 500px) {
+  .ag-root .ag-foot {
+    display: flex;
+    flex-wrap: wrap;
+    padding-bottom: 8px;
+  }
+
+  .ag-foot > * {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .ag-foot > [role="group"] {
+    flex-basis: 300px;
+  }
+
+  .ag-foot > .sw {
+    max-height: 28vh;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  /* With such a line under it: its head, and what the height can spare. */
+  .ag-foot:has(> [role="group"]) > .sw {
+    max-height: max(44px, 40vh - 84px);
+  }
+
+  /* One scroller, not one in the other. */
+  .ag-foot > .sw .sw-list {
+    max-height: none;
+  }
+
+  /* With the agents' panel there is little left, and the way back would cover
+     every row: it scrolls with them. A press on the panel's line goes back too. */
+  .ag-body:has(+ .ag-foot > .sw) .ag-subhead {
+    position: static;
   }
 }
