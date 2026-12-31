@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TopBar } from "../../app/shell/TopBar";
@@ -303,5 +303,100 @@ describe("repository menu", () => {
     await userEvent.click(screen.getByRole("menuitem", { name: /Open a repository/ }));
     expect(native.pickFolder).toHaveBeenCalledWith({ title: "Open a repository" });
     expect(switcher()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("wraps around upwards too, and Tab leaves the menu", async () => {
+    render(<TopBar />);
+    openApp();
+    switcher().focus();
+    await userEvent.keyboard("{ArrowDown}");
+    const menu = within(screen.getByRole("menu", { name: "Repositories" }));
+    await userEvent.keyboard("{ArrowUp}{ArrowUp}");
+    expect(menu.getByLabelText("Path of the repository to open")).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    expect(switcher()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  describe("opening a repository by its path", () => {
+    const DOCS: RepoWorktrees = {
+      repo: { id: "r3", path: "/code/docs", name: "docs" },
+      worktrees: [worktree("r3", "/code/docs", "main", true)],
+      error: null,
+    };
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+    /** A daemon that registers a repository the way `add` says; returns the paths it was sent. */
+    function daemon(add: () => Response | Promise<Response>) {
+      const paths: unknown[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const { pathname } = new URL(String(input));
+          if (pathname === "/api/worktrees/repos" && init?.method === "POST") {
+            paths.push(JSON.parse(String(init.body)).path);
+            return add();
+          }
+          return json(pathname === "/api/worktrees" ? [APP, SITE, DOCS] : []);
+        }),
+      );
+      return paths;
+    }
+
+    async function pathField() {
+      render(<TopBar />);
+      openApp();
+      await userEvent.click(switcher());
+      return screen.getByLabelText("Path of the repository to open");
+    }
+
+    it("registers it with the daemon, shows it and closes the menu", async () => {
+      let answer: (response: Response) => void = () => {};
+      const paths = daemon(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const field = await pathField();
+      await userEvent.type(field, "  /code/docs {Enter}");
+      expect(screen.getByText("Opening…")).toBeInTheDocument();
+      // A second Return while the daemon works does not ask twice.
+      await userEvent.type(field, "{Enter}");
+      expect(paths).toEqual(["/code/docs"]);
+
+      answer(json(DOCS.repo));
+      await waitFor(() => expect(switcher()).toHaveTextContent("docs"));
+      expect(useWorkspace.getState().repo?.id).toBe("r3");
+      await waitFor(() => expect(switcher()).toHaveAttribute("aria-expanded", "false"));
+    });
+
+    it("says why the daemon refused, and lets the path be corrected", async () => {
+      let known = false;
+      const paths = daemon(() =>
+        known
+          ? json(DOCS.repo)
+          : json({ code: "invalid", message: "/code/dosc is not a git repository" }, 400),
+      );
+      const field = await pathField();
+      await userEvent.type(field, "/code/dosc{Enter}");
+      expect(await screen.findByRole("alert")).toHaveTextContent("not a git repository");
+      expect(field).toHaveAccessibleDescription(/not a git repository/);
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveValue("/code/dosc");
+      expect(useWorkspace.getState().repo?.id).toBe("r1");
+
+      known = true;
+      await userEvent.clear(field);
+      await userEvent.type(field, "/code/docs{Enter}");
+      await waitFor(() => expect(useWorkspace.getState().repo?.id).toBe("r3"));
+      expect(paths).toEqual(["/code/dosc", "/code/docs"]);
+    });
+
+    it("asks nothing for an empty path", async () => {
+      const paths = daemon(() => json(DOCS.repo));
+      await userEvent.type(await pathField(), "   {Enter}");
+      expect(paths).toEqual([]);
+      expect(switcher()).toHaveAttribute("aria-expanded", "true");
+    });
   });
 });

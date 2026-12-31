@@ -105,6 +105,16 @@ describe("checkDaemon", () => {
     });
   });
 
+  it("reports a connection lost between the two questions", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.endsWith("/health")) return new Response('{"name":"workspaced"}');
+      throw new TypeError("Failed to fetch");
+    });
+    const result = await checkDaemon("100.64.0.2", "secret");
+    expect(result).toMatchObject({ ok: false, reason: "unreachable" });
+    expect(result.ok ? "" : result.message).toMatch(/Lost the connection .* checking the token/);
+  });
+
   it("gives up on a machine that never answers", async () => {
     vi.useFakeTimers();
     try {
