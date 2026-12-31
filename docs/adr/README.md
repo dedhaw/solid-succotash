@@ -20,7 +20,7 @@ decided, why, and what enforces it.
 | [018](018-a-clis-own-files-are-an-extra.md) | What an agent CLI keeps in its own files is an extra, and only read | Proposed | 2026-12-31 |
 | [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
 | [016](016-a-chat-goes-on-after-a-limit-only-as-told.md) | A chat goes on after a usage limit only if a person switched that on | Proposed | 2026-12-31 |
-| [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |
+| [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Superseded by [023](023-write-access-is-what-guards-main.md) | 2026-12-31 |
 | [017](017-codex-chats-through-app-server.md) | Codex chats run on `codex app-server` | Accepted | 2026-12-31 |
 | [011](011-new-worktrees-get-ignored-files.md) | New worktrees get the ignored files `.worktreeinclude` names | Accepted | 2026-12-31 |
 | [015](015-outside-text-reaches-an-agent-only-through-a-person.md) | Outside text reaches an agent only through a person, quoted and named | Proposed | 2026-12-31 |
@@ -29,6 +29,7 @@ decided, why, and what enforces it.
 | [014](014-a-phone-pairs-with-a-one-time-code.md) | A phone pairs with a one-time code | Proposed | 2026-12-31 |
 | [020](020-antigravity-chats-through-acp.md) | Antigravity chats run on `agy acp` | Accepted | 2026-12-31 |
 | [022](022-the-iphone-app-has-its-own-project.md) | The iPhone app has its own project | Accepted | 2026-12-31 |
+| [023](023-write-access-is-what-guards-main.md) | Write access is what guards main, not a review | Accepted | 2026-12-31 |
 
 ADRs 001 to 009 were written on 2026-12-31, after the code. They were taken
 from the docs, the code and merged pull requests, and their dates are when the

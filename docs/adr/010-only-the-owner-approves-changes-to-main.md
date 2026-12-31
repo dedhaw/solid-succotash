@@ -1,6 +1,6 @@
 # ADR-010: Only the owner approves changes to main
 
-**Status:** Accepted
+**Status:** Superseded by [ADR-023](023-write-access-is-what-guards-main.md)
 **Date:** 2026-12-31
 **Decision makers:** dedhaw
 **Related:** [ADR-009](009-test-tiers-and-what-ci-runs.md)

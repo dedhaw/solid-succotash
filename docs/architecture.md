@@ -270,9 +270,8 @@ against a real daemon. They are in neither tier and not in `make check` or CI
 
 ## Merging to main
 
-`main` is protected by two sets of rules, both applied with `make protect-main`.
-
-`.github/branch-protection.json`, for everyone, admins included:
+`main` is protected by the rules in `.github/branch-protection.json`, applied
+with `make protect-main`. They hold for everyone, admins included:
 
 - Every change arrives through a pull request. Nobody pushes to `main`
   directly.
@@ -280,13 +279,12 @@ against a real daemon. They are in neither tier and not in `make check` or CI
   passes only when the Rust and UI jobs in `.github/workflows/ci.yml` pass.
 - Force pushes and deleting `main` are blocked.
 
-`.github/ruleset-main.json`, for everyone but a repository admin:
+No review is needed. Only someone with write access can merge, and that is
+@dedhaw alone ([ADR-023](adr/023-write-access-is-what-guards-main.md)).
 
-- A pull request needs an approving review from a code owner, and
-  `.github/CODEOWNERS` names only @dedhaw. A new push drops the approval.
-
-GitHub does not let anyone approve their own pull request, so an admin merges
-their own with `gh pr merge <n> --merge --admin`. That skips the review only:
-the first set of rules still applies.
+Merge with `gh pr merge <n> --merge --auto`, right after opening the pull
+request. GitHub then merges it by itself when the check turns green. Without
+`--auto`, `gh` refuses while the check is still running and suggests `--admin`.
+Don't use `--admin`: nothing needs skipping, the pull request is only early.
 
 Run `make check` before opening a pull request; it is what CI runs.

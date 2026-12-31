@@ -4,17 +4,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ruleset=.github/ruleset-main.json
-name=$(jq -r .name "$ruleset")
-
 gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" \
   --input .github/branch-protection.json --silent
 
-id=$(gh api "repos/{owner}/{repo}/rulesets" | jq -r --arg name "$name" '.[] | select(.name == $name) | .id')
+# The ruleset that asked for the owner's review is gone (ADR-023). Delete it
+# where it is still on GitHub.
+old="main: owner review"
+id=$(gh api "repos/{owner}/{repo}/rulesets" | jq -r --arg name "$old" '.[] | select(.name == $name) | .id')
 if [ -n "$id" ]; then
-  gh api -X PUT "repos/{owner}/{repo}/rulesets/$id" --input "$ruleset" --silent
-else
-  gh api -X POST "repos/{owner}/{repo}/rulesets" --input "$ruleset" --silent
+  gh api -X DELETE "repos/{owner}/{repo}/rulesets/$id" --silent
 fi
 
-echo "main is protected: pull request, 'All checks passed' and the owner's review required."
+echo "main is protected: pull request and 'All checks passed' required. No review."
