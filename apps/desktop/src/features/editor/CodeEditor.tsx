@@ -20,6 +20,7 @@ import { basicSetup } from "codemirror";
 import { useEffect, useRef } from "react";
 import { languageFor } from "./language";
 import type { LineMark } from "./marks";
+import { attachView } from "./reveal";
 import { workspaceTheme } from "./theme";
 
 export interface CodeEditorProps {
@@ -46,6 +47,11 @@ export interface CodeEditorProps {
   visible?: boolean;
   /** Takes the keyboard when it becomes visible, if nothing else has it. */
   takeFocus?: boolean;
+  /**
+   * The open file this editor shows (the store's `tabId`). With it "Go to
+   * line" can move this editor's cursor: see `reveal.ts`.
+   */
+  docId?: string;
 }
 
 /** How long the wash on freshly written lines lasts (editor.css: `ed-flash`). */
@@ -130,6 +136,7 @@ export function CodeEditor({
   marks,
   visible = true,
   takeFocus = false,
+  docId,
 }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
@@ -167,6 +174,7 @@ export function CodeEditor({
       }),
     });
     editor.current = view;
+    const detach = docId ? attachView(docId, view) : null;
     // A split being dragged, a pane gliding to its place, the tray opening:
     // the editor's box changes without the window resizing. Measure again.
     const observer =
@@ -176,6 +184,7 @@ export function CodeEditor({
     observer?.observe(parent);
     return () => {
       observer?.disconnect();
+      detach?.();
       editor.current = null;
       view.destroy();
     };

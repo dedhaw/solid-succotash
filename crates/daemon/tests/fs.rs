@@ -120,6 +120,45 @@ async fn tree_lists_a_directory_level() {
 }
 
 #[tokio::test]
+async fn files_lists_the_whole_worktree_without_ignored_files() {
+    let h = harness();
+    std::fs::create_dir_all(h.root.join(".git")).unwrap();
+    std::fs::write(h.root.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+    std::fs::write(h.root.join(".gitignore"), "target/\n").unwrap();
+    std::fs::create_dir_all(h.root.join("target/debug")).unwrap();
+    std::fs::write(h.root.join("target/debug/app"), "bin").unwrap();
+
+    let (status, body) = h.get("/api/fs/files", &[("root", h.root())]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "files": [".gitignore", "README.md", "src/main.rs"],
+            "truncated": false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn files_errors_are_json() {
+    let h = harness();
+    let (status, body) = h.get("/api/fs/files", &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+
+    let (status, body) = h.get("/api/fs/files", &[("root", "relative")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "invalid");
+
+    let missing = h.root.join("missing");
+    let (status, body) = h
+        .get("/api/fs/files", &[("root", missing.to_str().unwrap())])
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "not_found");
+}
+
+#[tokio::test]
 async fn read_then_write_round_trips_and_detects_conflicts() {
     let h = harness();
     let (status, file) = h

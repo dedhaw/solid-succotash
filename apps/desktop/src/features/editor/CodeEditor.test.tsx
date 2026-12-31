@@ -59,4 +59,17 @@ describe("CodeEditor", () => {
     // Text from the disk is not an edit by the user.
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it("opens CodeMirror's own find bar on Mod+F", () => {
+    const { container } = render(
+      <CodeEditor path="a.txt" initialValue={"one\ntwo\n"} onChange={vi.fn()} />,
+    );
+    const content = container.querySelector(".cm-content");
+    expect(container.querySelector(".cm-search")).toBeNull();
+    // CodeMirror reads Mod as Control here: the test browser is not a Mac.
+    content?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, bubbles: true }),
+    );
+    expect(container.querySelector(".cm-search input[name=search]")).not.toBeNull();
+  });
 });

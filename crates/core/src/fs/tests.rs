@@ -268,6 +268,82 @@ fn listing_honours_gitignore_and_always_hides_dot_git() {
 }
 
 #[test]
+fn files_lists_the_whole_tree_without_ignored_files_or_dot_git() {
+    let fx = fixture();
+    fx.put(".git/HEAD", "ref: refs/heads/main");
+    fx.put(".git/info/exclude", "local.txt\n");
+    fx.put(".gitignore", "target/\n*.log\n");
+    fx.put("sub/.gitignore", "generated.txt\n");
+    fx.put("target/debug/app", "bin");
+    fx.put("build.log", "log");
+    fx.put("local.txt", "");
+    fx.put("README.md", "#");
+    fx.put(".github/workflows/ci.yml", "");
+    fx.put("src/main.rs", "");
+    fx.put("src/deep/er/mod.rs", "");
+    fx.put("sub/generated.txt", "");
+    fx.put("sub/kept.txt", "");
+    fx.put("sub/nested.log", "");
+    fs::create_dir_all(fx.path("empty")).unwrap();
+
+    let list = files(&fx.root, MAX_FILES).unwrap();
+    assert_eq!(
+        list.files,
+        vec![
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "README.md",
+            "src/deep/er/mod.rs",
+            "src/main.rs",
+            "sub/.gitignore",
+            "sub/kept.txt",
+        ]
+    );
+    assert!(!list.truncated);
+}
+
+#[test]
+fn files_stops_at_the_cap_and_says_so() {
+    let fx = fixture();
+    for name in ["a.txt", "b.txt", "c/d.txt", "e.txt"] {
+        fx.put(name, "");
+    }
+    let list = files(&fx.root, 3).unwrap();
+    assert_eq!(list.files, vec!["a.txt", "b.txt", "c/d.txt"]);
+    assert!(list.truncated);
+
+    // Exactly at the cap nothing was left out.
+    let list = files(&fx.root, 4).unwrap();
+    assert_eq!(list.files.len(), 4);
+    assert!(!list.truncated);
+}
+
+#[test]
+fn files_validates_the_root_like_every_other_call() {
+    let fx = fixture();
+    fx.put("a.txt", "a");
+    invalid(files("", MAX_FILES));
+    invalid(files("worktree", MAX_FILES));
+    invalid(files(&format!("{}/a.txt", fx.root), MAX_FILES));
+    not_found(files(&format!("{}/missing", fx.root), MAX_FILES));
+    assert!(files(&fx.root, MAX_FILES).unwrap().files == vec!["a.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn files_lists_links_to_files_but_does_not_walk_linked_folders() {
+    let fx = fixture();
+    fx.put("real/a.txt", "a");
+    std::os::unix::fs::symlink(fx.path("real/a.txt"), fx.path("link.txt")).unwrap();
+    std::os::unix::fs::symlink(fx.path("real"), fx.path("loop")).unwrap();
+    std::os::unix::fs::symlink(&fx.outside, fx.path("out")).unwrap();
+    std::os::unix::fs::symlink(fx.path("missing"), fx.path("dangling")).unwrap();
+
+    let list = files(&fx.root, MAX_FILES).unwrap();
+    assert_eq!(list.files, vec!["link.txt", "real/a.txt"]);
+}
+
+#[test]
 fn listing_a_file_or_a_missing_folder_fails_clearly() {
     let fx = fixture();
     fx.put("a.txt", "a");
@@ -584,6 +660,8 @@ async fn the_service_runs_the_same_operations() {
         .await
         .unwrap();
     assert_eq!(listing.entries.len(), 1);
+    let all = service.files(fx.root.clone()).await.unwrap();
+    assert_eq!(all.files, vec!["a.txt"]);
     service
         .delete(fx.root.clone(), "a.txt".into())
         .await

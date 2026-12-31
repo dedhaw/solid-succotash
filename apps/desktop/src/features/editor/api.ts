@@ -40,6 +40,18 @@ export function listDir(root: string, path: string, showIgnored = false): Promis
   });
 }
 
+/** `GET /api/fs/files`: every file under the root that git does not ignore. */
+export interface FileList {
+  /** Relative to the root, `/`-separated, in path order. */
+  files: string[];
+  /** True when the root holds more files than the daemon returns (50,000). */
+  truncated: boolean;
+}
+
+export function listFiles(root: string, signal?: AbortSignal): Promise<FileList> {
+  return api<FileList>("/api/fs/files", { query: { root }, signal });
+}
+
 export function readFile(root: string, path: string): Promise<FileContent> {
   return api<FileContent>("/api/fs/file", { query: { root, path } });
 }
