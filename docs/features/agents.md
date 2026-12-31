@@ -1047,6 +1047,12 @@ the code is `core/src/agents/chat/limit.rs`.
 - Writing to the chat takes `limit_stop` away. `POST /interrupt` and
   `POST /stop` end the wait only, and so does a rewind, whose copy the person
   goes on in.
+- `limit_stops` counts how often a limit has stopped the chat since a person last
+  wrote to it, and stays when the chat has gone on by itself. While it is not 0
+  a client holds the messages that a person queued, and sends them only when
+  told to: each counts as the person writing.
+- If the provider says when the limit resets only after a person stopped the
+  chat, the time is shown and the chat does not wait for it.
 - After three messages of this kind the chat says that it stops doing so, until
   a person writes to it or switches it on again.
 - The wait is saved with the chat, as a time of day and not as a countdown: it
@@ -1143,6 +1149,7 @@ chat was last saved:
       activity?,       // ChatActivity: thinking or compacting, right now
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
+      limit_stops?,    // how often one has since a person last wrote; missing: 0
       limit_stop?,     // LimitStop: a usage limit refused the last turn
       continue_at_reset?, // true: it goes on by itself when such a limit has reset
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"

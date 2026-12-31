@@ -669,6 +669,10 @@ pub struct SetContinueAtReset {
     pub on: bool,
 }
 
+fn no_stops(count: &u32) -> bool {
+    *count == 0
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -879,6 +883,11 @@ pub struct ChatSession {
     /// sent, or the agent has done a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_stop: Option<LimitStop>,
+    /// How often a usage limit has stopped the chat since a person last wrote
+    /// to it. It stays when the chat went on by itself. While it is not 0, a
+    /// client MUST NOT send by itself what a person wrote earlier. Absent: 0.
+    #[serde(default, skip_serializing_if = "no_stops")]
+    pub limit_stops: u32,
     /// A person switched on that this chat goes on by itself when a usage
     /// limit that stopped it has reset. Absent: it does not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
