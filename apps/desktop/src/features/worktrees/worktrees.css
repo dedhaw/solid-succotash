@@ -218,6 +218,47 @@
   font-size: var(--text-s);
 }
 
+/* Several lines of patterns: a field, or what a file in the repository says. */
+.wt-text {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.wt-pre {
+  max-height: 160px;
+  margin: 0;
+  overflow: auto;
+  color: var(--text-muted);
+  resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wt-label {
+  color: var(--text-muted);
+}
+
+.wt-matches {
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  color: var(--text);
+  font-family: var(--font-mono);
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.wt-text::placeholder,
 .wt input::placeholder {
   color: var(--text-faint);
 }
@@ -286,6 +327,7 @@
 
 .wt-select:focus-visible,
 .wt-button:focus-visible,
+.wt-text:focus-visible,
 .wt input:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
