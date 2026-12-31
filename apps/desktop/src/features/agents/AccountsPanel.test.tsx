@@ -143,11 +143,11 @@ describe("AccountsPanel", () => {
 
     const rows = await screen.findAllByRole("listitem");
     expect(rows.map((item) => item.textContent)).toEqual([
-      "Claude Code2.1.0 (Claude Code)Signed inSign out",
-      "Codexcodex-cli 0.9Signed outSign in",
+      "CCClaude Code2.1.0 (Claude Code)Signed inSign out",
+      "CoCodexcodex-cli 0.9Signed outSign in",
       // Unknown: the CLI is asked either way.
-      "AntigravityInstalled, sign-in unknownSign inSign out",
-      "Gemini CLIInstall its CLI on the connected machine to use it.Not installed",
+      "AnAntigravityInstalled, sign-in unknownSign inSign out",
+      "GCGemini CLIInstall its CLI on the connected machine to use it.Not installed",
     ]);
     expect(rows[3]).toHaveClass("accounts-missing");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();

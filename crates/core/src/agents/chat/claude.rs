@@ -84,9 +84,13 @@
 //! - What runs beside the agent is a task, told in `system` lines by the
 //!   `tool_use_id` of the call that started it: `task_started`,
 //!   `task_progress` (a sub-agent's `description` and `usage`) and
-//!   `task_notification` (`status`, `summary`). A command left in the
-//!   background has `task_type: "local_bash"` and answers its call at once
-//!   with `tool_use_result.backgroundTaskId`.
+//!   `task_notification` (`status`, `summary`). A sub-agent that hands its
+//!   report back with its `SubagentHandback` tool has it in
+//!   `handback_report.text` (in the call's result: `handbackReport.text`),
+//!   and a note about that in `summary`; one that was stopped has its
+//!   description there. A command left in the background has
+//!   `task_type: "local_bash"` and answers its call at once with
+//!   `tool_use_result.backgroundTaskId`.
 //! - While a `thinking` block is streamed, `system`/`thinking_tokens` lines
 //!   count its tokens (`estimated_tokens`); the thinking itself comes empty.
 //!   `system`/`status` with `status: "compacting"` lasts until the next
@@ -178,6 +182,8 @@ const MAX_OPTION_DESCRIPTION_CHARS: usize = 1000;
 /// the CLI's memory only and nothing says when the last one is done, so an
 /// agent that used one is not shut down for being idle.
 const TIMER_TOOLS: [&str; 2] = ["CronCreate", "ScheduleWakeup"];
+/// The tool a sub-agent hands its report back with.
+const HANDBACK_TOOL: &str = "SubagentHandback";
 /// Commands left running in the background that are remembered until they end.
 const MAX_BACKGROUND_SHELLS: usize = 200;
 /// Usage windows kept from one rate-limit line, and how long a name may be.
@@ -893,6 +899,16 @@ impl ClaudeCodec {
                             parent: parent.clone(),
                             background: input["run_in_background"] == true,
                         });
+                    } else if name == HANDBACK_TOOL && parent.is_some() {
+                        // Its report: its last words, not something it did.
+                        if let (Some(parent), Some(text)) = (&parent, input["message"].as_str()) {
+                            if self.subagents.contains(parent) && !text.trim().is_empty() {
+                                updates.push(Update::SubagentText {
+                                    parent: parent.clone(),
+                                    text: bounded_text(text.trim()),
+                                });
+                            }
+                        }
                     } else if name == "AskUserQuestion"
                         && !questions(&input["questions"]).0.is_empty()
                     {
@@ -970,10 +986,12 @@ impl ClaudeCodec {
                 // Its final report and what it took, with the end itself.
                 // The result block wraps the report in a note to the agent,
                 // so it is only read when the report came no other way.
-                let report = match result["content"].as_array() {
-                    Some(parts) => Some(text_blocks(parts)),
-                    None if self.reported.contains(id) => None,
-                    None => block_text(&block["content"]),
+                let handed_back = result["handbackReport"]["text"].as_str();
+                let report = match (handed_back, result["content"].as_array()) {
+                    (Some(report), _) => Some(report.to_string()),
+                    (None, Some(parts)) => Some(text_blocks(parts)),
+                    (None, None) if self.reported.contains(id) => None,
+                    (None, None) => block_text(&block["content"]),
                 };
                 updates.push(Update::SubagentProgress {
                     key: id.to_string(),
@@ -1194,7 +1212,13 @@ impl ClaudeCodec {
                     .filter(|summary| !summary.trim().is_empty());
                 let mut output = None;
                 if self.subagents.contains(id) {
-                    if summary.is_some() {
+                    // `summary` is a note when the report was handed back,
+                    // and only the description of one that was stopped.
+                    let report = message["handback_report"]["text"]
+                        .as_str()
+                        .or(summary)
+                        .filter(|_| status != ToolStatus::Stopped);
+                    if report.is_some() {
                         self.reported.insert(id.to_string());
                     }
                     // For a sub-agent in the background this is the only
@@ -1203,7 +1227,7 @@ impl ClaudeCodec {
                     updates.push(Update::SubagentProgress {
                         key: id.to_string(),
                         progress: SubagentProgress {
-                            result: summary.map(|summary| bounded_text(summary.trim())),
+                            result: report.map(|report| bounded_text(report.trim())),
                             ..task_usage(&message["usage"])
                         },
                     });
@@ -4218,6 +4242,73 @@ mod tests {
         let stray = json!({ "type": "system", "subtype": "task_notification",
             "tool_use_id": "toolu_other", "status": "completed", "summary": "x" });
         assert_eq!(decode(&mut codec, stray), vec![]);
+    }
+
+    /// Lines recorded from Claude Code 2.1.352, shortened.
+    #[test]
+    fn a_report_that_was_handed_back_is_read_and_not_the_note_about_it() {
+        const NOTE: &str = "This agent's report was delivered to you as a message from \"ab8e\" \
+                            (its SubagentHandback call). Read it there; it is not repeated here.\n";
+        let mut codec = codec();
+        for id in ["toolu_b", "toolu_f", "toolu_s"] {
+            uses(
+                &mut codec,
+                id,
+                "Agent",
+                json!({ "description": "Read b", "prompt": "Read b.txt" }),
+                None,
+            );
+        }
+        // Its last words, and no "Used SubagentHandback".
+        let said = decode(
+            &mut codec,
+            json!({ "type": "assistant", "parent_tool_use_id": "toolu_b", "message": { "content": [
+                { "type": "tool_use", "id": "toolu_h", "name": "SubagentHandback",
+                  "input": { "message": "It says:\n\nbeta\n" } }] } }),
+        );
+        assert_eq!(
+            said,
+            vec![Update::SubagentText {
+                parent: "toolu_b".into(),
+                text: "It says:\n\nbeta".into(),
+            }]
+        );
+        let report = |updates: Vec<Update>| {
+            updates.into_iter().find_map(|update| match update {
+                Update::SubagentProgress { progress, .. } => progress.result,
+                _ => None,
+            })
+        };
+        // In the background: with the notification.
+        let ended = json!({ "type": "system", "subtype": "task_notification", "task_id": "ab8e",
+            "description": "Read b", "tool_use_id": "toolu_b", "status": "completed",
+            "summary": NOTE, "handback": "send",
+            "handback_report": { "text": "It says:\n\nbeta\n", "toolUseId": "toolu_h" } });
+        assert_eq!(
+            report(decode(&mut codec, ended)).as_deref(),
+            Some("It says:\n\nbeta")
+        );
+        // One the agent waits for: with the result of its call too.
+        let result = json!({ "type": "user", "parent_tool_use_id": null, "message": { "content": [
+                { "tool_use_id": "toolu_f", "type": "tool_result",
+                  "content": [{ "type": "text", "text": NOTE }] }] },
+            "tool_use_result": { "status": "completed", "agentId": "a94e", "handback": "send",
+                "handbackReport": { "text": "ok", "toolUseId": "toolu_i" } } });
+        assert_eq!(report(decode(&mut codec, result)).as_deref(), Some("ok"));
+        // Stopped: the summary is what it was for, which is no report.
+        let stopped = decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "task_notification", "task_id": "a265",
+                "tool_use_id": "toolu_s", "status": "stopped", "summary": "Read b" }),
+        );
+        assert!(matches!(
+            stopped.last(),
+            Some(Update::ToolEnd {
+                status: ToolStatus::Stopped,
+                ..
+            })
+        ));
+        assert_eq!(report(stopped), None);
     }
 
     #[test]

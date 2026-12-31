@@ -1,0 +1,18 @@
+/* An agent's mark (AgentLogo.tsx). It takes the theme's text colours, so it
+   reads the same on every surface, also inside a row that dims its icons. */
+.ag-logo {
+  flex: none;
+  color: var(--text-soft);
+  user-select: none;
+}
+
+.ag-logo rect {
+  fill: currentColor;
+  fill-opacity: 0.16;
+}
+
+.ag-logo text {
+  fill: currentColor;
+  font: 700 8.6px var(--font-ui);
+  letter-spacing: -0.02em;
+}

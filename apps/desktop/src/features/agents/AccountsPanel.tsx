@@ -11,6 +11,7 @@ import { type DaemonTarget, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { isLoopbackUrl } from "../network/address";
 import { hostLabel } from "../network/machines";
+import { AgentLogo } from "./AgentLogo";
 import { fetchProviders, removeTerminal, startLogin, startLogout } from "./api";
 import type { Provider } from "./types";
 import "../terminal/terminal.css";
@@ -284,7 +285,10 @@ export function AccountsPanel() {
                   className={provider.installed ? "accounts-row" : "accounts-row accounts-missing"}
                 >
                   <div className="accounts-row-main">
-                    <span className="accounts-name">{provider.name}</span>
+                    <span className="accounts-name">
+                      <AgentLogo name={provider.name} />
+                      {provider.name}
+                    </span>
                     {provider.installed ? (
                       provider.version ? (
                         <span className="accounts-meta">{provider.version}</span>

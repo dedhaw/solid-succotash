@@ -243,14 +243,6 @@
   color: var(--accent);
 }
 
-/* A repository that is open but not the one on screen. */
-.tb-open-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--text-faint);
-}
-
 .tb-repo-menu .ws-menu-item svg {
   flex: none;
 }
