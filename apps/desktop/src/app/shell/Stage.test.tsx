@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TabLabelProps, TabViewProps } from "../../features/tabs";
+import { useShell } from "../store";
 import type { SplitTree, TabKind } from "../workspace/model";
 import { resetWorkspace, useWorkspace } from "../workspace/store";
 import { Stage } from "./Stage";
@@ -786,5 +787,137 @@ describe("with motion", () => {
     expect(container.querySelectorAll(".st-pane")).toHaveLength(1);
     expect(host?.parentElement).toBe(body);
     expect(unmounts).toEqual({});
+  });
+});
+
+describe("a stage per workspace", () => {
+  const tree = (path: string, branch: string, main = false) => ({
+    repo: "r1",
+    path,
+    branch,
+    head: "abc1234def",
+    detached: false,
+    bare: false,
+    locked: false,
+    prunable: false,
+    main,
+    dirty: false,
+  });
+  const APP = {
+    repo: { id: "r1", path: "/code/app", name: "app" },
+    worktrees: [tree("/code/app", "main", true), tree("/code/app-login", "feat/login")],
+    error: null,
+  };
+  const live = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll<HTMLElement>(".st-panes:not(.st-parked) .st-view"));
+
+  beforeEach(() => {
+    fakeLayout();
+    useShell.setState({ activeWorktree: null });
+    act(() => {
+      state().syncDaemon([APP], []);
+      state().openRepo("r1");
+    });
+  });
+
+  afterEach(() => {
+    act(() => useShell.setState({ activeWorktree: null }));
+  });
+
+  it("shows the selected workspace's tabs only, and keeps the others' views mounted and hidden", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    const term = state().panes[0]?.tabs[1]?.id ?? "";
+    fireEvent.change(screen.getByLabelText("term field"), { target: { value: "npm test" } });
+    const host = container.querySelector<HTMLElement>(`.st-view[data-tab="${term}"]`);
+    const body = host?.parentElement;
+
+    act(() => state().selectWorkspace("/code/app-login"));
+    // The workspace starts with its agent view: nothing of main's is on screen.
+    expect(live(container).map((view) => view.dataset.kind)).toEqual(["agent"]);
+    expect(screen.queryByRole("tab", { name: /Terminal/ })).toBeNull();
+    expect(container.querySelectorAll(".st-panes")).toHaveLength(2);
+    const parked = container.querySelector<HTMLElement>(".st-panes.st-parked");
+    expect(parked).toHaveAttribute("inert");
+    expect(parked).toHaveAttribute("aria-hidden", "true");
+
+    // Main's terminal is still mounted, where it was, hidden and told so.
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBe(host);
+    expect(host?.parentElement).toBe(body);
+    expect(host).toHaveAttribute("aria-hidden", "true");
+    expect(host).not.toHaveClass("st-on");
+    expect(within(host as HTMLElement).getByTestId("view-term")).toHaveAttribute(
+      "data-visible",
+      "false",
+    );
+    expect(mounts[term]).toBe(1);
+    expect(unmounts[term]).toBeUndefined();
+
+    act(() => state().selectWorkspace("/code/app"));
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBe(host);
+    expect(host?.parentElement).toBe(body);
+    expect(host).toHaveClass("st-on");
+    expect(screen.getByLabelText("term field")).toHaveValue("npm test");
+    expect(within(host as HTMLElement).getByTestId("view-term")).toHaveAttribute(
+      "data-visible",
+      "true",
+    );
+    expect(mounts[term]).toBe(1);
+    expect(unmounts[term]).toBeUndefined();
+  });
+
+  it("a parked pane keeps its place and its strip's room, without a tab strip to press", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    act(() => state().setLayout("cols2"));
+    const before = Array.from(container.querySelectorAll<HTMLElement>(".st-pane")).map(
+      (pane) => pane.style.cssText,
+    );
+    act(() => state().selectWorkspace("/code/app-login"));
+    const parked = Array.from(
+      container.querySelectorAll<HTMLElement>(".st-panes.st-parked .st-pane"),
+    );
+    expect(parked.map((pane) => pane.style.cssText)).toEqual(before);
+    for (const pane of parked) {
+      expect(pane.querySelector(".st-strip")).not.toBeNull();
+      expect(pane.querySelector("[role='tablist']")).toBeNull();
+      expect(pane).not.toHaveClass("st-leaving");
+    }
+    // The split handle is the shown stage's, which has no split.
+    expect(container.querySelectorAll(".st-handle")).toHaveLength(0);
+    expect(container.querySelectorAll(".st-pane.st-focused")).toHaveLength(1);
+  });
+
+  it("drops a view only when its tab closes or its workspace goes", () => {
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    const pane = state().panes[0]?.id ?? "";
+    const term = state().panes[0]?.tabs[1]?.id ?? "";
+    act(() => state().selectWorkspace("/code/app-login"));
+    act(() => state().closeTab(pane, term));
+    expect(container.querySelector(`.st-view[data-tab="${term}"]`)).toBeNull();
+    expect(unmounts[term]).toBe(1);
+
+    const agent = state().parked["/code/app"]?.panes[0]?.tabs[0]?.id ?? "";
+    expect(container.querySelector(`.st-view[data-tab="${agent}"]`)).not.toBeNull();
+    act(() =>
+      state().syncDaemon([{ ...APP, worktrees: APP.worktrees.filter((item) => !item.main) }], null),
+    );
+    expect(container.querySelector(`.st-view[data-tab="${agent}"]`)).toBeNull();
+    expect(container.querySelectorAll(".st-panes")).toHaveLength(1);
+  });
+
+  it("drags tabs within the shown stage only", () => {
+    render(<Stage shown />);
+    act(() => state().openTab("term", { fresh: true }));
+    act(() => state().selectWorkspace("/code/app-login"));
+    act(() => state().openTab("browser", { fresh: true }));
+    const parked = state().parked;
+    drag(/Browser/, [
+      [300, 300],
+      [950, 300],
+    ]);
+    expect(kinds()).toEqual([["agent"], ["browser"]]);
+    expect(state().parked).toBe(parked);
   });
 });
