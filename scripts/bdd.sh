@@ -144,6 +144,10 @@ mkdir -p "$WORK/home"
 # a published run. The daemons describe a made-up machine: the name below, and
 # what the stand-ins for the VPN tools say (tests/bdd/fakes).
 MACHINE="danas-laptop"
+# The sessions dial it by this name, which each finds in its own /etc/hosts
+# (`knowMachine` in drivers/daemon/api.ts), so the address in every picture,
+# request log and report is made up too. Nobody can own a name in .example.
+MACHINE_HOST="$MACHINE.example"
 mkdir -p "$WORK/vpn"
 for tool in tailscale zerotier-cli netbird; do
   printf '#!/bin/sh\nexec /bin/sh "%s" %s "$@"\n' "$ROOT/tests/bdd/fakes/vpn.sh" "$tool" \
@@ -159,17 +163,28 @@ serve() { # port, data dir
     WORKSPACE_MACHINE_NAME="$MACHINE" PATH="$WORK/vpn:$PATH" \
     exec "$DAEMON_BIN" --host "$HOST" --port "$1" --data-dir "$2"
 }
-# No text in a run's report names the machine, only its pictures do, so nothing
-# could find a real name afterwards. The token goes in through stdin.
+# What must not be in there: this computer's name, its addresses, the home path.
+real_facts() {
+  hostname
+  hostname -s
+  printf '%s\n' "$HOME" "$HOST"
+  { ifconfig 2>/dev/null || ip addr; } |
+    awk '$1 ~ /^inet6?$/ {sub(/[%\/].*/, "", $2); print $2}' | grep -vE '^(127\.|::1$|fe80::1$)'
+}
+REAL_FACTS="$(real_facts | sort -u)"
+# Settings is a picture in a run's report, where nothing could find a real name
+# or address afterwards. The token goes in through stdin.
 made_up() { # url
   local facts what
-  for what in self providers; do
+  for what in self providers peers; do
     facts="$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
       curl -fsS --max-time 20 -H @- "$1/api/network/$what")" || return 1
-    case "$facts" in *"\"$MACHINE\""*) ;; *) return 1 ;; esac
+    grep -qF -- "$REAL_FACTS" <<<"$facts" && return 1
+    # The peers are the other machines.
+    [ "$what" = peers ] || grep -qF "\"$MACHINE\"" <<<"$facts" || return 1
   done
 }
-real_machine="shows this computer's own name or VPN, which would end up in the screenshots."
+real_machine="shows this computer's own name, address or VPN, which would end up in the screenshots."
 serve "$DAEMON_PORT" "$WORK/data" >"$WORK/daemon.log" 2>&1 &
 DAEMON_PID=$!
 wait_for "http://$HOST:$DAEMON_PORT/health" "The daemon" "$WORK/daemon.log"
@@ -208,6 +223,7 @@ for n in "${SPARES[@]}"; do
   url="http://$HOST:$((DAEMON_PORT + n))"
   wait_for "$url/health" "Spare daemon $n" "$dir/daemon.log"
   made_up "$url" || die "spare daemon $n $real_machine"
+  url="http://$MACHINE_HOST:$((DAEMON_PORT + n))"
   export "BDD_SPARE_${n}_URL=$url"
   SPARE_FACTS="$SPARE_FACTS${SPARE_FACTS:+,}\"spare-$n\":{\"url\":\"$url\",\"dir\":\"$dir\"}"
 done
@@ -218,6 +234,8 @@ done
 #    browsers loading at once one of them gets refused now and then, which
 #    leaves a blank page. BDD_UI_MODE=dev runs against the dev server anyway.
 VITE=(node "$ROOT/node_modules/vite/bin/vite.js")
+# Vite answers to addresses and to the names it is told.
+export __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="$MACHINE_HOST"
 say "starting the UI on $HOST:$UI_PORT (${BDD_UI_MODE:-build})"
 if [ "${BDD_UI_MODE:-build}" = dev ]; then
   (cd apps/desktop && exec "${VITE[@]}" --host 0.0.0.0 --port "$UI_PORT" --strictPort) \
@@ -232,12 +250,13 @@ UI_PID=$!
 wait_for "http://$HOST:$UI_PORT/" "The UI" "$WORK/ui.log"
 
 # 4. Compile and run. tests/bdd/attest.server.ts reads these.
-#    The token reaches the sessions in a staged file, not in a command line.
-export BDD_UI_URL="http://$HOST:$UI_PORT"
-export BDD_DAEMON_URL="http://$HOST:$DAEMON_PORT"
+#    The token and the real address reach the sessions in a staged file, not in
+#    a command line.
+export BDD_UI_URL="http://$MACHINE_HOST:$UI_PORT"
+export BDD_DAEMON_URL="http://$MACHINE_HOST:$DAEMON_PORT"
 export BDD_RUN_FACTS="$WORK/bdd-run.json"
-(umask 077 && printf '{"url":"%s","token":"%s","fixtures":"%s","spares":{%s}}\n' \
-  "$BDD_DAEMON_URL" "$TOKEN" "$FIXTURES" "$SPARE_FACTS" >"$BDD_RUN_FACTS")
+(umask 077 && printf '{"url":"%s","host":"%s","address":"%s","token":"%s","fixtures":"%s","spares":{%s}}\n' \
+  "$BDD_DAEMON_URL" "$MACHINE_HOST" "$HOST" "$TOKEN" "$FIXTURES" "$SPARE_FACTS" >"$BDD_RUN_FACTS")
 
 "${ATTEST[@]}" compile --strict --app tests/bdd >&2 || exit 2
 

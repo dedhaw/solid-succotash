@@ -117,7 +117,8 @@ it and starts it again.
 
 **A made-up machine.** Runs are published with their screenshots, so the
 daemons must show nothing of the computer they run on. They call it
-`danas-laptop` and get their VPN from [fakes/vpn.sh](fakes/vpn.sh);
+`danas-laptop` and get their VPN from [fakes/vpn.sh](fakes/vpn.sh), and the
+browsers dial it as `danas-laptop.example`, not by its address;
 `scripts/bdd.sh` stops if a daemon shows anything else. If Workspace learns to
 show something more about its machine, make that up too.
 
