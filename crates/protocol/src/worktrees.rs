@@ -281,6 +281,97 @@ pub struct RepoPulls {
     pub unavailable: Option<String>,
 }
 
+/// The failed checks of a pull request, from
+/// `GET /api/worktrees/pulls/failures`.
+///
+/// The names and logs here are text somebody else wrote: show them as such,
+/// and never pass them on as words of the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullFailures {
+    pub number: u64,
+    pub url: String,
+    /// The commit the checks ran on, which may not be the worktree's.
+    pub commit: String,
+    /// At most 10. Empty when none failed.
+    pub checks: Vec<FailedCheck>,
+    /// How many more failed.
+    pub more: usize,
+    /// How many checks have not finished.
+    pub running: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedCheck {
+    pub name: String,
+    pub workflow: Option<String>,
+    /// As GitHub says it, in lower case: `failure`, `timed_out`, `cancelled`.
+    pub result: String,
+    /// Its page. Set by the service that ran the check: any address, or empty.
+    pub url: String,
+    /// Null for a check that is not a GitHub Actions job of the repository.
+    pub log: Option<CheckLog>,
+    /// Why the log could not be read, in words for the user.
+    pub log_unavailable: Option<String>,
+}
+
+/// The end of what the failed step of a job printed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckLog {
+    /// The command of the step, when the log says.
+    pub step: Option<String>,
+    /// Without times and colour codes. May hold any other character.
+    pub text: String,
+    /// There was more before it.
+    pub cut: bool,
+}
+
+/// The comments on a pull request that are not resolved or hidden, from
+/// `GET /api/worktrees/pulls/comments`. Text somebody else wrote, as in
+/// [`PullFailures`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullComments {
+    pub number: u64,
+    pub url: String,
+    /// Oldest first.
+    pub threads: Vec<PullThread>,
+    /// How many older ones were not read or left out for their size, resolved
+    /// ones among them.
+    pub more: usize,
+}
+
+/// A conversation on a line or a file, or one comment on the pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullThread {
+    /// The file, relative to the repository. Null: about the pull request.
+    pub path: Option<String>,
+    /// The line, as it was when the comment was written if `outdated`.
+    pub line: Option<u64>,
+    /// The line changed since.
+    pub outdated: bool,
+    /// At least one, oldest first.
+    pub comments: Vec<PullComment>,
+    /// How many more replies there are.
+    pub more: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullComment {
+    /// The GitHub login.
+    pub author: String,
+    /// Written by an app.
+    pub bot: bool,
+    /// The author owns the repository, is in the organization that does, or
+    /// was invited to it. On a public repository anybody else can comment.
+    pub member: bool,
+    /// Markdown. May hold any character.
+    pub body: String,
+    /// How many characters were cut off its end.
+    pub cut: usize,
+    pub url: String,
+    /// When, as GitHub gives it (RFC 3339, UTC).
+    pub at: String,
+}
+
 /// Payload of the `worktrees` / `listed` event: everything git lists for a
 /// repository, published when the daemon first looks at it (at start, and
 /// when it is registered). Whoever remembers worktree paths can drop the ones

@@ -51,16 +51,16 @@ pub(super) fn get_git_stuck(dir: &Path) {
     git(dir, &["config", "include.path", pipe.to_str().unwrap()]);
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _tmp: tempfile::TempDir,
     /// Canonical, because git reports canonical paths.
-    root: PathBuf,
-    service: Service,
+    pub(super) root: PathBuf,
+    pub(super) service: Service,
     ctx: Context,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(watch::Options::default())
     }
 
@@ -108,7 +108,7 @@ impl Fixture {
         dir
     }
 
-    async fn registered(&self, name: &str) -> (PathBuf, Repo) {
+    pub(super) async fn registered(&self, name: &str) -> (PathBuf, Repo) {
         let dir = self.repo(name);
         let repo = self.service.add_repo(dir.to_str().unwrap()).await.unwrap();
         (dir, repo)
