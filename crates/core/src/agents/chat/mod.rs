@@ -36,6 +36,7 @@ mod mcp;
 mod plan;
 mod shell;
 mod store;
+mod usage;
 mod workflow;
 mod workflow_transcript;
 
@@ -366,6 +367,15 @@ pub trait ChatAdapter: Send + Sync {
     fn never_asks(&self) -> bool {
         false
     }
+    /// Arguments of a command that prints the account's usage limits, for a
+    /// provider whose chats do not tell them. It must cost nothing of them.
+    fn limits_args(&self) -> Option<Vec<String>> {
+        None
+    }
+    /// What that command said of the limits that `model` counts against.
+    fn limits(&self, _output: &[u8], _model: Option<&str>) -> Vec<RateLimit> {
+        Vec::new()
+    }
     /// The mode a chat starts in. `None`: this provider has no modes.
     fn default_mode(&self) -> Option<ChatMode> {
         None
@@ -588,6 +598,13 @@ impl Launcher {
     /// cannot: nothing says which dialect they speak.
     fn adapter(&self, provider_id: &str, builtin: bool) -> Option<Arc<dyn ChatAdapter>> {
         builtin.then(|| self.adapters.get(provider_id).cloned())?
+    }
+
+    /// The program of a provider that is built in, if it is installed.
+    fn limits_program(&self, provider_id: &str) -> Option<PathBuf> {
+        let provider = find_definition(&self.agents_dir, provider_id).ok()?;
+        self.adapter(&provider.id, provider.builtin)?;
+        self.runner.locate(&provider.program)
     }
 
     fn spawn(
@@ -947,6 +964,9 @@ struct State {
     /// A person stopped the agent since a limit did: it does not wait for
     /// that one. Not saved: after a restart no more is said about it.
     limit_declined: bool,
+    /// A turn has ended since the usage limits were last asked for, for a
+    /// provider that has to be asked ([`usage`]).
+    turn_ended: bool,
 }
 
 impl Service {
@@ -1000,6 +1020,10 @@ impl Service {
                 runtime.spawn(save_when_dirty(store.clone(), sessions.clone()));
                 runtime.spawn(keep_house(Arc::downgrade(&keeper)));
                 runtime.spawn(stay_awake(Arc::downgrade(&keeper), ctx.events.subscribe()));
+                runtime.spawn(usage::keep_limits(
+                    Arc::downgrade(&keeper),
+                    ctx.events.subscribe(),
+                ));
                 for resume in resumes {
                     runtime.spawn(carry_on(launcher.clone(), resume));
                 }
@@ -1367,6 +1391,7 @@ impl Service {
                 opened_ms: now,
                 limit_tries: 0,
                 limit_declined: false,
+                turn_ended: false,
             }),
         });
 
@@ -3158,6 +3183,8 @@ impl State {
                 output_tokens,
                 num_turns,
             } => {
+                // Not after one that failed: nobody may be signed in.
+                self.turn_ended |= ok;
                 // If a limit stopped this one too, that is said next.
                 self.session.limit_stop = None;
                 let interrupted = self.interrupting;
@@ -3673,6 +3700,7 @@ fn restore(
         opened_ms: saved.opened_at_ms,
         limit_tries: saved.limit_tries,
         limit_declined: false,
+        turn_ended: false,
     };
     state.shell.untold = saved.untold;
     state.workflow_dirs = saved.workflow_dirs;

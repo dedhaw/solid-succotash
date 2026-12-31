@@ -53,8 +53,8 @@ pub trait CommandRunner: Send + Sync {
     /// output. `None` if it could not run, failed, or printed more or took
     /// longer than `limits` allow.
     ///
-    /// Only ever used for the commands that list a provider's models, never
-    /// for a status command. The caller reads the fields it needs and drops
+    /// Only ever used for the commands that list a provider's models or the
+    /// account's usage limits, never for a status command. The caller reads the fields it needs and drops
     /// the rest: the output is not stored or logged.
     async fn stdout(
         &self,
