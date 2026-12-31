@@ -1021,6 +1021,7 @@ fn a_compacted_conversation_is_said() {
         ("/compact keep the names", "end_turn", true),
         ("/compactor", "end_turn", false),
         ("/compact", "refusal", false),
+        ("/compact", "something_new", false),
         ("Go on", "end_turn", false),
     ] {
         let id = sent(&codec.user_message(text))["id"].as_u64().unwrap();
@@ -1030,4 +1031,18 @@ fn a_compacted_conversation_is_said() {
             "{text} {why}"
         );
     }
+    // One that failed ends as well, after a text that says so.
+    let id = sent(&codec.user_message("/compact"))["id"]
+        .as_u64()
+        .unwrap();
+    let failed = json!({ "sessionUpdate": "agent_message_chunk", "messageId": "e",
+        "content": { "type": "text", "text": "\n⚠ agent executor error: Error 400" } });
+    codec.decode(&news(failed));
+    assert!(!said(&codec.decode(&ends(id, "end_turn"))));
+    // Stopped just before its end.
+    let id = sent(&codec.user_message("/compact"))["id"]
+        .as_u64()
+        .unwrap();
+    codec.interrupt();
+    assert!(!said(&codec.decode(&ends(id, "end_turn"))));
 }

@@ -2119,8 +2119,9 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   not told apart, so a chat does not go on by itself at the reset.
 - **Slash commands** are those agy says it has (`available_commands_update`),
   the person's skills among them; agy runs them from the text of a message.
-  Of `/compact` it says nothing but the end of the turn, so the notice that the
-  conversation was compacted is the daemon's.
+  Of a `/compact` that worked it says nothing but the end of the turn, so the
+  notice that the conversation was compacted is the daemon's. One that failed
+  ends the same way, after a text that says so, and has no notice.
 - **Its list of steps** (`update_steps`) is a plan like those of the others,
   with skipped and failed steps marked.
 - Pictures and the context meter work. Not there: cost, forking and rewinding.
