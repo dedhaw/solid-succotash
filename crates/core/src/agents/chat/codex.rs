@@ -81,6 +81,11 @@ struct CodexCodec {
     /// The turn is to be interrupted as soon as it has an id.
     interrupt_wanted: bool,
     items: HashMap<String, OpenItem>,
+    /// The conversations of sub-agents, each with the turn that runs in it.
+    subagents: HashMap<String, Option<String>>,
+    /// The last turn was cut short and nothing new was started: a sub-agent
+    /// that starts now is a late one of that turn.
+    cut_short: bool,
 }
 
 impl CodexCodec {
@@ -101,6 +106,8 @@ impl CodexCodec {
             turn: None,
             interrupt_wanted: false,
             items: HashMap::new(),
+            subagents: HashMap::new(),
+            cut_short: false,
         }
     }
 
@@ -152,6 +159,7 @@ impl CodexCodec {
         let text = self.waiting.pop_front()?;
         self.busy = true;
         self.ours = true;
+        self.cut_short = false;
         let params = json!({
             "threadId": thread,
             "input": [{ "type": "text", "text": text }],
@@ -173,6 +181,48 @@ impl CodexCodec {
         self.interrupt_wanted = false;
         let params = json!({ "threadId": self.thread, "turnId": turn });
         self.request(Asked::Interrupt, "turn/interrupt", params)
+    }
+
+    /// Ends the commands a conversation has left running.
+    fn clean(&mut self, thread: &str) -> Update {
+        let params = json!({ "threadId": thread });
+        Update::Send(self.request(Asked::Clean, "thread/backgroundTerminals/clean", params))
+    }
+
+    /// Ends what a sub-agent does: its turn, whose end then ends its
+    /// commands, or only the commands if it has no turn.
+    fn end_subagent(&mut self, thread: &str, turn: Option<&str>) -> Update {
+        let Some(turn) = turn else {
+            return self.clean(thread);
+        };
+        let params = json!({ "threadId": thread, "turnId": turn });
+        Update::Send(self.request(Asked::Interrupt, "turn/interrupt", params))
+    }
+
+    /// Codex says something about the conversation of a sub-agent. What it
+    /// writes and does is not shown, but it must end with the turn.
+    fn subagent_told(&mut self, method: &str, params: &Value) -> Vec<Update> {
+        let Some(thread) = params["threadId"].as_str() else {
+            return Vec::new();
+        };
+        let turn = params["turn"]["id"].as_str();
+        match method {
+            "turn/started" => {
+                self.subagents
+                    .insert(thread.into(), turn.map(str::to_string));
+                if self.cut_short {
+                    return vec![self.end_subagent(thread, turn)];
+                }
+            }
+            "turn/completed" => {
+                let known = self.subagents.insert(thread.into(), None).is_some();
+                if known && params["turn"]["status"].as_str() != Some("completed") {
+                    return vec![self.clean(thread)];
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
     }
 
     /// An answer to a request of ours.
@@ -256,15 +306,15 @@ impl CodexCodec {
 
     /// Something Codex says without asking for an answer.
     fn told(&mut self, method: &str, params: &Value) -> Vec<Update> {
-        // The conversations of sub-agents are told about too.
         if params["threadId"].as_str() != self.thread.as_deref() {
-            return Vec::new();
+            return self.subagent_told(method, params);
         }
         match method {
             "turn/started" => {
                 if !self.busy {
                     self.busy = true;
                     self.ours = false;
+                    self.cut_short = false;
                 }
                 let mut updates = vec![Update::TurnStart];
                 updates.extend(self.turn_is(params["turn"]["id"].as_str()));
@@ -311,12 +361,13 @@ impl CodexCodec {
         } else {
             self.items.clear();
             // Before anything new is started, so that it ends nothing else.
-            let params = json!({ "threadId": self.thread });
-            updates.push(Update::Send(self.request(
-                Asked::Clean,
-                "thread/backgroundTerminals/clean",
-                params,
-            )));
+            let thread = self.thread.clone().unwrap_or_default();
+            updates.push(self.clean(&thread));
+            // Codex lets sub-agents go on.
+            self.cut_short = true;
+            for (thread, turn) in self.subagents.clone() {
+                updates.push(self.end_subagent(&thread, turn.as_deref()));
+            }
         }
         updates.push(Update::TurnEnd {
             ok,
@@ -549,7 +600,7 @@ impl ChatCodec for CodexCodec {
     }
 
     fn has_work(&self) -> bool {
-        self.items.values().any(|item| item.command)
+        self.items.values().any(|item| item.command) || self.subagents.values().any(Option::is_some)
     }
 }
 

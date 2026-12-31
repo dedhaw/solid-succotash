@@ -59,7 +59,8 @@ Three things Codex does that the codec works around, each seen in a recording:
    is opened `read-only`, and the sandbox that can write comes with each turn,
    which saves nothing.
 2. **`turn/interrupt` leaves the turn's commands running.** They are ended
-   with a second request, which needs the opt-in.
+   with a second request, which needs the opt-in. Its sub-agents go on as
+   well: each is interrupted and cleaned up after in the same way.
 3. **"Always allow" for a command is an "execpolicy amendment".** It is
    offered beside plain allow and stands for a rule
    about similar commands. Where Codex keeps the rule was not tried.
@@ -92,7 +93,8 @@ Three things Codex does that the codec works around, each seen in a recording:
 - `crates/core/src/agents/chat/codex_tests.rs`:
   `asks_first_and_says_so_for_this_conversation_only`,
   `nothing_is_allowed_without_a_person`,
-  `an_interrupted_turn_takes_its_commands_along`.
+  `an_interrupted_turn_takes_its_commands_along`,
+  `an_interrupted_turn_takes_its_sub_agents_along`.
 - Review only for registering the adapter.
 
 ## Alternatives considered
