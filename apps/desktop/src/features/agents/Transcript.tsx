@@ -314,6 +314,23 @@ interface RowProps {
   harness: string;
   onAnswer: Answer;
   root: string | null;
+  /** On the last row only: sends the turn's message again. */
+  onRetry?: () => void;
+}
+
+/** "Retry" on the row that says the last turn failed or was stopped. */
+function Retry({ onRetry }: { onRetry: (() => void) | undefined }) {
+  if (!onRetry) return null;
+  return (
+    <button
+      type="button"
+      className="ag-retry"
+      title="Send the last message again"
+      onClick={onRetry}
+    >
+      Retry
+    </button>
+  );
 }
 
 /**
@@ -321,7 +338,14 @@ interface RowProps {
  * whose item changed is drawn again. So every prop must stay the same object
  * from one render to the next unless it really changed.
  */
-const Row = memo(function Row({ item, fresh, harness, onAnswer, root }: RowProps): ReactNode {
+const Row = memo(function Row({
+  item,
+  fresh,
+  harness,
+  onAnswer,
+  root,
+  onRetry,
+}: RowProps): ReactNode {
   switch (item.type) {
     case "user":
       return <UserBubble text={item.text} fresh={fresh} />;
@@ -358,18 +382,21 @@ const Row = memo(function Row({ item, fresh, harness, onAnswer, root }: RowProps
           <div className={rowClass("ag-result", fresh)} data-state="stopped">
             <span className="ag-dot" />
             <span className="ag-verb">Stopped</span>
+            <Retry onRetry={onRetry} />
           </div>
         );
       }
       return (
         <div className={rowClass("ag-error", fresh)} role="alert">
           {item.error ?? "The turn failed."}
+          <Retry onRetry={onRetry} />
         </div>
       );
     case "error":
       return (
         <div className={rowClass("ag-error", fresh)} role="alert">
           {item.message}
+          <Retry onRetry={onRetry} />
         </div>
       );
     case "notice":
@@ -412,6 +439,11 @@ export interface TranscriptProps {
   onAnswer: Answer;
   /** Shows a sub-agent: its rows are then buttons. */
   onAgent?: (id: string) => void;
+  /**
+   * The last turn failed or was stopped and can be tried again: its row (the
+   * last one) gets a "Retry" button that calls this.
+   */
+  onRetry?: (() => void) | undefined;
   /** What the log is called, when it is not the chat itself. */
   label?: string;
   /** Stays at the top of the transcript while it scrolls. */
@@ -433,6 +465,7 @@ export function Transcript({
   root = null,
   onAnswer,
   onAgent,
+  onRetry,
   label = "Chat",
   head = null,
 }: TranscriptProps) {
@@ -479,6 +512,11 @@ export function Transcript({
     () => (hasAgent ? (id: string) => agentNow.current?.(id) : undefined),
     [hasAgent],
   );
+  // The same function while there is one, as for `onAnswer`.
+  const retryNow = useRef(onRetry);
+  retryNow.current = onRetry;
+  const hasRetry = onRetry !== undefined;
+  const retry = useMemo(() => (hasRetry ? () => retryNow.current?.() : undefined), [hasRetry]);
   const permission = useCallback(
     (item: PermissionItem, isNew: boolean) => (
       <Row
@@ -601,6 +639,7 @@ export function Transcript({
                   harness={harness}
                   onAnswer={answer}
                   root={root}
+                  {...(retry && block.item.id === last?.id ? { onRetry: retry } : {})}
                 />,
               ]
             : // Tool activity: calls that are over fold into one quiet row.

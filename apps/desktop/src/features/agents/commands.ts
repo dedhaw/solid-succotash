@@ -19,7 +19,7 @@
 import { CHAT_MODES, type ChatCommand, type ChatMode } from "./chat";
 
 /** What a command of the app does. The view switches on it. */
-export type AppRun = "clear" | "model" | "mode" | "plan" | "stop";
+export type AppRun = "clear" | "model" | "mode" | "plan" | "rename" | "resume" | "stop";
 
 export interface SlashCommand extends ChatCommand {
   /** The app runs it; it is not sent to the agent. */
@@ -67,6 +67,22 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     aliases: [],
     app: true,
     run: "plan",
+  },
+  {
+    name: "resume",
+    description: "Show this workspace's chats: open, rename or delete one",
+    argument_hint: "[title]",
+    aliases: ["history", "chats"],
+    app: true,
+    run: "resume",
+  },
+  {
+    name: "rename",
+    description: "Give this chat another title",
+    argument_hint: "<title>",
+    aliases: [],
+    app: true,
+    run: "rename",
   },
   {
     name: "stop",

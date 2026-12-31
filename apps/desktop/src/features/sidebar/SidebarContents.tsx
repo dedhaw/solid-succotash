@@ -104,7 +104,7 @@ function useHarnessNames(needed: boolean): Record<string, string> {
       }),
       // The first request may have failed while the daemon was starting.
       subscribe((event) => {
-        if (event.kind === "open") load();
+        if (event.kind === "open" || event.kind === "lagged") load();
       }, "connection"),
     ];
     return () => {

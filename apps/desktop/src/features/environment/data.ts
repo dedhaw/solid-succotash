@@ -21,6 +21,7 @@ import {
 import { subscribe } from "../../lib/events";
 import { fetchProviders, fetchSessions } from "../agents/api";
 import { CHAT_TOPIC, type ChatSession, type PendingPermission, watchChats } from "../agents/chat";
+import { chatTitle } from "../agents/history";
 import type { Session } from "../agents/types";
 import { type Changes, listChanges } from "./changes";
 
@@ -128,6 +129,8 @@ export interface AgentRow {
   /** Provider id. */
   provider: string;
   name: string;
+  /** A chat's title, when it says more than the provider's name. Null for a terminal agent. */
+  title: string | null;
   status: AgentStatus;
   subs: SubRow[];
   /** The oldest permission request nobody answered yet. */
@@ -135,8 +138,9 @@ export interface AgentRow {
 }
 
 /**
- * The agents of one workspace: its chats, oldest first, then its terminal
- * sessions. An agent has one home (`agentsOf`, app/workspace/store.ts): a
+ * The agents of one workspace: its chats, the one started last first, then
+ * its terminal sessions. (By start, not by last change: a row does not jump
+ * while its agent works.) An agent has one home (`agentsOf`, app/workspace/store.ts): a
  * worktree lists the agents that belong in it, and a workspace with no
  * worktree yet (a draft) only the chats started in it, whatever runs in the
  * main worktree it stands on.
@@ -147,12 +151,16 @@ export function agentRows(
 ): AgentRow[] {
   const own = agentsOf(workspace, state);
   const name = (provider: string) => state.providers[provider] ?? provider;
-  const chats = own.chats.map<AgentRow>((chat) => ({
+  const newest = [...own.chats].sort(
+    (a, b) => b.started_at_ms - a.started_at_ms || a.id.localeCompare(b.id),
+  );
+  const chats = newest.map<AgentRow>((chat) => ({
     key: `chat:${chat.id}`,
     id: chat.id,
     kind: "chat",
     provider: chat.provider,
     name: name(chat.provider),
+    title: chatTitle(chat, name(chat.provider)),
     status: chat.status,
     subs: (chat.subagents ?? []).map((sub) => ({
       id: sub.item_id,
@@ -168,6 +176,7 @@ export function agentRows(
     kind: "terminal",
     provider: session.provider,
     name: name(session.provider),
+    title: null,
     status:
       session.status === "running" ? "working" : session.status === "failed" ? "failed" : "done",
     subs: [],
@@ -200,7 +209,10 @@ export function useEnvFeed(shown: boolean): void {
     void refreshAgents();
     const stopChats = watchChats((chats) => useEnv.setState({ chats }));
     const stopEvents = subscribe((event) => {
-      if (event.topic === "agents" || (event.topic === "connection" && event.kind === "open")) {
+      if (
+        event.topic === "agents" ||
+        (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged"))
+      ) {
         void refreshAgents();
       }
     });
@@ -241,7 +253,7 @@ export function useEnvFeed(shown: boolean): void {
     const stopEvents = subscribe((event) => {
       const here = names(event.payload, worktree);
       if (
-        (event.topic === "connection" && event.kind === "open") ||
+        (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged")) ||
         (event.topic === "worktrees" && event.kind === "changed") ||
         (event.topic === "terminal" && event.kind === "exited") ||
         // An agent started or finished here: also when to poll faster or slower.

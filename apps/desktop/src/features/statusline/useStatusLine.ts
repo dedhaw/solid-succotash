@@ -131,7 +131,8 @@ export function useStatusLine(worktree: string, context: StatusLineContext): Pil
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onFocus);
     const unsubscribe = subscribe((event) => {
-      if (event.topic === "connection" && event.kind === "open") request(false);
+      if (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged"))
+        request(false);
       if (event.topic !== "agents") return;
       if (event.kind !== "started" && event.kind !== "finished") return;
       const payload = event.payload as { worktree?: unknown } | null;

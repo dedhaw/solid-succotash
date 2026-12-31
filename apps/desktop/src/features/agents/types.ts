@@ -32,6 +32,8 @@ export interface Session {
   started_at_ms: number;
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
+  /** The one workspace it is listed in; missing (an older daemon): `worktree`. */
+  home?: string;
   /** The model it was started with; null or missing (an older daemon): the CLI's own default. */
   model?: string | null;
 }

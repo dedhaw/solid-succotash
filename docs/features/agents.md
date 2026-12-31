@@ -839,6 +839,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
 | `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
+| `renameChat(id, title)` | `POST /chats/{id}/title`; answers with the `ChatSession` |
 | `answerPermission(id, requestId, "allow" \| "deny", message?, suggestion?)` | Answers a request. `suggestion`: with `"allow"`, a suggestion's `id`, to not be asked the same again in this chat |
 | `fetchChatCommands(provider, worktree)` | `GET /commands`; `[]` from a daemon that has no such route yet |
 | `watchChat(id, onChange, onError?)` | Keeps one transcript current (steps 1 to 4 above); `onChange(null)` when it is removed. A fetch that fails with anything but `not_found` is tried again after 0.5s, 1s, 2s … up to every 15s, and at most 2000 events are kept while it waits. Returns a stop function |
@@ -1224,17 +1225,76 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   it is (or has in it), `default` being the harness's own; a name the list
   does not have is sent to the agent as it stands, for its CLI to take.
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
-  mode switch does, and `/stop` (also `/interrupt`) is Stop. They stand in
+  mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
+  (also `/history`, `/chats`) opens the chat history and `/rename <title>`
+  renames the tab's chat (both below). They stand in
   for a provider's command of the same name.
   `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
   harness and stops the agent of the chat it leaves (`POST /stop`), unless
   that agent is in the middle of a turn, which it finishes; the chat itself
   stays on the daemon. The tab stays an empty chat (it does not take up an
   older chat of the workspace) until it has a chat again: its next message
-  starts one, or `showAgentTab` binds one. Before any chat of the provider has run since the
+  starts one, one is opened from the chat history, or `showAgentTab` binds
+  one. Before any chat of the provider has run since the
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
+- **Chat history** (`ChatHistory.tsx`, `history.ts`): `/resume` (also
+  `/history`, `/chats`) and the command `agents.history` ("Show chat
+  history") open a list over the text bar with every chat of the tab's
+  workspace (`chatsOf`: the set the tab chooses its chat from, so a
+  workspace with no worktree yet lists only the chats started in it), the
+  one updated last first. A row has a status dot, the chat's title, "This
+  tab" on the chat the tab shows or "In another tab" on one another agent
+  tab shows, what the chat is doing (`chatMark`: "Working", "Needs you" for
+  a request nobody answered, "Ended" once its agent has gone; nothing for a
+  chat that waits for a message), its harness and when it last changed
+  ("3m ago"). The list has a filter field, which has the keyboard: typing
+  keeps the chats with that in their title (`/resume login` opens the list
+  with `login` typed), Up and Down move the highlight, Enter opens the
+  highlighted chat, and Escape or a press anywhere else closes the list;
+  after Escape or a pick the focus is back in the text bar. Each row has two buttons, reached
+  with Tab:
+  - **Opening** a chat binds the tab to it (`tab.ref`; the tab is no longer
+    the empty chat `/clear` asked for). A chat another agent tab shows is
+    not shown twice: that tab comes to the front instead (`showAgentTab`).
+    The chat the tab leaves is treated as `/clear` treats it: it stays on
+    the daemon; its agent finishes a turn it is in the middle of, and an
+    idle agent is stopped (`POST /stop`) unless another agent tab shows the
+    chat. A stopped chat is continued by its next message when the daemon
+    can start it again (`resumable`). What was queued was written for the
+    chat that was left: the queue is paused, and waits for Send or Clear.
+  - **Rename** turns the row's title into a field: Enter or the tick saves
+    it (`POST /title`), Escape gives it up.
+  - **Delete** asks first, in the app's confirm dialog (`confirm`,
+    app/overlays), then removes the chat and its transcript from the daemon
+    (`DELETE /chats/{id}`). For a chat in the middle of a turn the question
+    says that its agent is stopped, and the button reads "Stop and delete".
+    Deleting the chat the tab shows leaves the tab an empty chat, as after
+    `/clear`: it takes no older chat of the workspace in its place. If the
+    daemon cannot delete it, the reason shows and the tab keeps the chat.
+- **A chat's title**: the daemon's `title` (the first line of the first
+  message until it is changed). `/rename <title>` gives the tab's chat
+  another (`POST /title`; one line, at most 120 characters, which the view
+  checks before asking). `/rename` with no title, Enter on its row of the
+  slash menu, and the command `agents.rename` ("Rename chat") write
+  `/rename ` and the title in use into the text bar, to be changed and sent
+  with Enter. Without a chat there is nothing to rename, and a line says so.
+  The title shows on the tab after the harness (`.ag-tab-chat`; `chatTitle`
+  leaves out a title that is empty or only repeats the harness's name), in
+  the sidebar's Agents rows, and in the Environment tray's Agents tab. In a
+  narrow tab strip the title is the first to give way; pointing at the label
+  says harness and title in full.
+- **Retry**: when the last turn of the chat failed, was stopped, or lost
+  its agent (`retryOf` in `history.ts`: the transcript ends with a `result`
+  that is not `ok`, or with an `error` that does not follow a turn that
+  ended well), the row that says so has a "Retry" button. It sends the last
+  message of the person again, as any message is sent: at once, to the same
+  chat when its agent is alive or can be started again, else as the first
+  message of a new chat; behind what waits when messages are queued. What
+  is typed in the text bar stays. There is no button while a turn runs, on
+  an older turn, on a turn the agent began by itself, or in a sub-agent's
+  transcript.
 - **A command's hint**: while the arguments of a listed command are typed
   and there is nothing to choose from, one quiet row in the list's place
   says what it takes (`/compact [instructions]`) and what it does.

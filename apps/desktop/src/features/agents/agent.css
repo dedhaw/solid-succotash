@@ -1618,6 +1618,205 @@
   white-space: nowrap;
 }
 
+/* ---------- chat history ---------- */
+/* The workspace's chats, over the text bar like the slash menu: a filter
+   field that stays, and the rows that scroll under it. */
+.ag-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.ag-history-filter {
+  flex: none;
+  height: 30px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: 12.5px / 18px var(--font-ui);
+  outline: none;
+}
+
+.ag-history-filter::placeholder {
+  color: var(--text-faint);
+}
+
+.ag-history-none {
+  padding: 8px 10px;
+  color: var(--text-faint);
+  font: 12.5px / 18px var(--font-ui);
+}
+
+.ag-history-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.ag-history-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  border-radius: 9px;
+  color: var(--text-soft);
+  font: 12.5px / 18px var(--font-ui);
+}
+
+.ag-history-row[data-active] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ag-history-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 6px 6px 10px;
+  cursor: pointer;
+}
+
+.ag-history-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.ag-history-dot[data-mark="working"] {
+  animation: ws-pulse 1.6s ease-in-out infinite;
+}
+
+.ag-history-dot[data-mark="needs"] {
+  background: var(--warn);
+}
+
+.ag-history-dot[data-mark="ended"] {
+  background: var(--dim);
+}
+
+.ag-history-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-history-tag,
+.ag-history-mark,
+.ag-history-what,
+.ag-history-when {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.ag-history-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ag-history-mark[data-mark="needs"] {
+  color: var(--warn);
+}
+
+.ag-history-when {
+  min-width: 5ch;
+  color: var(--text-faint);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ag-history-name {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin: 2px 4px 2px 6px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.ag-history-act {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  /* Seen on the row pointed at or highlighted, and whenever it has the keyboard. */
+  opacity: 0;
+  transition:
+    opacity var(--fast) ease,
+    background-color var(--fast) ease;
+}
+
+.ag-history-act:focus-visible {
+  opacity: 1;
+}
+
+.ag-history-act:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.ag-history-act[data-danger]:hover {
+  color: var(--danger);
+}
+
+.ag-history-row[data-active] .ag-history-act,
+.ag-history-row:hover .ag-history-act {
+  opacity: 1;
+}
+
+/* A narrow pane: the title keeps the room, the harness gives way first. */
+.ag-history-what {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* "Retry" on the row that says the last turn failed or was stopped. */
+.ag-retry {
+  flex: none;
+  margin-left: 10px;
+  padding: 1px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: none;
+  color: var(--text-soft);
+  font: 11.5px / 18px var(--font-ui);
+  transition:
+    background-color var(--fast) ease,
+    color var(--fast) ease;
+}
+
+.ag-retry:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 /* Files are being dragged over the bar: dropping them adds their paths. */
 .ag-bar[data-dropping] {
   outline: 1.5px dashed var(--accent);
@@ -1900,6 +2099,17 @@
   color: var(--text-faint);
   font-family: var(--font-mono);
   font-size: 11px;
+}
+
+/* The chat's title after the harness: the first to give way in a narrow strip. */
+.ag-tab-chat {
+  flex: 0 100 auto;
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
 }
 
 .ag-tab-chev {

@@ -20,6 +20,7 @@ import {
   useState,
 } from "react";
 import { formatShortcut, useCommands } from "../../app/commands";
+import { confirm } from "../../app/overlays";
 import { useUnderTray } from "../../app/shell/useUnderTray";
 import { type PaneState, paneRects, type Tab } from "../../app/workspace/model";
 import {
@@ -27,6 +28,7 @@ import {
   chatsOf,
   draftBecame,
   findTabAnywhere,
+  showTab,
   tabWorkspace,
   useSolo,
   useWorkspace,
@@ -50,6 +52,7 @@ import {
   useAgentData,
   useAgentFeed,
 } from "./agentData";
+import { ChatHistory } from "./ChatHistory";
 import {
   adoptWorktree,
   answerPermission,
@@ -64,6 +67,8 @@ import {
   type PermissionDecision,
   type PermissionItem,
   providerSupportsChat,
+  removeChat,
+  renameChat,
   sendChatMessage,
   setChatMode,
   setChatModel,
@@ -93,6 +98,7 @@ import {
   queuedMessage,
   useDrafts,
 } from "./drafts";
+import { cleanTitle, midTurn, retryOf, TITLE_MAX } from "./history";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
@@ -396,6 +402,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * newest), and what was being typed, which Down past the newest brings back.
    */
   const [recall, setRecall] = useState<{ back: number; typed: string } | null>(null);
+  /**
+   * The chat history is open over the text bar (`ChatHistory.tsx`), with
+   * what its filter starts with. `count` tells one opening from the next.
+   */
+  const [chatList, setChatList] = useState<{ filter: string; count: number } | null>(null);
   // Typing goes on in the text bar after a press on anything else here.
   const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
 
@@ -413,6 +424,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setSendAfterAdding(null);
       setSentHere([]);
       setRecall(null);
+      setChatList(null);
     }
   }
   // Another chat in the same workspace starts at its own end, not where the
@@ -638,7 +650,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   // a short pane it scrolls instead of being cut off at the pane's top.
   const bar = useRef<HTMLDivElement>(null);
   const menuShown =
-    chosen !== undefined || choosing || mentioned !== undefined || Boolean(hinted?.argument_hint);
+    chosen !== undefined ||
+    choosing ||
+    mentioned !== undefined ||
+    Boolean(hinted?.argument_hint) ||
+    chatList !== null;
   useLayoutEffect(() => {
     const node = bar.current;
     const root = node?.closest(".ag-root");
@@ -794,7 +810,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     }
     // The app's own commands act on the tab at once and are never sent.
     const own = appCommand(value);
-    if (own && runApp(own, parseSlash(value)?.args ?? "")) {
+    const ran = own ? runApp(own, parseSlash(value)?.args ?? "") : false;
+    if (ran === "typed") return;
+    if (ran) {
       setSentHere((earlier) => [...earlier, value]);
       setText("");
       return;
@@ -873,10 +891,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * the daemon; its agent is stopped unless it is in the middle of a turn,
    * which it finishes.
    */
+  /**
+   * The agent of the chat the tab leaves is stopped, unless it is in the
+   * middle of a turn, which it finishes, or another agent tab shows the chat.
+   * Already gone is as good as stopped. The chat can be continued later.
+   */
+  const stopLeft = () => {
+    if (!session?.running || turn) return;
+    const shown = findTabAnywhere(
+      useWorkspace.getState(),
+      (other) => other.kind === "agent" && other.id !== tab.id && other.ref === session.id,
+    );
+    if (!shown) stopChat(session.id).catch(() => {});
+  };
+
   const leaveChat = () => {
     if ((!session && !terminal) || !worktree) return;
-    // Already gone is as good as stopped. A terminal agent goes on in its terminal.
-    if (session?.running && !turn) stopChat(session.id).catch(() => {});
+    // A terminal agent goes on in its terminal.
+    stopLeft();
     setFresh(tab.id, worktree, true);
     if (scope) noteShown(tab.id, scope, undefined);
     updateTab(tab.id, { ref: undefined });
@@ -890,13 +922,150 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     leaveChat();
   };
 
+  /** Opens the chat history over the text bar, its filter starting with `filter`. */
+  const showHistory = (filter = "") =>
+    setChatList((open) => ({ filter, count: (open?.count ?? 0) + 1 }));
+
+  /**
+   * The history is closed, and typing goes on in the text bar; not after a
+   * press somewhere else (`away`), which has the focus where it was made.
+   */
+  const closeHistory = (away = false) => {
+    setChatList(null);
+    if (!away) focusInput();
+  };
+
+  /**
+   * A chat of the history was chosen. One that another agent tab shows comes
+   * to the front in that tab: two tabs never show the same chat. Otherwise
+   * this tab lets go of its chat as `leaveChat` does and shows that one; what
+   * is queued was written for the chat it leaves, and waits to be sent on.
+   */
+  const openChat = (chat: ChatSession) => {
+    closeHistory();
+    if (!worktree || !workspace || chat.id === session?.id) return;
+    const taken = findTabAnywhere(
+      useWorkspace.getState(),
+      (other) => other.kind === "agent" && other.id !== tab.id && other.ref === chat.id,
+    );
+    if (taken) {
+      // Wherever that tab is: it may be in another workspace's stage.
+      showTab(taken.tab.id);
+      return;
+    }
+    setError(null);
+    setPending(null);
+    if (draftOf(key).queue.length > 0) setHeld(true);
+    stopLeft();
+    setFresh(tab.id, worktree, false);
+    if (scope) noteShown(tab.id, scope, chat.id);
+    updateTab(tab.id, { ref: chat.id });
+  };
+
+  /** Gives a chat another title. The daemon's `session` event says so everywhere. */
+  const rename = (chat: Pick<ChatSession, "id">, title: string): Promise<void> => {
+    setError(null);
+    return renameChat(chat.id, title).then(noteChat, (cause: unknown) => setError(message(cause)));
+  };
+
+  /**
+   * Deletes a chat for good, after asking. The question says so when the
+   * chat is in the middle of a turn. Deleting the chat on this tab leaves the
+   * tab an empty chat, as `/clear` does.
+   */
+  const deleteChat = async (chat: ChatSession) => {
+    const name = chat.title.trim() || "this chat";
+    const sure = await confirm({
+      title: `Delete ${chat.title.trim() ? `"${name}"` : name}?`,
+      body: midTurn(chat)
+        ? "Its agent is in the middle of a turn and is stopped. The chat and its transcript are removed for good."
+        : "The chat and its transcript are removed for good.",
+      confirmLabel: midTurn(chat) ? "Stop and delete" : "Delete",
+      danger: true,
+    });
+    if (!sure) return;
+    const bound = () =>
+      findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
+    const mine = worktree !== null && bound() === chat.id;
+    if (mine && worktree) {
+      // Before the daemon says it is gone: the tab takes no older chat in its place.
+      setPending(null);
+      if (draftOf(key).queue.length > 0) setHeld(true);
+      setFresh(tab.id, worktree, true);
+      if (scope) noteShown(tab.id, scope, undefined);
+      updateTab(tab.id, { ref: undefined });
+    }
+    setError(null);
+    try {
+      await removeChat(chat.id);
+    } catch (cause) {
+      // Deleted in another window meanwhile: gone is gone.
+      if (!(cause instanceof DaemonError && cause.code === "not_found")) {
+        setError(message(cause));
+        // It is still there: the tab shows it again.
+        if (mine && worktree && bound() === undefined) {
+          setFresh(tab.id, worktree, false);
+          updateTab(tab.id, { ref: chat.id });
+        }
+        return;
+      }
+    }
+    useAgentData.getState().dropChat(chat.id);
+  };
+
+  /** `/rename` with no title: the command and the title in use, to be changed. */
+  const typeRename = () => {
+    if (!session) {
+      setError("There is no chat to rename yet.");
+      return;
+    }
+    const next = `/rename ${session.title}`;
+    setError(null);
+    setRecall(null);
+    caret.current = next.length;
+    setText(next);
+    focusInput();
+  };
+
+  /**
+   * "Retry" on the last turn, when it failed or was stopped: its message is
+   * sent again as any message is (at once, or queued behind what waits).
+   */
+  const again = useMemo(() => retryOf(items), [items]);
+  const retry = () => {
+    if (again === null || !worktree) return;
+    focusInput();
+    const waiting = draftOf(key).queue.length;
+    if (ready && !busy && (waiting === 0 || paused)) {
+      void send(again);
+      return;
+    }
+    editDraft(key, (draft) => ({ ...draft, queue: [...draft.queue, queuedMessage(again)] }));
+  };
+
   /**
    * Runs a command of the app (`APP_COMMANDS`, commands.ts): one case for
    * each `run` id. False when the message is the agent's to deal with after
-   * all, and is sent as it stands.
+   * all, and is sent as it stands. "typed": it ran, and what it wrote in the
+   * text bar stays there.
    */
-  const runApp = (command: SlashCommand, args: string): boolean => {
+  const runApp = (command: SlashCommand, args: string): boolean | "typed" => {
     switch (command.run) {
+      case "resume":
+        showHistory(args);
+        return true;
+      case "rename": {
+        if (args === "") {
+          typeRename();
+          return session ? "typed" : true;
+        }
+        const title = cleanTitle(args);
+        if (!session) setError("There is no chat to rename yet.");
+        else if (title.length > TITLE_MAX) {
+          setError(`A title is at most ${TITLE_MAX} characters.`);
+        } else void rename(session, title);
+        return true;
+      }
       case "clear":
         newChat();
         return true;
@@ -1011,6 +1180,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * it cannot do without arguments.
    */
   const pickSlash = (command: SlashCommand, complete: boolean, now = false) => {
+    // `/rename` starts from the title in use.
+    if (command.run === "rename" && session) {
+      typeRename();
+      return;
+    }
     if (complete || needsArguments(command)) {
       setText(`/${command.name} `);
       focusInput();
@@ -1071,6 +1245,22 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       keywords: ["interrupt", "cancel", "escape", "halt"],
       enabled: focused && visible && turn,
       run: stopTurn,
+    },
+    {
+      id: "agents.history",
+      title: "Show chat history",
+      group: "Agents",
+      keywords: ["resume", "chats", "sessions", "earlier", "previous", "switch", "delete", "open"],
+      enabled: focused && visible && chatMode && worktree !== null,
+      run: () => showHistory(),
+    },
+    {
+      id: "agents.rename",
+      title: "Rename chat",
+      group: "Agents",
+      keywords: ["title", "name"],
+      enabled: focused && visible && chatMode && session !== null,
+      run: typeRename,
     },
   ]);
 
@@ -1306,6 +1496,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             root={session?.worktree ?? worktree}
             onAnswer={answer}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
+            onRetry={again !== null && !busy ? retry : undefined}
           />
         ) : provider ? (
           <TerminalAgent
@@ -1511,7 +1702,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               input.current?.focus();
             }}
           >
-            {chosen ? (
+            {chatList && workspace ? (
+              <ChatHistory
+                key={chatList.count}
+                id={slashId}
+                tabId={tab.id}
+                workspace={workspace}
+                current={session?.id}
+                filter={chatList.filter}
+                onOpen={openChat}
+                onRename={rename}
+                onRemove={deleteChat}
+                onClose={closeHistory}
+              />
+            ) : chosen ? (
               <SlashMenu
                 id={slashId}
                 commands={matches}
