@@ -223,6 +223,16 @@
     min-height: 0;
   }
 
+  /* On the bell, which is in the middle of a 44px button, and its list below that. */
+  .at-badge {
+    top: 5px;
+    right: 5px;
+  }
+
+  .at-pop {
+    top: 46px;
+  }
+
   .drawer-button {
     display: inline-grid;
   }
