@@ -348,6 +348,17 @@ describe("a strip with more tabs than fit", () => {
     expect(row.scrollLeft).toBe(20);
   });
 
+  it("stays where a person scrolled it when the tab in front, out of view at the left, grows", () => {
+    const { row } = crowded();
+    const second = screen.getByRole("tab", { name: "Terminal" });
+    fireEvent.click(second);
+    row.scrollLeft = 150;
+    const tab = tabElement(/Terminal/);
+    vi.spyOn(tab, "offsetWidth", "get").mockReturnValue(140);
+    act(() => FakeResizeObserver.resize(tab));
+    expect(row.scrollLeft).toBe(150);
+  });
+
   it("turns a mouse wheel's up and down into sideways, and leaves a sideways swipe alone", () => {
     const { row } = crowded();
     row.scrollLeft = 50;
