@@ -1718,7 +1718,10 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   Codex passes on what a server writes, and a server can make its own question
   look like a request of Codex's. A request that does not match a call Codex
   has just begun, and has not asked about, is the server's own question. It is
-  refused, and a notice names the server. If Codex calls a tool without
+  refused, and a notice names the server. One that could be about such a call
+  but has a part this version does not know is refused too, and the notice
+  names that part. If the server marks the tool as destructive the card says
+  so, as the server's claim; that a tool is harmless is not passed on. If Codex calls a tool without
   asking, the server can still ask about that same call in Codex's words, so
   the card says that the server can have written the request.
 - A file that a change would replace is named. It is looked up on a thread of
