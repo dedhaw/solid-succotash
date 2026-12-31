@@ -96,6 +96,8 @@
   flex: 0 1 auto;
   min-height: 0;
   overflow: hidden auto;
+  /* A row reached with the keyboard stops clear of the fades (.sb-more). */
+  scroll-padding-block: 30px;
   scrollbar-width: thin;
   scrollbar-color: var(--bg-active) transparent;
 }
