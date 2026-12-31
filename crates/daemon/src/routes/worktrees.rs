@@ -8,6 +8,8 @@
 //! | `GET` | `/` | worktrees of every repository, or of `?repo=<id>` |
 //! | `POST` | `/` | create a worktree (`CreateWorktree`) |
 //! | `DELETE` | `/` | remove a worktree (`RemoveWorktree` as the query) |
+//! | `POST` | `/show` | make a worktree one of the user's workspaces (`ShowWorktree`) |
+//! | `POST` | `/hide` | stop showing it as a workspace (`ShowWorktree`) |
 //!
 //! Anything git refuses comes back as `400 invalid` with git's explanation.
 
@@ -17,12 +19,12 @@ use axum::{
         Path, Query, State,
     },
     http::StatusCode,
-    routing::{delete, get},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use workspace_protocol::worktrees::{
-    AddRepo, CreateWorktree, RemoveWorktree, Repo, RepoWorktrees, Worktree,
+    AddRepo, CreateWorktree, RemoveWorktree, Repo, RepoWorktrees, ShowWorktree, Worktree,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -30,6 +32,8 @@ use crate::{error::ApiFailure, ApiResult, AppState};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(create).delete(remove))
+        .route("/show", post(show))
+        .route("/hide", post(hide))
         .route("/repos", get(repos).post(add_repo))
         .route("/repos/{id}", delete(remove_repo))
 }
@@ -94,4 +98,18 @@ async fn remove(
 ) -> ApiResult<StatusCode> {
     core.worktrees.remove(query(request)?).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn show(
+    State(core): State<AppState>,
+    request: Result<Json<ShowWorktree>, JsonRejection>,
+) -> ApiResult<Json<Worktree>> {
+    Ok(Json(core.worktrees.show(&body(request)?.path).await?))
+}
+
+async fn hide(
+    State(core): State<AppState>,
+    request: Result<Json<ShowWorktree>, JsonRejection>,
+) -> ApiResult<Json<Worktree>> {
+    Ok(Json(core.worktrees.hide(&body(request)?.path).await?))
 }

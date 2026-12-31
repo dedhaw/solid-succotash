@@ -10,10 +10,17 @@
 //! `repo` is the repository's path. A worktree that appears also publishes
 //! `created`, and one that goes away `removed`. That holds for worktrees made
 //! or removed outside this service too (an agent running `git worktree add`,
-//! say): `watch` notices them.
+//! say): `watch` notices them. What happened while nobody was looking (the
+//! daemon was stopped, the repository was not registered) is not announced
+//! one by one: the first look at a repository publishes `listed` with all of
+//! its worktrees, so that whoever remembers paths can reconcile.
+//!
+//! Git lists every worktree, whoever made it. Which of them are the user's
+//! workspaces is this service's own record: see `shown`.
 
 pub(crate) mod git;
 mod porcelain;
+mod shown;
 mod watch;
 
 use std::collections::HashMap;
@@ -24,7 +31,7 @@ use futures_util::future::join_all;
 use serde_json::json;
 use workspace_protocol::worktrees::{
     CreateWorktree, Origin, RemoveWorktree, Repo, RepoWorktrees, Worktree, WorktreeCreated,
-    WorktreeRemoved,
+    WorktreeRemoved, WorktreesListed,
 };
 
 use crate::{Context, Error, Result};
@@ -55,6 +62,8 @@ struct Inner {
     seen: Mutex<HashMap<String, Arc<Seen>>>,
     /// Tells the watching task that the list of repositories changed.
     wake: Arc<tokio::sync::Notify>,
+    /// Which linked worktrees are the user's workspaces.
+    shown: shown::Store,
 }
 
 /// Held while a repository's worktrees are compared with the last look, and
@@ -65,6 +74,9 @@ type Seen = tokio::sync::Mutex<Option<Vec<Known>>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Known {
     path: String,
+    /// What tells this worktree from another made later at the same path.
+    /// `None` for the main worktree and when it cannot be told.
+    id: Option<String>,
     branch: Option<String>,
     detached: bool,
     locked: bool,
@@ -89,19 +101,39 @@ impl Service {
     }
 
     fn with_options(ctx: Context, options: watch::Options) -> Self {
-        let repos = match load(&store_path(&ctx)) {
+        let mut repos = match load(&store_path(&ctx)) {
             Ok(repos) => repos,
             Err(error) => {
                 tracing::warn!(%error, "could not read registered repositories; starting with none");
                 Vec::new()
             }
         };
+        // One repository is one entry, however often the file names it.
+        let loaded = repos.len();
+        let mut kept: Vec<Repo> = Vec::with_capacity(loaded);
+        for repo in repos.drain(..) {
+            let twice = |known: &Repo| {
+                known.id == repo.id
+                    || known.path == repo.path
+                    || same_path(&known.path, Path::new(&repo.path))
+            };
+            if !kept.iter().any(twice) {
+                kept.push(repo);
+            }
+        }
+        if kept.len() != loaded {
+            if let Err(error) = save(&store_path(&ctx), &kept) {
+                tracing::warn!(%error, "could not save the registered repositories");
+            }
+        }
         let inner = Arc::new(Inner {
+            shown: shown::Store::load(ctx.data_dir.join("worktrees").join("shown.json")),
             ctx,
-            repos: Mutex::new(repos),
+            repos: Mutex::new(kept),
             seen: Mutex::new(HashMap::new()),
             wake: Arc::new(tokio::sync::Notify::new()),
         });
+        listen(&inner);
         watch::start(&inner, options);
         Self {
             _stop: StopWatching(inner.wake.clone()),
@@ -127,29 +159,50 @@ impl Service {
     /// already known returns the existing entry.
     pub async fn add_repo(&self, path: &str) -> Result<Repo> {
         let (root, entries) = root_entries(path).await?;
-        let repo = {
+        let now = known(&entries);
+        let (repo, existing) = {
             let mut repos = self.lock();
-            if let Some(existing) = repos.iter().find(|repo| repo.path == root) {
-                return Ok(existing.clone());
+            // The same directory under another spelling (through a symlink,
+            // or after a parent was moved) is the same repository.
+            let existing = repos
+                .iter()
+                .find(|repo| repo.path == root || same_path(&repo.path, Path::new(&root)))
+                .cloned();
+            match existing {
+                Some(existing) => (existing, true),
+                None => {
+                    let repo = Repo {
+                        id: uuid::Uuid::new_v4().simple().to_string(),
+                        name: display_name(&root),
+                        path: root,
+                    };
+                    repos.push(repo.clone());
+                    if let Err(error) = save(&store_path(&self.inner.ctx), &repos) {
+                        repos.pop();
+                        return Err(error);
+                    }
+                    // The worktrees it has now are not news; later ones are.
+                    self.inner.lock_seen().insert(
+                        repo.id.clone(),
+                        Arc::new(tokio::sync::Mutex::new(Some(now.clone()))),
+                    );
+                    (repo, false)
+                }
             }
-            let repo = Repo {
-                id: uuid::Uuid::new_v4().simple().to_string(),
-                name: display_name(&root),
-                path: root,
-            };
-            repos.push(repo.clone());
-            if let Err(error) = save(&store_path(&self.inner.ctx), &repos) {
-                repos.pop();
-                return Err(error);
-            }
-            // The worktrees it has now are not news; later ones are.
-            self.inner.lock_seen().insert(
-                repo.id.clone(),
-                Arc::new(tokio::sync::Mutex::new(Some(known(&entries)))),
-            );
-            repo
         };
+        if existing {
+            // Registered under an older spelling: it is brought up to date.
+            return Ok(match self.inner.resolved(&repo, &entries) {
+                Some(repo) => repo,
+                None => self
+                    .repos()
+                    .into_iter()
+                    .find(|known| known.path == entries[0].path)
+                    .unwrap_or(repo),
+            });
+        }
         self.inner.wake.notify_one();
+        self.inner.first_seen(&repo, &now);
         self.changed(&repo);
         Ok(repo)
     }
@@ -185,26 +238,84 @@ impl Service {
             Some(id) => vec![self.repo(id)?],
             None => self.repos(),
         };
-        Ok(join_all(repos.into_iter().map(|repo| async move {
-            match worktrees_of(&repo).await {
-                Ok(worktrees) => RepoWorktrees {
+        let inner = &self.inner;
+        let listed = join_all(repos.into_iter().map(|repo| async move {
+            match inner.worktrees_of(&repo).await {
+                Ok(Some((repo, worktrees))) => Some(RepoWorktrees {
                     repo,
                     worktrees,
                     error: None,
-                },
-                Err(error) => RepoWorktrees {
+                }),
+                // Found to be a second entry for another repository.
+                Ok(None) => None,
+                Err(error) => Some(RepoWorktrees {
                     repo,
                     worktrees: Vec::new(),
                     error: Some(message(error)),
-                },
+                }),
             }
         }))
-        .await)
+        .await;
+        Ok(listed.into_iter().flatten().collect())
     }
 
     /// Worktrees of one repository; fails if git cannot list them.
     pub async fn worktrees(&self, repo: &str) -> Result<Vec<Worktree>> {
-        worktrees_of(&self.repo(repo)?).await
+        let repo = self.repo(repo)?;
+        match self.inner.worktrees_of(&repo).await? {
+            Some((_, worktrees)) => Ok(worktrees),
+            None => Err(unknown_repo(&repo.id)),
+        }
+    }
+
+    /// Makes the worktree at `path` one of the user's workspaces
+    /// ([`Worktree::shown`]) and returns it.
+    pub async fn show(&self, path: &str) -> Result<Worktree> {
+        self.set_shown(path, true).await
+    }
+
+    /// Stops showing the worktree at `path` as a workspace. Nothing on disk
+    /// changes, and it stays listed. A main worktree is always shown.
+    pub async fn hide(&self, path: &str) -> Result<Worktree> {
+        self.set_shown(path, false).await
+    }
+
+    async fn set_shown(&self, path: &str, shown: bool) -> Result<Worktree> {
+        let wanted = absolute(path, "worktree path")?;
+        for repo in self.repos() {
+            let Ok(Some((repo, worktrees))) = self.inner.worktrees_of(&repo).await else {
+                continue;
+            };
+            let Some(mut worktree) = worktrees
+                .into_iter()
+                .find(|worktree| same_path(&worktree.path, &wanted))
+            else {
+                continue;
+            };
+            if worktree.main {
+                if shown {
+                    return Ok(worktree);
+                }
+                return Err(Error::Invalid(
+                    "the main worktree is always shown; remove the repository instead".into(),
+                ));
+            }
+            let changed = if shown {
+                let id = identity(&worktree.path);
+                self.inner.shown.show(&worktree.path, &repo.path, id)
+            } else {
+                self.inner.shown.hide(&worktree.path)
+            };
+            worktree.shown = shown;
+            if changed {
+                self.inner.changed(&repo);
+            }
+            return Ok(worktree);
+        }
+        Err(Error::NotFound(format!(
+            "{} is not a worktree of a registered repository",
+            wanted.display()
+        )))
     }
 
     /// Adds a worktree and returns it.
@@ -265,26 +376,47 @@ impl Service {
             let seen = self.inner.seen(&repo.id);
             let mut seen = seen.lock().await;
             self.inner.first_look(&repo, &mut seen).await;
-            git::run(root, args).await?;
+            if let Err(error) = git::run(root, args).await {
+                // Git may have made it all the same (it ran out of time
+                // checking out, say). If so it is still the app's, and must
+                // not be noticed later as somebody else's.
+                let _ = self.inner.look(&repo, &mut seen, Some(&path)).await;
+                return Err(error);
+            }
             self.inner.report(&repo, &mut seen, Some(&path)).await;
         }
 
-        worktrees_of(&repo)
+        let (repo, worktrees) = self
+            .inner
+            .worktrees_of(&repo)
             .await?
+            .ok_or_else(|| unknown_repo(&repo.id))?;
+        let mut worktree = worktrees
             .into_iter()
             .find(|worktree| same_path(&worktree.path, &path))
-            .ok_or_else(|| Error::other("git created the worktree but does not list it"))
+            .ok_or_else(|| Error::other("git created the worktree but does not list it"))?;
+        // Normally done when it was announced; this covers a look that failed.
+        if !worktree.shown && !worktree.main {
+            let id = identity(&worktree.path);
+            self.inner.shown.show(&worktree.path, &repo.path, id);
+            worktree.shown = true;
+        }
+        Ok(worktree)
     }
 
     /// Removes a linked worktree. The main worktree is never removed.
     pub async fn remove(&self, request: RemoveWorktree) -> Result<()> {
         let repo = self.repo(&request.repo)?;
-        let root = Path::new(&repo.path);
         let wanted = absolute(&request.path, "worktree path")?;
 
         // Only paths git itself lists are accepted, so this can never be
         // pointed at an arbitrary directory.
-        let worktrees = worktrees_of(&repo).await?;
+        let (repo, worktrees) = self
+            .inner
+            .worktrees_of(&repo)
+            .await?
+            .ok_or_else(|| unknown_repo(&repo.id))?;
+        let root = Path::new(&repo.path);
         let worktree = worktrees
             .iter()
             .find(|worktree| same_path(&worktree.path, &wanted))
@@ -415,9 +547,30 @@ impl Inner {
     async fn first_look(&self, repo: &Repo, seen: &mut Option<Vec<Known>>) {
         if seen.is_none() {
             if let Ok(entries) = list_entries(Path::new(&repo.path)).await {
-                *seen = Some(known(&entries));
+                let now = known(&entries);
+                self.first_seen(repo, &now);
+                *seen = Some(now);
             }
         }
+    }
+
+    /// The first look at a repository: what went away while nobody watched
+    /// is no longer shown, and `listed` lets others reconcile too.
+    fn first_seen(&self, repo: &Repo, now: &[Known]) {
+        let listed: Vec<(&str, Option<&str>)> = now
+            .iter()
+            .map(|worktree| (worktree.path.as_str(), worktree.id.as_deref()))
+            .collect();
+        self.shown.keep_only(&repo.path, &listed);
+        self.ctx.events.publish(
+            "worktrees",
+            "listed",
+            WorktreesListed {
+                repo: repo.path.clone(),
+                repo_id: repo.id.clone(),
+                worktrees: now.iter().map(|worktree| worktree.path.clone()).collect(),
+            },
+        );
     }
 
     /// Looks after this service changed a worktree itself. `changed` is
@@ -433,7 +586,9 @@ impl Inner {
     }
 
     /// Compares the repository's worktrees with the last look and publishes
-    /// `created` and `removed` for the differences, then `changed`.
+    /// `removed` and `created` for the differences, then `changed`. A
+    /// worktree that was removed and made again at the same path in between
+    /// is both.
     ///
     /// `made` is the path of a worktree this service just created: it is
     /// reported with origin `app`, anything else new with `external`.
@@ -444,45 +599,48 @@ impl Inner {
         made: Option<&Path>,
     ) -> Result<Look> {
         let entries = list_entries(Path::new(&repo.path)).await?;
-        let now = known(&entries);
-        let settling = entries.iter().any(|entry| entry.initializing);
-        let Some(before) = seen.replace(now.clone()) else {
-            return Ok(Look {
-                published: false,
-                settling,
-            });
+        let quiet = Look {
+            published: false,
+            settling: entries.iter().any(|entry| entry.initializing),
         };
-        // Removed while git was running: nobody is listening for it any more.
-        if before == now || !self.lock().iter().any(|known| known.id == repo.id) {
-            return Ok(Look {
-                published: false,
-                settling,
-            });
+        // Removed while git was running (nobody is listening for it any
+        // more), or found to be a second entry for another repository.
+        let Some(repo) = self.resolved(repo, &entries) else {
+            return Ok(quiet);
+        };
+        let repo = &repo;
+        let mut now = known(&entries);
+        let Some(before) = seen.take() else {
+            self.first_seen(repo, &now);
+            *seen = Some(now);
+            return Ok(quiet);
+        };
+        // A worktree whose identity cannot be read at the moment (its
+        // directory is gone) is still the one it was.
+        for worktree in now.iter_mut().filter(|worktree| worktree.id.is_none()) {
+            if let Some(old) = before.iter().find(|old| old.path == worktree.path) {
+                worktree.id = old.id.clone();
+            }
+        }
+        *seen = Some(now.clone());
+        if before == now {
+            return Ok(quiet);
         }
 
-        let paths: Vec<String> = now.iter().map(|worktree| worktree.path.clone()).collect();
-        for worktree in &now {
-            if before.iter().any(|old| old.path == worktree.path) {
-                continue;
-            }
-            let ours = made.is_some_and(|made| same_path(&worktree.path, made));
-            self.ctx.events.publish(
-                "worktrees",
-                "created",
-                WorktreeCreated {
-                    repo: repo.path.clone(),
-                    repo_id: repo.id.clone(),
-                    path: worktree.path.clone(),
-                    branch: worktree.branch.clone(),
-                    origin: if ours { Origin::App } else { Origin::External },
-                    worktrees: paths.clone(),
-                },
-            );
-        }
+        let same = |old: &Known, new: &Known| {
+            old.path == new.path
+                && match (&old.id, &new.id) {
+                    (Some(old), Some(new)) => old == new,
+                    _ => true,
+                }
+        };
+        // Removals first: whoever was linked to a worktree that was replaced
+        // lets go of it before hearing of the new one.
         for worktree in &before {
-            if now.iter().any(|new| new.path == worktree.path) {
+            if now.iter().any(|new| same(worktree, new)) {
                 continue;
             }
+            self.shown.hide(&worktree.path);
             self.ctx.events.publish(
                 "worktrees",
                 "removed",
@@ -493,12 +651,164 @@ impl Inner {
                 },
             );
         }
+        let paths: Vec<String> = now.iter().map(|worktree| worktree.path.clone()).collect();
+        for worktree in &now {
+            if before.iter().any(|old| same(old, worktree)) {
+                continue;
+            }
+            let ours = made.is_some_and(|made| same_path(&worktree.path, made));
+            if ours {
+                self.shown
+                    .show(&worktree.path, &repo.path, worktree.id.clone());
+            }
+            self.ctx.events.publish(
+                "worktrees",
+                "created",
+                WorktreeCreated {
+                    repo: repo.path.clone(),
+                    repo_id: repo.id.clone(),
+                    path: worktree.path.clone(),
+                    branch: worktree.branch.clone(),
+                    origin: if ours { Origin::App } else { Origin::External },
+                    shown: self.shown.is_shown(&worktree.path, worktree.id.as_deref()),
+                    worktrees: paths.clone(),
+                },
+            );
+        }
         self.changed(repo);
         Ok(Look {
             published: true,
-            settling,
+            settling: quiet.settling,
         })
     }
+
+    /// The repository as it is registered now, after bringing its path up to
+    /// date with where git says its main worktree is (`entries`, listed from
+    /// the registered path). The two differ once the directory answers to
+    /// another path: a parent was moved and a symlink left behind, say, or
+    /// only the case of a name changed.
+    ///
+    /// `None` when the repository is not registered, or when another entry
+    /// already is that repository: this one is then dropped, so one
+    /// repository is never listed twice.
+    fn resolved(&self, repo: &Repo, entries: &[porcelain::Entry]) -> Option<Repo> {
+        let mut repos = self.lock();
+        let index = repos.iter().position(|known| known.id == repo.id)?;
+        let Some(main) = entries.first() else {
+            return Some(repos[index].clone());
+        };
+        // Only ever moved to a real main worktree, never to a git folder
+        // whose checkout could not be worked out this time.
+        let real = main.bare || Path::new(&main.path).join(".git").exists();
+        if repos[index].path == main.path || !real {
+            return Some(repos[index].clone());
+        }
+        let old = repos[index].path.clone();
+        let before = repos.clone();
+        let merged = repos
+            .iter()
+            .any(|other| other.id != repo.id && other.path == main.path);
+        if merged {
+            repos.remove(index);
+        } else {
+            repos[index].path = main.path.clone();
+            repos[index].name = display_name(&main.path);
+        }
+        if let Err(error) = save(&store_path(&self.ctx), &repos) {
+            tracing::warn!(%error, "could not save the registered repositories");
+            *repos = before;
+            return Some(repos[index].clone());
+        }
+        let now = (!merged).then(|| repos[index].clone());
+        drop(repos);
+        self.shown.moved(&old, &main.path);
+        if merged {
+            self.lock_seen().remove(&repo.id);
+            self.wake.notify_one();
+        }
+        for path in [&old, &main.path] {
+            self.ctx
+                .events
+                .publish("worktrees", "changed", json!({ "repo": path }));
+        }
+        now
+    }
+
+    /// The repository's worktrees as clients get them, with the repository
+    /// as it is registered now. `None` as for [`Inner::resolved`].
+    async fn worktrees_of(&self, repo: &Repo) -> Result<Option<(Repo, Vec<Worktree>)>> {
+        let entries = list_entries(Path::new(&repo.path)).await?;
+        let Some(repo) = self.resolved(repo, &entries) else {
+            return Ok(None);
+        };
+        let id = &repo.id;
+        let worktrees = join_all(
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| async move {
+                    // Nothing to inspect in a bare repository or a missing directory.
+                    let dirty =
+                        !entry.bare && !entry.prunable && is_dirty(Path::new(&entry.path)).await;
+                    let main = index == 0;
+                    let shown =
+                        main || self.shown.is_shown(&entry.path, identity(&entry.path).as_deref());
+                    Worktree {
+                        repo: id.clone(),
+                        path: entry.path,
+                        branch: entry.branch,
+                        head: entry.head,
+                        detached: entry.detached,
+                        bare: entry.bare,
+                        locked: entry.locked,
+                        prunable: entry.prunable,
+                        main,
+                        dirty,
+                        shown,
+                    }
+                }),
+        )
+        .await;
+        Ok(Some((repo, worktrees)))
+    }
+
+    /// An agent started in the app made a worktree (`agents` /
+    /// `worktree_spawned`): it is one of the user's workspaces.
+    fn spawned(&self, payload: &serde_json::Value) {
+        let (Some(path), Some(repo)) = (payload["path"].as_str(), payload["repo"].as_str()) else {
+            return;
+        };
+        if self.shown.show(path, repo, identity(path)) {
+            self.ctx
+                .events
+                .publish("worktrees", "changed", json!({ "repo": repo }));
+        }
+    }
+}
+
+/// Follows the agents service's news of worktrees its agents made. Ends when
+/// the bus closes, or with the first event after the service is dropped.
+fn listen(inner: &Arc<Inner>) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    // Subscribed before returning, so nothing published after is missed.
+    let mut events = inner.ctx.events.subscribe();
+    let inner = Arc::downgrade(inner);
+    runtime.spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            let event = match events.recv().await {
+                Ok(event) => event,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            };
+            let Some(inner) = inner.upgrade() else { break };
+            if event.topic == "agents" && event.kind == "worktree_spawned" {
+                inner.spawned(&event.payload);
+            }
+        }
+    });
 }
 
 /// The main worktree of the repository containing `path`, and everything git
@@ -527,6 +837,7 @@ fn known(entries: &[porcelain::Entry]) -> Vec<Known> {
         .iter()
         .filter(|entry| !entry.initializing)
         .map(|entry| Known {
+            id: identity(&entry.path),
             path: entry.path.clone(),
             branch: entry.branch.clone(),
             detached: entry.detached,
@@ -708,34 +1019,74 @@ fn same_path(listed: &str, wanted: &Path) -> bool {
 
 async fn list_entries(dir: &Path) -> Result<Vec<porcelain::Entry>> {
     let text = git::run(dir, ["worktree", "list", "--porcelain", "-z"]).await?;
-    Ok(porcelain::parse(&text))
+    let mut entries = porcelain::parse(&text);
+    // Git names the main worktree after the repository's git folder. That
+    // is the checkout only when the folder is `<checkout>/.git`: not for a
+    // submodule (`<outer>/.git/modules/<name>`) or a repository made with
+    // `--separate-git-dir`.
+    if let Some(main) = entries.first_mut() {
+        if !main.bare && !Path::new(&main.path).join(".git").exists() {
+            if let Some(checkout) = checkout_of(dir, Path::new(&main.path)).await {
+                main.path = checkout;
+            }
+        }
+    }
+    Ok(entries)
 }
 
-async fn worktrees_of(repo: &Repo) -> Result<Vec<Worktree>> {
-    let entries = list_entries(Path::new(&repo.path)).await?;
-    Ok(join_all(
-        entries
-            .into_iter()
-            .enumerate()
-            .map(|(index, entry)| async move {
-                // Nothing to inspect in a bare repository or a missing directory.
-                let dirty =
-                    !entry.bare && !entry.prunable && is_dirty(Path::new(&entry.path)).await;
-                Worktree {
-                    repo: repo.id.clone(),
-                    path: entry.path,
-                    branch: entry.branch,
-                    head: entry.head,
-                    detached: entry.detached,
-                    bare: entry.bare,
-                    locked: entry.locked,
-                    prunable: entry.prunable,
-                    main: index == 0,
-                    dirty,
-                }
-            }),
+/// The main checkout of the repository whose git folder is `git_dir`, asked
+/// from `dir` (a directory in one of its worktrees). `None` when it cannot
+/// be told: from a linked worktree of a repository that does not record
+/// where its checkout is.
+async fn checkout_of(dir: &Path, git_dir: &Path) -> Option<String> {
+    let line = |text: &str| {
+        let line = text.lines().next().unwrap_or_default();
+        (!line.is_empty()).then(|| line.to_string())
+    };
+    // A submodule records its checkout (`core.worktree`).
+    if git_dir.is_dir() {
+        if let Ok(text) = git::run(git_dir, ["rev-parse", "--show-toplevel"]).await {
+            return line(&text);
+        }
+    }
+    // Otherwise only the checkout itself knows that it is the main one.
+    let text = git::run(
+        dir,
+        [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+            "--show-toplevel",
+        ],
     )
-    .await)
+    .await
+    .ok()?;
+    let mut lines = text.lines();
+    let (own, common, top) = (lines.next()?, lines.next()?, lines.next()?);
+    (own == common && !top.is_empty()).then(|| top.to_string())
+}
+
+/// What tells the linked worktree at `path` from another made later at the
+/// same path: the folder git keeps for it (`<git folder>/worktrees/<name>`)
+/// is made anew each time. `None` for a main worktree, and for a worktree
+/// whose directory is gone.
+fn identity(path: &str) -> Option<String> {
+    let path = Path::new(path);
+    // A linked worktree's `.git` is a file: `gitdir: <folder>`.
+    let text = std::fs::read_to_string(path.join(".git")).ok()?;
+    let folder = path.join(text.strip_prefix("gitdir:")?.trim());
+    let metadata = std::fs::metadata(folder).ok()?;
+    let born = metadata
+        .created()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    #[cfg(unix)]
+    let number = std::os::unix::fs::MetadataExt::ino(&metadata);
+    #[cfg(not(unix))]
+    let number = 0u64;
+    Some(format!("{number}-{born}"))
 }
 
 /// Uncommitted or untracked changes. A worktree that cannot be inspected
