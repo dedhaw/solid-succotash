@@ -79,7 +79,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
                      words ("low", "xhigh"); absent when it has no levels
       name: the id again when the CLI gives no name; description: null when it gives none
 
-    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home }
+    Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home, report? }
       status: "running" | "finished" | "failed"
       worktree: where the agent was started, as the file system names the
                 directory (the path `GET /api/worktrees` lists), however the
@@ -90,6 +90,15 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       effort: the effort level it was started with; absent for the CLI's own default
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
       model: the model it was started with; null for the CLI's own default
+      report: what the agent itself last said it is doing; absent when it said
+              nothing or has ended (see "What a terminal agent says it is doing")
+
+    AgentReport { state, question, message, at_ms }
+      state: "working" | "needs" | "done" | "idle" | "failed"
+      question: with "needs", it waits for an answer, not for a permission
+      message: with "needs", what it waits for in its own words; null when it
+               gives none (Codex)
+      at_ms: since when
 
     SpawnedWorktree { path, provider, kind, at_ms }
       kind: "terminal" | "chat": what the agent that created it was
@@ -245,6 +254,39 @@ directory is where it began, until it moves again by itself.
 The daemon going away kills the agents' terminals; without this they would be
 saved as failed and not started again.
 
+### What a terminal agent says it is doing
+
+Claude Code, Codex, opencode and Antigravity ask the terminal at their start
+whether it understands OSC 7501 (`ESC ] 7501 ; ? ST`). When it answers, they
+report each change of state from then on, such as
+`ESC ] 7501 ; state=blocked:app=codex:kind=permission ST`. Nothing is
+configured for this, in the CLI's own settings or for the session.
+
+- **The daemon answers**, not the window, so an agent is heard with no window
+  open. It only answers in a terminal it started an agent in: a `claude` typed
+  into a shell gets no answer, because nothing would show what it says.
+- **Only the CLI's own word counts.** Nothing is worked out from silence, the
+  bell, the title or the text on the screen. An agent that reports nothing has
+  no `report`, and the UI shows it as working, as before.
+- `blocked` is `needs` and `error` is `failed`; `clear`, the end of the process
+  and a restart of the daemon take the report away. It is never saved.
+- opencode says everything a second time per conversation, with an `id`; those
+  are left out. It says `idle` when a turn ends, never `done`, so a finished
+  opencode shows as idle.
+- What it waits for (`message`) is cut to one line of 300 characters without
+  invisible ones (`unseen.rs`), and is neither logged nor put in an event.
+- **Whatever prints in that terminal can report**, a file shown with `cat` too;
+  the daemon cannot tell it from the agent. So a report only changes what is
+  shown, and is kept from becoming a flood (`Pace` in `terminal/status.rs`):
+  the report itself is always the newest, but its changes are announced at most
+  four times a second per terminal, the last one always. The question is
+  answered at most once a second, and not while an answer still waits to be
+  read. The system notification has its own limit: see
+  [notifications.md](notifications.md).
+
+Recorded with Claude Code 2.1.352, Codex, opencode and Antigravity; the
+sequences are in the tests of `crates/core/src/terminal/status.rs`.
+
 ## Events
 
 | topic | kind | payload |
@@ -253,6 +295,7 @@ saved as failed and not started again.
 | `agents` | `finished` | `{ id, provider, provider_name, worktree, exit_code, crashed? }` |
 | `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, moved, from, workspace }` |
 | `agents` | `moved` | `{ id, provider, home }`: a terminal session's `home` changed (see "Where an agent belongs") |
+| `agents` | `status` | `{ id, provider, worktree }`: a terminal session's `report` changed; read it with `GET /sessions` |
 
 `finished` is published for failures too; `exit_code` tells them apart (0 is
 success, null means it was killed: stopped in the app, or, with `crashed:

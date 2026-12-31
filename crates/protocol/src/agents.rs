@@ -124,6 +124,48 @@ pub struct Session {
     /// there was one; the daemon always answers with it set.
     #[serde(default)]
     pub home: String,
+    /// What the agent itself last said it is doing. Missing: it said nothing
+    /// (a CLI that does not report, or one just started), or it has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<AgentReport>,
+}
+
+/// What an agent in a terminal says it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Working,
+    /// It waits for the person.
+    Needs,
+    /// It finished what it was asked.
+    Done,
+    /// It is at its prompt.
+    Idle,
+    /// What it was asked failed.
+    Failed,
+}
+
+/// The last thing an agent in a terminal said about itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReport {
+    pub state: AgentState,
+    /// It waits for the answer to a question rather than for a permission.
+    #[serde(default)]
+    pub question: bool,
+    /// What it waits for, in its own words, when it gives any.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Since when. Milliseconds since the Unix epoch.
+    pub at_ms: u64,
+}
+
+/// Payload of the `agents`/`status` event: a session's `report` changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionReported {
+    /// Id of the `Session`.
+    pub id: String,
+    pub provider: String,
+    pub worktree: String,
 }
 
 /// Payload of the `agents`/`moved` event: a terminal session's `home`
@@ -1363,6 +1405,7 @@ mod tests {
             model: Some("sonnet".into()),
             effort: None,
             home: "/repo/wt".into(),
+            report: None,
         };
         assert_eq!(
             serde_json::to_value(&session).unwrap(),
