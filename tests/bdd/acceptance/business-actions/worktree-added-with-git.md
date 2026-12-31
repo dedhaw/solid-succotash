@@ -7,8 +7,9 @@ aliases:
 # Given: a worktree was added with git, not with Workspace
 
 The user types `git worktree add <branch>` into a terminal of the selected
-worktree. The daemon does not watch git, so nothing tells the Worktrees
-section. The step waits until git itself lists the new worktree. The branch
+worktree. The daemon notices the new worktree by itself and announces it
+(`worktrees`/`created`, origin `external`), but this step does not wait for
+that: it waits until git itself lists the new worktree. The branch
 name is typed one key at a time: lowercase letters and digits only.
 
 ```yaml runspec=fast

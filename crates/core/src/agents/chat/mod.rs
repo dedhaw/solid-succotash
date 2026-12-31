@@ -32,8 +32,9 @@ use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemBody, ChatItemEvent, ChatMode,
-    ChatRemoved, ChatSession, ChatStatus, ChatTranscript, NoticeLevel, PendingPermission,
-    PermissionDecision, PermissionStatus, StartChat, SubagentSummary, ToolKind, ToolStatus,
+    ChatRemoved, ChatSession, ChatStatus, ChatTranscript, DiffHunk, NoticeLevel, PendingPermission,
+    PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion, StartChat,
+    SubagentSummary, ToolKind, ToolStatus,
 };
 
 use super::models::validate_model;
@@ -68,6 +69,10 @@ const SAVE_DELAY: Duration = Duration::from_millis(750);
 /// moment behind what a client last saw; the gap keeps every new event newer
 /// than anything from before the restart.
 const RESTORE_SEQ_GAP: u64 = 100_000;
+/// How much detail (tool output, diffs, what a permission request asked for)
+/// one chat keeps, in bytes. Past it the oldest items lose theirs: the rows
+/// stay, what was behind them goes.
+const MAX_DETAIL_BYTES: usize = 4 * 1024 * 1024;
 /// Longest provider session id kept.
 const MAX_PROVIDER_SESSION_CHARS: usize = 128;
 
@@ -86,6 +91,8 @@ pub struct ToolCall {
     pub target: Option<String>,
     /// What the call is for, in the agent's own words. None if it did not say.
     pub description: Option<String>,
+    /// One line more than the target says. See `ChatItemBody::Tool::summary`.
+    pub summary: Option<String>,
 }
 
 /// What one line from an agent means. `key` is the provider's id for a text
@@ -153,10 +160,22 @@ pub enum Update {
         status: ToolStatus,
         added: Option<u32>,
         removed: Option<u32>,
+        /// What it printed or answered, already cut to fit.
+        output: Option<String>,
+        /// What it changed in a file, already cut to fit.
+        diff: Option<Vec<DiffHunk>>,
+        diff_truncated: bool,
     },
     Permission {
         request_id: String,
         call: ToolCall,
+        /// What it is for, in the provider's words.
+        description: Option<String>,
+        /// What exactly is asked, already cut to fit.
+        detail: Option<PermissionDetail>,
+        /// Ways to not be asked again in this chat. The codec keeps what
+        /// each stands for and takes its id in [`ChatCodec::answer`].
+        suggestions: Vec<PermissionSuggestion>,
     },
     /// The agent withdrew a permission request.
     PermissionCancelled {
@@ -241,12 +260,14 @@ pub trait ChatCodec: Send {
         None
     }
     /// The line that answers a permission request. `None` if the request is
-    /// not known (any more).
+    /// not known (any more). `suggestion`: with `Allow`, the id of one of
+    /// the request's suggestions, to also not be asked the same again.
     fn answer(
         &mut self,
         request_id: &str,
         decision: PermissionDecision,
         message: Option<&str>,
+        suggestion: Option<&str>,
     ) -> Option<String>;
 }
 
@@ -594,6 +615,8 @@ struct State {
     resting: ChatStatus,
     malformed: u64,
     stderr_tail: Vec<u8>,
+    /// Bytes of detail in `items` (see [`MAX_DETAIL_BYTES`]).
+    detail_bytes: usize,
     /// Tells the supervisor of the process that runs now to end it. A new one
     /// for each process, so that a late stop of one never ends the next.
     stop: Arc<Notify>,
@@ -822,6 +845,7 @@ impl Service {
                 resting: ChatStatus::Idle,
                 malformed: 0,
                 stderr_tail: Vec::new(),
+                detail_bytes: 0,
                 stop: Arc::new(Notify::new()),
                 unproven: false,
                 resume_refused: false,
@@ -1032,13 +1056,26 @@ impl Service {
                 "permission request \"{request_id}\" (it may already be answered)"
             ))
         };
-        if !state
+        let Some(pending) = state
             .session
             .pending
             .iter()
-            .any(|pending| pending.request_id == request_id)
-        {
+            .find(|pending| pending.request_id == request_id)
+        else {
             return Err(unknown());
+        };
+        let suggestion = answer.suggestion.as_deref().map(str::trim);
+        if let Some(suggestion) = suggestion {
+            if answer.decision != PermissionDecision::Allow {
+                return Err(Error::Invalid(
+                    "a suggestion can only go with \"allow\"".into(),
+                ));
+            }
+            if !pending.suggestions.iter().any(|one| one.id == suggestion) {
+                return Err(Error::Invalid(format!(
+                    "this request has no suggestion \"{suggestion}\""
+                )));
+            }
         }
         let message: Option<String> = answer
             .message
@@ -1048,7 +1085,7 @@ impl Service {
             .map(|message| message.chars().take(MAX_DENY_MESSAGE_CHARS).collect());
         let line = state
             .codec
-            .answer(request_id, answer.decision, message.as_deref())
+            .answer(request_id, answer.decision, message.as_deref(), suggestion)
             .ok_or_else(unknown)?;
         state.write(line);
         state.resolve_permission(
@@ -1541,10 +1578,23 @@ impl State {
         self.publish_item(self.items.len() - 1);
         if self.items.len() > MAX_ITEMS {
             let excess = self.items.len() - MAX_ITEMS;
-            self.items.drain(..excess);
+            let dropped: usize = self
+                .items
+                .drain(..excess)
+                .map(|item| detail_size(&item.body))
+                .sum();
+            self.detail_bytes = self.detail_bytes.saturating_sub(dropped);
             self.first_item += excess as u64;
         }
         number
+    }
+
+    /// Counts the detail just put into the item at `index`, and makes room
+    /// for it if the chat now holds too much: the oldest items lose theirs.
+    /// Nothing is announced: a client that has an item keeps what it has.
+    fn detail_added(&mut self, index: usize) {
+        self.detail_bytes += detail_size(&self.items[index].body);
+        make_room(&mut self.items, &mut self.detail_bytes, MAX_DETAIL_BYTES);
     }
 
     /// Records a user message and hands it to the agent, which starts a turn.
@@ -1677,6 +1727,10 @@ impl State {
                     added: None,
                     removed: None,
                     subagent,
+                    summary: call.summary,
+                    output: None,
+                    diff: None,
+                    diff_truncated: false,
                 });
                 self.keys.insert(key, number);
             }
@@ -1742,6 +1796,9 @@ impl State {
                 status,
                 added,
                 removed,
+                output,
+                diff,
+                diff_truncated,
             } => {
                 // What ends in an error once the user has asked the turn or
                 // the chat to stop was stopped: it did not fail by itself.
@@ -1758,6 +1815,16 @@ impl State {
                     call.at_ms = now_ms();
                 }
                 if let Some(index) = self.index_of_key(&key) {
+                    if let ChatItemBody::Tool {
+                        output: printed,
+                        diff: changed,
+                        diff_truncated: cut,
+                        ..
+                    } = &mut self.items[index].body
+                    {
+                        (*printed, *changed, *cut) = (output, diff, diff_truncated);
+                        self.detail_added(index);
+                    }
                     self.end_tool(index, status, added, removed);
                 } else if let Some(number) = self.keys.get(&key) {
                     // Its item is no longer kept; the summary still is.
@@ -1765,7 +1832,13 @@ impl State {
                     self.end_subagent_summary(&item_id, status);
                 }
             }
-            Update::Permission { request_id, call } => {
+            Update::Permission {
+                request_id,
+                call,
+                description,
+                detail,
+                suggestions,
+            } => {
                 if self
                     .session
                     .pending
@@ -1780,7 +1853,13 @@ impl State {
                     kind: call.kind,
                     target: call.target.clone(),
                     status: PermissionStatus::Pending,
+                    description: description.clone(),
+                    detail: detail.clone(),
+                    suggestions: suggestions.clone(),
                 });
+                if let Some(index) = self.index_of(number) {
+                    self.detail_added(index);
+                }
                 self.session.pending.push(PendingPermission {
                     request_id,
                     item_id: format!("i{number}"),
@@ -1788,6 +1867,9 @@ impl State {
                     kind: call.kind,
                     target: call.target,
                     at_ms: now_ms(),
+                    description,
+                    detail,
+                    suggestions,
                 });
             }
             Update::PermissionCancelled { request_id } => {
@@ -2137,10 +2219,12 @@ fn restore(
         resting: saved.resting,
         malformed: 0,
         stderr_tail: Vec::new(),
+        detail_bytes: 0,
         stop: Arc::new(Notify::new()),
         unproven: false,
         resume_refused: saved.resume_refused,
     };
+    state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     // Cut off by the restart, not by an error of their own.
     state.settle(ToolStatus::Stopped, true);
     if mid_turn {
@@ -2344,8 +2428,70 @@ impl ChatCodec for NoCodec {
         _request_id: &str,
         _decision: PermissionDecision,
         _message: Option<&str>,
+        _suggestion: Option<&str>,
     ) -> Option<String> {
         None
+    }
+}
+
+/// Bytes of detail an item holds: what [`drop_detail`] would free.
+fn detail_size(body: &ChatItemBody) -> usize {
+    let hunks_size = |hunks: &[DiffHunk]| -> usize {
+        hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .map(String::len)
+            .sum()
+    };
+    match body {
+        ChatItemBody::Tool { output, diff, .. } => {
+            output.as_ref().map_or(0, String::len) + diff.as_deref().map_or(0, hunks_size)
+        }
+        ChatItemBody::Permission {
+            detail: Some(detail),
+            ..
+        } => match detail {
+            PermissionDetail::Diff { hunks, .. } => hunks_size(hunks),
+            PermissionDetail::Content { text, .. }
+            | PermissionDetail::Plan { text, .. }
+            | PermissionDetail::Command { text, .. }
+            | PermissionDetail::Json { text, .. } => text.len(),
+        },
+        _ => 0,
+    }
+}
+
+/// If `items` hold more than `limit` bytes of detail (`total` is the count),
+/// takes it out of the oldest ones until they hold well under the limit, so
+/// that this is not done again for every item that follows.
+fn make_room(items: &mut [ChatItem], total: &mut usize, limit: usize) {
+    if *total <= limit {
+        return;
+    }
+    let room = limit / 4 * 3;
+    for item in items {
+        if *total <= room {
+            break;
+        }
+        let size = detail_size(&item.body);
+        if size > 0 {
+            drop_detail(&mut item.body);
+            *total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// Takes the detail out of an item, to make room. The item itself stays.
+fn drop_detail(body: &mut ChatItemBody) {
+    match body {
+        ChatItemBody::Tool {
+            output,
+            diff,
+            diff_truncated,
+            ..
+        } => (*output, *diff, *diff_truncated) = (None, None, false),
+        ChatItemBody::Permission { detail, .. } => *detail = None,
+        _ => {}
     }
 }
 

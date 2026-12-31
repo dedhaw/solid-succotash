@@ -437,7 +437,7 @@ interface TabKindDef {
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name, and the model menu's button ("Change model") on the tab in front. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the model's name, or the harness's name when the model is its default; it opens the same menu when the tab is alone. The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + harness name + the chat's title when it says more than the harness (`.ag-tab-chat`: dimmer, cut with an ellipsis, and the first to give way when the strip is narrow; the label's tooltip is "<harness>: <title>"), and the model menu's button ("Change model") on the tab in front. The sidebar's Agents rows show the same dot, name and title. `/resume` in the text bar (or the command "Show chat history") lists the workspace's chats to open, rename or delete one, and `/rename <title>` renames the tab's chat. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the model's name, or the harness's name when the model is its default; it opens the same menu when the tab is alone. The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell and sets `ref`, `title` ("Terminal N") and `sub` ("zsh") with `updateTab`. Closing the tab ends the shell. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its host (`localhost:3000`) and `sub` its document title; all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses the selected workspace's diagrams (list, header, banner, zoom strip around Excalidraw). `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
@@ -559,6 +559,47 @@ staggered rise.
   (`removeWorktree`), asks once more before forcing when git refuses
   (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
   refreshes the list.
+- **A workspace's pull request**: when the branch of a worktree has a pull
+  request on GitHub, its row shows a small badge after the subtitle
+  (`PullBadge`, features/worktrees/PullBadge.tsx): a mark for the state and
+  `#108`. `describePull` (features/worktrees/pulls.ts) decides what it says,
+  the most pressing thing first: merged, closed, draft, then for an open one
+  conflicts, checks failing, auto-merge on (set to merge by itself), checks
+  running, changes requested, checks passing or approved, else open. The mark
+  is coloured by that (`data-tone`: `danger`, `busy` = `--pop`, `warn`, `ok`,
+  `merged` = `--info`, `muted`, `plain`; auto-merge on is `busy` with the
+  ordinary open mark, the merge mark is for merged alone); the number is
+  `--text-muted`. The row is a button, so the badge is not one, and it is
+  for the eye only (`aria-hidden`): the row's tooltip gains a line ("Pull
+  request #108 Title — checks passing"), which is also the row's description,
+  the one place a screen reader hears of it (the row's name stays branch and
+  status). The hover actions gain **Open pull request #108** (first, on main
+  too), which shows the page in a browser tab as a link in an agent's answer
+  does (`openPull`). The palette has "Open pull request #108: Title"
+  (`workspace.openPull`; the title is cut at 80 characters, and left out with
+  its colon when empty) while the selected workspace has one. Only an
+  `https:` or `http:` address is opened (`pullLink`, any host): with another
+  the badge shows, and there is no hover action, no command and, on the
+  Worktrees page, no button. A draft shows nothing. The Worktrees settings
+  page draws the same badge as a button on each worktree's row ("Open pull
+  request #108 Title — checks passing", label and tooltip). Both read one
+  shared store (`usePull(path)`, `usePulls()`): one `GET /api/worktrees/pulls`
+  for every reader, asked again on `worktrees` events, `connection`/`open`, a
+  daemon change, the window coming back, and every 60 seconds while the
+  window shows and something reads; nothing is asked while nothing reads.
+  `agents`/`finished` and `terminal`/`exited` ask with `fresh=true` (whatever
+  ended may have just pushed or opened one), as the Worktrees page's Refresh
+  does: the first such event starts a 2 second wait (`PULLS_SETTLE_MS`) and
+  every other one in that time shares its one request; in a hidden window
+  they ask nothing, and the window coming back then asks with `fresh=true`.
+  A failed request keeps the badges, as does an entry that is not a pull
+  request (no number, title or address: left out); another daemon drops them
+  at once, and an answer from the daemon the window has left is not shown.
+  Where GitHub cannot be asked (`unavailable`) or the daemon is older (its
+  own 404, `code: "not_found"`; then not asked again until the stream
+  reopens, the daemon is switched, Refresh is pressed or ten minutes have
+  passed) there is no badge and no message. Any other 404 (a relay's or a
+  proxy's page) is a failed request like the rest.
 - **Agents**, **Terminals**, **Browsers**: one row per open pane tab of that
   kind (click: `activateTab`; `+`: `newAgentTab()` for an agent,
   `newTerminalTab()` for a terminal, `openTab("browser", { fresh: true })` for
@@ -670,7 +711,11 @@ too, and mounts `useEnvFeed(shown)`.
   for the sessions counts, so a late answer never drops an agent that just
   started. `agentRows(state, workspace)` and `busyCount(rows)` are what the
   Agents tab and its badge show: the agents of the selected workspace
-  (`agentsOf`), each in its one home. A worktree lists the chats and terminal
+  (`agentsOf`), each in its one home: the chats first, the one started last
+  at the top (by start, not by last change, so a row does not jump while
+  its agent works), then the terminal agents. A chat's row says its title,
+  then its harness (`AgentRow.title`; null, and the harness alone, when the
+  title is empty or only repeats the harness, and for a terminal agent). A worktree lists the chats and terminal
   agents that belong in it, not those that merely created it; a workspace with
   no worktree yet (a draft) lists only the chats started in it, and the main
   workspace does not list a draft's chat.

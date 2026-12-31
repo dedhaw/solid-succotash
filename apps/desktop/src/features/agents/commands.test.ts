@@ -8,6 +8,7 @@ import {
   modeNamed,
   needsArguments,
   parseSlash,
+  type SlashCommand,
   slashCommands,
   slashQuery,
 } from "./commands";
@@ -140,8 +141,15 @@ describe("the app's commands", () => {
       ["model", "model"],
       ["mode", "mode"],
       ["plan", "plan"],
+      ["resume", "resume"],
+      ["rename", "rename"],
       ["stop", "stop"],
     ]);
+    expect(appCommand("/history")?.run).toBe("resume");
+    expect(appCommand("/chats login")?.run).toBe("resume");
+    // `/rename` cannot do without its title; `/resume` can do without a filter.
+    expect(needsArguments(appCommand("/rename") as SlashCommand)).toBe(true);
+    expect(needsArguments(appCommand("/resume") as SlashCommand)).toBe(false);
     expect(appCommand("/interrupt")?.run).toBe("stop");
     expect(appCommand("/mode plan")?.run).toBe("mode");
     expect(appCommand("/compact")).toBeNull();

@@ -1,7 +1,8 @@
 /**
  * The "agent" tab kind: a chat with a harness in one workspace (AgentView).
- * The tab shows the harness and its status, never the branch, and carries
- * the button that opens the model menu. See docs/ui-shell.md.
+ * The tab shows the harness, its status and the chat's title, never the
+ * branch, and carries the button that opens the model menu. See
+ * docs/ui-shell.md.
  */
 import { ChevronDown } from "lucide-react";
 import { SparkIcon } from "../../app/icons/ws";
@@ -10,10 +11,14 @@ import { tabWorkspace, useWorkspace } from "../../app/workspace/store";
 import type { TabKindDef, TabLabelProps } from "../tabs";
 import { AgentView } from "./AgentView";
 import { harnessFor, providerName, useAgentData } from "./agentData";
+import { chatTitle } from "./history";
 
 /**
- * The harness a tab talks to, with its status dot. No control inside, so it
- * can sit in a button: the sidebar's Agents rows show exactly this.
+ * The harness a tab talks to, with its status dot, then the title of its
+ * chat, which tells two tabs of one harness apart. The title is the first to
+ * give way in a narrow strip (`.ag-tab-chat`); pointing at the label says it
+ * in full. No control inside, so it can sit in a button: the sidebar's Agents
+ * rows show exactly this.
  */
 export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
   const fallback = useWorkspace((state) => tabWorkspace(state, tab)?.harness);
@@ -53,12 +58,21 @@ export function AgentName({ tab }: Pick<TabLabelProps, "tab">) {
         : terminal && !chat
           ? "working"
           : "idle";
+  const name = providerName(providers, id);
+  const title = chatTitle(chat, name);
   return (
     <>
       <span className="st-tab-icon">
         <span className="st-dot" data-status={status} />
       </span>
-      <span className="st-tab-title">{providerName(providers, id)}</span>
+      <span className="st-tab-title" title={title ? `${name}: ${title}` : undefined}>
+        {name}
+      </span>
+      {title ? (
+        <span className="ag-tab-chat" title={`${name}: ${title}`}>
+          {title}
+        </span>
+      ) : null}
       {elsewhere ? (
         <span className="ag-tab-ws" title={`This tab stays in ${elsewhere}`}>
           {elsewhere}

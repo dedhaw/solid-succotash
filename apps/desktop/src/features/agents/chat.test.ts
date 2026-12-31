@@ -288,6 +288,17 @@ describe("watchChat, when a fetch fails", () => {
     stopThird();
   });
 
+  it("reads the transcript again when the daemon says events were missed", async () => {
+    api.mockResolvedValue(transcript());
+    const stop = chat.watchChat("c1", vi.fn());
+    await flush();
+    api.mockClear();
+    deliver({ topic: "connection", kind: "lagged", payload: { missed: 12 }, ts_ms: 0 });
+    await flush();
+    expect(api).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it("keeps a bounded number of events while it waits, and fetches again over the gap", async () => {
     let resolve: (value: ChatTranscript) => void = () => {};
     api.mockReturnValueOnce(new Promise<ChatTranscript>((r) => (resolve = r)));
@@ -458,6 +469,7 @@ describe("chat API calls", () => {
     await chat.removeChat("c1");
     await chat.answerPermission("c1", "r 1", "allow");
     await chat.answerPermission("c1", "r1", "deny", "not now");
+    await chat.answerPermission("c1", "r2", "allow", undefined, "s0");
     await chat.renameChat("c1", "A new name");
     expect(api.mock.calls).toEqual([
       [
@@ -473,6 +485,10 @@ describe("chat API calls", () => {
       [
         "/api/agents/chats/c1/permissions/r1",
         { method: "POST", body: { decision: "deny", message: "not now" } },
+      ],
+      [
+        "/api/agents/chats/c1/permissions/r2",
+        { method: "POST", body: { decision: "allow", suggestion: "s0" } },
       ],
       ["/api/agents/chats/c1/title", { method: "POST", body: { title: "A new name" } }],
     ]);

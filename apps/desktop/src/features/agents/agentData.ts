@@ -499,7 +499,7 @@ function start(): () => void {
   const stopEvents = subscribe((event) => {
     const now = useAgentData.getState();
     if (event.topic === "agents") void now.loadSessions();
-    else if (event.topic === "connection" && event.kind === "open") {
+    else if (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged")) {
       void now.loadProviders();
       void now.loadModels();
       void now.loadSessions();

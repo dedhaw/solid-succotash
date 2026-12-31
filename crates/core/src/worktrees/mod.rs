@@ -5,6 +5,8 @@
 //! Everything else is read from git on demand, so the daemon never disagrees
 //! with what `git worktree list` says. Which agents run in a worktree is not
 //! stored here: clients join on the `worktree` field of agent sessions.
+//! The pull request of each worktree's branch comes from the `gh` CLI: see
+//! `pulls`.
 //!
 //! Every mutation publishes `worktrees` / `changed` with `{ repo }`, where
 //! `repo` is the repository's path. A worktree that appears also publishes
@@ -20,12 +22,14 @@
 
 pub(crate) mod git;
 mod porcelain;
+mod pulls;
 mod shown;
 mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use serde_json::json;
@@ -36,8 +40,13 @@ use workspace_protocol::worktrees::{
 
 use crate::{Context, Error, Result};
 
+/// How long `git status` gets to say whether a worktree has changes.
+const DIRTY_LIMIT: Duration = Duration::from_secs(5);
+
 pub struct Service {
     inner: Arc<Inner>,
+    /// Pull requests of each repository, as `gh` last reported them.
+    pulls: pulls::Lookup,
     /// After `inner`, so the task wakes once the state is gone.
     _stop: StopWatching,
 }
@@ -137,6 +146,7 @@ impl Service {
         watch::start(&inner, options);
         Self {
             _stop: StopWatching(inner.wake.clone()),
+            pulls: pulls::Lookup::new(pulls::Options::default()),
             inner,
         }
     }
@@ -223,6 +233,7 @@ impl Service {
             self.inner.lock_seen().remove(&repo.id);
             repo
         };
+        self.pulls.forget(&repo.id);
         self.inner.wake.notify_one();
         self.changed(&repo);
         Ok(())
@@ -386,15 +397,14 @@ impl Service {
             self.inner.report(&repo, &mut seen, Some(&path)).await;
         }
 
-        let (repo, worktrees) = self
-            .inner
-            .worktrees_of(&repo)
-            .await?
-            .ok_or_else(|| unknown_repo(&repo.id))?;
-        let mut worktree = worktrees
-            .into_iter()
-            .find(|worktree| same_path(&worktree.path, &path))
-            .ok_or_else(|| Error::other("git created the worktree but does not list it"))?;
+        // The worktree exists and was announced: a list that cannot be read
+        // now must not turn that into an error.
+        let (repo, listing) = match self.inner.worktrees_of(&repo).await {
+            Ok(Some((repo, worktrees))) => (repo, Ok(worktrees)),
+            Ok(None) => return Err(unknown_repo(&repo.id)),
+            Err(error) => (repo, Err(error)),
+        };
+        let mut worktree = created(listing, &repo, &path, branch)?;
         // Normally done when it was announced; this covers a look that failed.
         if !worktree.shown && !worktree.main {
             let id = identity(&worktree.path);
@@ -531,7 +541,13 @@ impl Inner {
 
     /// Drops what is remembered about repositories that are no longer
     /// registered.
-    fn forget_except(&self, repos: &[Repo]) {
+    ///
+    /// Checked against the list as it is now, with the list held (then
+    /// `seen`, the order `add_repo` takes them in): against a copy taken
+    /// earlier, a repository added since would lose what `add_repo` just
+    /// remembered, and its next worktree would not be announced.
+    fn forget_removed(&self) {
+        let repos = self.lock();
         self.lock_seen()
             .retain(|id, _| repos.iter().any(|repo| repo.id == *id));
     }
@@ -745,8 +761,9 @@ impl Inner {
         let worktrees = join_all(entries.into_iter().enumerate().map(
             |(index, entry)| async move {
                 // Nothing to inspect in a bare repository or a missing directory.
-                let dirty =
-                    !entry.bare && !entry.prunable && is_dirty(Path::new(&entry.path)).await;
+                let dirty = !entry.bare
+                    && !entry.prunable
+                    && is_dirty(Path::new(&entry.path), DIRTY_LIMIT).await;
                 let main = index == 0;
                 let shown = main
                     || self
@@ -1016,8 +1033,48 @@ fn same_path(listed: &str, wanted: &Path) -> bool {
     }
 }
 
+/// What `create` returns for the worktree git made at `path`: its entry in
+/// `listing`, the list read afterwards. When that list could not be read the
+/// worktree is described from the request instead, without a commit, since
+/// it exists and has been announced.
+fn created(
+    listing: Result<Vec<Worktree>>,
+    repo: &Repo,
+    path: &Path,
+    branch: &str,
+) -> Result<Worktree> {
+    match listing {
+        Ok(worktrees) => worktrees
+            .into_iter()
+            .find(|worktree| same_path(&worktree.path, path))
+            .ok_or_else(|| Error::other("git created the worktree but does not list it")),
+        Err(error) => {
+            tracing::warn!(repo = %repo.path, %error, "worktrees: could not list after creating a worktree");
+            Ok(Worktree {
+                repo: repo.id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                branch: Some(branch.to_string()),
+                head: None,
+                detached: false,
+                bare: false,
+                locked: false,
+                prunable: false,
+                main: false,
+                dirty: false,
+                shown: false,
+            })
+        }
+    }
+}
+
 async fn list_entries(dir: &Path) -> Result<Vec<porcelain::Entry>> {
-    let text = git::run(dir, ["worktree", "list", "--porcelain", "-z"]).await?;
+    list_entries_within(dir, git::TIMEOUT).await
+}
+
+/// [`list_entries`] for a caller that must not wait long: each git command
+/// gets `limit`.
+async fn list_entries_within(dir: &Path, limit: Duration) -> Result<Vec<porcelain::Entry>> {
+    let text = git::run_within(dir, ["worktree", "list", "--porcelain", "-z"], limit).await?;
     let mut entries = porcelain::parse(&text);
     // Git names the main worktree after the repository's git folder. That
     // is the checkout only when the folder is `<checkout>/.git`: not for a
@@ -1025,7 +1082,7 @@ async fn list_entries(dir: &Path) -> Result<Vec<porcelain::Entry>> {
     // `--separate-git-dir`.
     if let Some(main) = entries.first_mut() {
         if !main.bare && !Path::new(&main.path).join(".git").exists() {
-            if let Some(checkout) = checkout_of(dir, Path::new(&main.path)).await {
+            if let Some(checkout) = checkout_of(dir, Path::new(&main.path), limit).await {
                 main.path = checkout;
             }
         }
@@ -1037,19 +1094,19 @@ async fn list_entries(dir: &Path) -> Result<Vec<porcelain::Entry>> {
 /// from `dir` (a directory in one of its worktrees). `None` when it cannot
 /// be told: from a linked worktree of a repository that does not record
 /// where its checkout is.
-async fn checkout_of(dir: &Path, git_dir: &Path) -> Option<String> {
+async fn checkout_of(dir: &Path, git_dir: &Path, limit: Duration) -> Option<String> {
     let line = |text: &str| {
         let line = text.lines().next().unwrap_or_default();
         (!line.is_empty()).then(|| line.to_string())
     };
     // A submodule records its checkout (`core.worktree`).
     if git_dir.is_dir() {
-        if let Ok(text) = git::run(git_dir, ["rev-parse", "--show-toplevel"]).await {
+        if let Ok(text) = git::run_within(git_dir, ["rev-parse", "--show-toplevel"], limit).await {
             return line(&text);
         }
     }
     // Otherwise only the checkout itself knows that it is the main one.
-    let text = git::run(
+    let text = git::run_within(
         dir,
         [
             "rev-parse",
@@ -1058,6 +1115,7 @@ async fn checkout_of(dir: &Path, git_dir: &Path) -> Option<String> {
             "--git-common-dir",
             "--show-toplevel",
         ],
+        limit,
     )
     .await
     .ok()?;
@@ -1090,10 +1148,17 @@ fn identity(path: &str) -> Option<String> {
 
 /// Uncommitted or untracked changes. A worktree that cannot be inspected
 /// counts as clean: the flag is a hint, not a guarantee.
-async fn is_dirty(path: &Path) -> bool {
-    match git::output(path, ["status", "--porcelain"]).await {
+///
+/// `limit` is how long git gets: every listing asks this of every worktree,
+/// so one where `git status` hangs (a dead network mount, a huge tree) must
+/// not hold up the list of every repository.
+async fn is_dirty(path: &Path, limit: Duration) -> bool {
+    match git::output_within(path, ["status", "--porcelain"], limit).await {
         Ok(output) => output.success && !output.stdout.trim().is_empty(),
-        Err(_) => false,
+        Err(error) => {
+            tracing::debug!(path = %path.display(), %error, "worktrees: could not tell whether it has changes");
+            false
+        }
     }
 }
 

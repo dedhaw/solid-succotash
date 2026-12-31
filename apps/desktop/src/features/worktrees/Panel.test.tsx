@@ -7,9 +7,10 @@ import { useShell } from "../../app/store";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
 import { getDaemon, setDaemon } from "../../lib/daemon";
 import type { DaemonEvent } from "../../lib/events";
-import type { RepoWorktrees, Worktree } from "./api";
+import type { PullRequest, RepoWorktrees, Worktree } from "./api";
 import feature from "./index";
 import { WorktreesPanel, worktreeLabel } from "./Panel";
+import { resetPulls } from "./pulls";
 
 /** Handlers the panel registered with the event stream, by topic. */
 const handlers = new Map<string, Set<(event: DaemonEvent) => void>>();
@@ -109,6 +110,7 @@ beforeEach(() => {
   handlers.clear();
   useShell.setState({ activeWorktree: null, daemonStatus: "connecting", sidebarHidden: false });
   resetWorkspace();
+  resetPulls();
 });
 
 const commandIds = () => listCommands().map((command) => command.id);
@@ -218,6 +220,34 @@ describe("Worktrees panel", () => {
     expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
     expect(feature).toHaveAttribute("aria-current", "true");
     expect(screen.getByRole("button", { name: "main" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("knows the active worktree by its path, give or take a trailing slash", async () => {
+    const OTHER: RepoWorktrees = {
+      repo: { id: "r2", path: "/code/site", name: "site" },
+      worktrees: [worktree({ repo: "r2", path: "/code/site", main: true })],
+      error: null,
+    };
+    daemon({ "GET /api/worktrees": { body: [OTHER, repo([MAIN, FEATURE])] } });
+    // As the shell may hold it; the daemon lists "/code/app-feature".
+    useShell.setState({ activeWorktree: "/code/app-feature/" });
+    render(<WorktreesPanel />);
+
+    // The row is marked,
+    const feature = await screen.findByRole("button", { name: "feature" });
+    expect(feature).toHaveAttribute("aria-current", "true");
+    expect(feature.closest(".wt-row")).toHaveClass("wt-active");
+    // there is no command to go where you are,
+    const switches = commandIds().filter((id) => id.startsWith("worktrees.switch."));
+    expect(switches).toEqual(["worktrees.switch./code/site", "worktrees.switch./code/app"]);
+    // a new worktree goes in its repository, not in the first one,
+    await run("worktrees.new");
+    expect(screen.getByRole("form", { name: "New worktree in app" })).toBeInTheDocument();
+    // and it is the one "Remove current worktree" means.
+    await run("worktrees.remove");
+    expect(
+      within(feature.closest("li") as HTMLElement).getByText(/^Remove worktree feature\?/),
+    ).toBeInTheDocument();
   });
 
   it("does not offer a bare repository or a missing directory as a place to work", async () => {
@@ -1017,14 +1047,147 @@ describe("Worktrees panel", () => {
     });
   });
 
+  describe("pull requests", () => {
+    const pull = (over: Partial<PullRequest> = {}): PullRequest => ({
+      number: 108,
+      title: "Add the feature",
+      url: "https://github.com/acme/app/pull/108",
+      state: "open",
+      draft: false,
+      checks: "pending",
+      auto_merge: false,
+      conflicts: false,
+      review: null,
+      ...over,
+    });
+    const pulls = (entries: Record<string, PullRequest>) => ({
+      body: [
+        {
+          repo: "r1",
+          pulls: Object.entries(entries).map(([path, value]) => ({
+            path,
+            branch: "feature",
+            pull: value,
+          })),
+          unavailable: null,
+        },
+      ],
+    });
+
+    /** The addresses other features were asked to show in a browser tab. */
+    function opened(): string[] {
+      const urls: string[] = [];
+      const listener = (event: Event) => urls.push((event as CustomEvent).detail.url);
+      window.addEventListener("workspace:open-url", listener);
+      listening.push(() => window.removeEventListener("workspace:open-url", listener));
+      return urls;
+    }
+    const listening: (() => void)[] = [];
+    afterEach(() => {
+      for (const stop of listening.splice(0)) stop();
+    });
+
+    it("shows the badge and no button for an address that is not a web page", async () => {
+      daemon({
+        "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] },
+        "GET /api/worktrees/pulls": pulls({
+          "/code/app-feature": pull({ url: "javascript:alert(1)" }),
+        }),
+      });
+      const urls = opened();
+      useShell.setState({ settings: "worktrees" });
+      render(<WorktreesPanel />);
+
+      const badge = (await screen.findByText("#108")).closest(".wt-pr") as HTMLElement;
+      expect(badge.closest("button, a")).toBeNull();
+      expect(screen.queryByRole("button", { name: /pull request/i })).toBeNull();
+      // Still said, to the eye and to a screen reader.
+      expect(badge.parentElement).toHaveAttribute(
+        "title",
+        "Pull request #108 Add the feature — checks running",
+      );
+      expect(badge.parentElement).toHaveTextContent(
+        "Pull request #108 Add the feature — checks running",
+      );
+      await userEvent.click(badge);
+      expect(urls).toEqual([]);
+      expect(useShell.getState().settings).toBe("worktrees");
+    });
+
+    it("shows a worktree's pull request as a button that opens it and closes the settings", async () => {
+      const fake = daemon({
+        "GET /api/worktrees": { body: [repo([MAIN, FEATURE, DETACHED])] },
+        "GET /api/worktrees/pulls": pulls({ "/code/app-feature": pull() }),
+      });
+      const urls = opened();
+      useShell.setState({ settings: "worktrees" });
+      render(<WorktreesPanel />);
+
+      const button = await screen.findByRole("button", {
+        name: "Open pull request #108 Add the feature — checks running",
+      });
+      expect(button).toHaveTextContent("#108");
+      // The tooltip says what the press does, as the label does.
+      expect(button).toHaveAttribute(
+        "title",
+        "Open pull request #108 Add the feature — checks running",
+      );
+      expect(button.querySelector(".wt-pr")).toHaveAttribute("data-tone", "busy");
+      expect(button.closest("li")).toContainElement(
+        screen.getByRole("button", { name: "feature" }),
+      );
+      // One request, whatever the number of rows; the others show nothing.
+      expect(fake.to("GET", "/api/worktrees/pulls")).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: /^Open pull request/ })).toHaveLength(1);
+
+      await userEvent.click(button);
+      expect(urls).toEqual(["https://github.com/acme/app/pull/108"]);
+      // The page is in a browser tab, which the settings dialog would cover.
+      expect(useShell.getState().settings).toBeNull();
+      // Opening it is not selecting the worktree.
+      expect(useShell.getState().activeWorktree).toBeNull();
+    });
+
+    it("asks GitHub afresh when the list is refreshed by hand", async () => {
+      let state: PullRequest["state"] = "open";
+      const fake = daemon({
+        "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] },
+        "GET /api/worktrees/pulls": () => pulls({ "/code/app-feature": pull({ state }) }),
+      });
+      render(<WorktreesPanel />);
+      const badge = await screen.findByText("#108");
+      expect(badge.closest(".wt-pr")).toHaveAttribute("data-tone", "busy");
+
+      state = "merged";
+      await userEvent.click(screen.getByRole("button", { name: "Refresh worktrees" }));
+      await waitFor(() =>
+        expect(screen.getByText("#108").closest(".wt-pr")).toHaveAttribute("data-tone", "merged"),
+      );
+      const asked = fake.to("GET", "/api/worktrees/pulls");
+      expect(asked.at(-1)?.query.get("fresh")).toBe("true");
+      expect(asked[0]?.query.get("fresh")).toBeNull();
+    });
+
+    it("shows nothing and no error on a daemon without pull requests", async () => {
+      const fake = daemon({ "GET /api/worktrees": { body: [repo([MAIN, FEATURE])] } });
+      render(<WorktreesPanel />);
+      await screen.findByRole("button", { name: "feature" });
+      await waitFor(() => expect(fake.to("GET", "/api/worktrees/pulls")).toHaveLength(1));
+      await act(async () => {});
+      expect(screen.queryByRole("button", { name: /pull request/ })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
   it("stops listening when it is unmounted", async () => {
     const fake = daemon({ "GET /api/worktrees": { body: [repo([MAIN])] } });
     const { unmount } = render(<WorktreesPanel />);
     await screen.findByRole("button", { name: "main" });
-    expect(handlers.get("worktrees")?.size).toBe(1);
-    expect(handlers.get("agents")?.size).toBe(1);
-    expect(handlers.get("terminal")?.size).toBe(1);
-    expect(handlers.get("connection")?.size).toBe(1);
+    // Two listeners each: the panel's own, and the pull requests its rows read (pulls.ts).
+    expect(handlers.get("worktrees")?.size).toBe(2);
+    expect(handlers.get("agents")?.size).toBe(2);
+    expect(handlers.get("terminal")?.size).toBe(2);
+    expect(handlers.get("connection")?.size).toBe(2);
 
     unmount();
     for (const topic of ["worktrees", "agents", "terminal", "connection"]) {

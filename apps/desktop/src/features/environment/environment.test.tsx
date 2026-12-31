@@ -621,6 +621,27 @@ describe("helpers", () => {
     expect(busyCount(rows)).toBe(2);
   });
 
+  it("names a chat by its title, and lists the chat started last first", () => {
+    const rows = agentRows(
+      {
+        chats: [
+          chat({ id: "old", title: "Fix the redirect", started_at_ms: 10, updated_at_ms: 99 }),
+          chat({ id: "new", title: "Add the login page", started_at_ms: 20 }),
+          // A title that only repeats the harness says nothing.
+          chat({ id: "bare", title: "Claude Code", started_at_ms: 5 }),
+        ],
+        sessions: [],
+        providers: { claude: "Claude Code" },
+      },
+      { path: "/code/app" },
+    );
+    expect(rows.map((row) => [row.id, row.name, row.title])).toEqual([
+      ["new", "Claude Code", "Add the login page"],
+      ["old", "Claude Code", "Fix the redirect"],
+      ["bare", "Claude Code", null],
+    ]);
+  });
+
   it("lists an agent in the one worktree it belongs to, not in those it created", () => {
     const state = {
       chats: [chat({ worktree: "/code/app", spawned: ["/code/app-cart/"] })],

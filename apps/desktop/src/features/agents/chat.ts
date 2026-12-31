@@ -11,6 +11,8 @@
  *     // transcript.session.status: "idle" | "working" | "needs" | "done" | "failed"
  *     // transcript.items: user, assistant, tool, subagent, permission, result, error, notice
  *     await answerPermission(session.id, requestId, "allow");
+ *     // and never be asked the same again in this chat:
+ *     await answerPermission(session.id, requestId, "allow", undefined, suggestion.id);
  *
  * and for anything that lists agents across worktrees: `watchChats`.
  */
@@ -90,6 +92,69 @@ export interface ToolItem extends ItemBase {
   removed: number | null;
   /** Id of the `subagent` item that made this call. Null: the agent itself. */
   subagent: string | null;
+  /**
+   * One line more about the call than `target` says: the lines a read asked
+   * for ("lines 10-59"), where a search looks ("in src, *.ts"), or, for a
+   * tool with no target, the gist of its input (a skill's name, a query). At
+   * most 200 characters. Missing when there is none.
+   */
+  summary?: string | null;
+  /**
+   * What the call printed or answered, once it has ended: a command's
+   * output, a search's hits, why a call failed. At most about 8 KiB: of a
+   * longer one the start and the end, with a line between them like
+   * `[… 120 lines not shown …]`. Missing when there is nothing to show (a
+   * read's text and an edit's "updated" are not kept), and on an item so old
+   * that the daemon has dropped its detail to make room.
+   */
+  output?: string | null;
+  /** What a finished `edit` or `write` changed. Missing when it is not known. */
+  diff?: DiffHunk[] | null;
+  /** True when `diff` is not the whole change. */
+  diff_truncated?: boolean;
+}
+
+/**
+ * One changed stretch of a file, as in a unified diff. A diff is cut to at
+ * most 20 hunks, 200 lines and 16 KiB, and 400 characters a line; a
+ * `truncated` flag beside the hunks says when it was.
+ */
+export interface DiffHunk {
+  /** Line it starts at before the change, from 1. 0: not known, or a new file. */
+  old_start: number;
+  /** Line it starts at after the change. 0: not known. */
+  new_start: number;
+  /** Each line with its sign first: " " unchanged, "-" removed, "+" added. */
+  lines: string[];
+}
+
+/**
+ * What a permission request asks for, in full. Text is cut to fit
+ * (`truncated`). A newer daemon may send a `type` not listed here.
+ *
+ * - `diff`: a change to a file. Its hunks' line numbers are 0: the agent
+ *   names the text it replaces, not where it is.
+ * - `content`: a file to be written whole (at most 8 KiB of it).
+ * - `plan`: a plan the agent wants to carry out, in Markdown (24 KiB).
+ * - `command`: a command too long for `target`, whole (16 KiB).
+ * - `json`: anything else, the call's input as indented JSON (4 KiB).
+ */
+export type PermissionDetail =
+  | { type: "diff"; path: string; hunks: DiffHunk[]; truncated?: boolean }
+  | { type: "content"; path: string; text: string; truncated?: boolean }
+  | { type: "plan"; text: string; truncated?: boolean }
+  | { type: "command"; text: string; truncated?: boolean }
+  | { type: "json"; text: string; truncated?: boolean };
+
+/**
+ * A way to allow a request and not be asked again. It only ever covers this
+ * chat: nothing in the user's settings files changes.
+ */
+export interface PermissionSuggestion {
+  /** Pass to `answerPermission` as `suggestion`, with "allow". */
+  id: string;
+  /** For a button: "Always allow `npm test *` in this chat". */
+  label: string;
 }
 
 export interface SubagentItem extends ItemBase {
@@ -110,6 +175,12 @@ export interface PermissionItem extends ItemBase {
   kind: ToolKind;
   target: string | null;
   status: PermissionStatus;
+  /** What the request is for, in the provider's own words. Missing when it gave none. */
+  description?: string | null;
+  /** What exactly is asked. Missing when `target` says all of it. */
+  detail?: PermissionDetail | null;
+  /** Ways to allow this and not be asked again in this chat. Missing when there are none. */
+  suggestions?: PermissionSuggestion[];
 }
 
 /** The end of a turn. */
@@ -156,6 +227,10 @@ export interface PendingPermission {
   kind: ToolKind;
   target: string | null;
   at_ms: number;
+  /** As on the `permission` item. */
+  description?: string | null;
+  detail?: PermissionDetail | null;
+  suggestions?: PermissionSuggestion[];
 }
 
 export interface SubagentSummary {
@@ -404,16 +479,26 @@ export function removeChat(id: string): Promise<void> {
 /**
  * Answers a pending permission request. Rejects with `not_found` if it was
  * already answered (in another window, say) or withdrawn.
+ *
+ * `message`: with "deny", told to the agent as the reason. `suggestion`: with
+ * "allow", the `id` of one of the request's `suggestions`, to also not be
+ * asked the same again in this chat; rejects with `invalid` if the request
+ * has no such suggestion.
  */
 export function answerPermission(
   id: string,
   requestId: string,
   decision: PermissionDecision,
   message?: string,
+  suggestion?: string,
 ): Promise<void> {
   return api<void>(`${chatPath(id)}/permissions/${encodeURIComponent(requestId)}`, {
     method: "POST",
-    body: message ? { decision, message } : { decision },
+    body: {
+      decision,
+      ...(message ? { message } : {}),
+      ...(suggestion ? { suggestion } : {}),
+    },
   });
 }
 
@@ -562,7 +647,8 @@ export function watchChat(
 
   const unsubscribe = subscribe((event) => {
     if (closed) return;
-    if (event.topic === "connection" && event.kind === "open") return refetch();
+    if (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged"))
+      return refetch();
     if (event.topic !== CHAT_TOPIC) return;
     if (event.kind === "removed") {
       if ((event.payload as { id?: string }).id !== id) return;
@@ -682,7 +768,8 @@ function startWatching(): () => void {
 
   const unsubscribe = subscribe((event) => {
     if (closed) return;
-    if (event.topic === "connection" && event.kind === "open") return refetch();
+    if (event.topic === "connection" && (event.kind === "open" || event.kind === "lagged"))
+      return refetch();
     if (event.topic !== CHAT_TOPIC) return;
     // The answer under way is from before this event: it is applied to that too.
     if (loading) waiting.push(event);
