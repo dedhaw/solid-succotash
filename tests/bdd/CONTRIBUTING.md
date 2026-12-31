@@ -114,13 +114,14 @@ All scenarios of a run share one daemon and run at the same time, so:
 | 10-12 | connection |
 | 13-15 | shell-state |
 | 16-18 | terminal |
-| 19-20, 37-40 | agents |
+| 19-20 | agents |
 | 21-24 | worktrees |
 | 25-28 | editor |
 | 29-30 | machines |
 | 31-32 | relay |
 | 33-34 | notifications |
 | 35-36 | models |
+| 37-40 | spare |
 
 ## A worked example
 

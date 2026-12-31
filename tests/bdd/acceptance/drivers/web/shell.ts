@@ -15,8 +15,7 @@ import { click, clickText, fill, open, press, q, read, see } from "./page.js";
 // as its `aria-label`) and `.st-tab[data-tab]` (the tab in the strip).
 
 const SHELL = ".shell";
-/** The connection status of the top bar. Its class says which: `status-online` while connected. */
-const STATUS = `${SHELL} [role="status"].status`;
+const ONLINE = `${SHELL} [role="status"].status-online`;
 const WELCOME = `${SHELL} [aria-label="Welcome"]`;
 const SWITCHER = `${SHELL} button[aria-label="Switch repository"]`;
 const REPO_MENU = `${SHELL} [role="menu"][aria-label="Repositories"]`;
@@ -268,9 +267,9 @@ export async function showTab(ctx: VerbContext, kind: string): Promise<void> {
 /**
  * Opens a file of the selected worktree from the Files tab of the Environment
  * tray and returns a selector for the editor view that shows it. The tray is
- * beside a lone pane whose tab in front is the agent or an editor; with
- * something else in front (a terminal) the agent tab is brought forward
- * first, which is what a person has to do to get the tray back.
+ * beside a lone pane with the agent in front; with something else in front (a
+ * terminal, an editor) the agent tab is brought forward first, which brings
+ * the tray back.
  */
 export async function openFileFromTree(ctx: VerbContext, file: string): Promise<string> {
   const root = await selectedWorktree(ctx);
@@ -349,23 +348,7 @@ export async function closeSettings(ctx: VerbContext): Promise<void> {
 
 /** Waits until the top bar's status says Workspace reaches the daemon. */
 export async function connected(ctx: VerbContext, label: string): Promise<void> {
-  if (!(await online(ctx, label))) throw new Error(`${label}: it never did.`);
-}
-
-/**
- * Whether the top bar's status turns to connected. While connected it draws
- * nothing (only words for a screen reader), so there is nothing to wait to
- * see: the status is read until it says so.
- */
-export async function online(ctx: VerbContext, label: string, waitMs = 20_000): Promise<boolean> {
-  const found = await read<{ online: boolean }>(
-    ctx,
-    STATUS,
-    '(status) => ({ online: status.classList.contains("status-online") })',
-    label,
-    { done: "(value) => value.online", waitMs, highlight: false },
-  );
-  return found?.online === true;
+  await see(ctx, ONLINE, label);
 }
 
 export const verbs = {
@@ -402,7 +385,7 @@ export const verbs = {
    * there for screen readers.
    */
   async connectionStatus(ctx: VerbContext): Promise<{ status: string; connected: boolean }> {
-    const isOnline = await online(ctx, "Status turns to connected");
+    const online = await see(ctx, ONLINE, "Status turns to connected", { optional: true });
     const status =
       (
         await read<{ text: string }>(
@@ -412,7 +395,7 @@ export const verbs = {
           "Read the connection status",
         )
       )?.text ?? "";
-    return { status, connected: isOnline && status === "Connected" };
+    return { status, connected: online && status === "Connected" };
   },
 
   /** Opens Settings on one of its pages (Notifications, Machines, Connection, ...). */

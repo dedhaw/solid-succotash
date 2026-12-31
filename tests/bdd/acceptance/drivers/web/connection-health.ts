@@ -1,7 +1,6 @@
 import { createServer } from "node:net";
 import type { VerbContext } from "@sageox/attest";
 import { open, read, see } from "./page.js";
-import { connected } from "./shell.js";
 
 // What the top bar says about the machine when the machine is not there:
 // the status next to the worktree name (apps/desktop/src/app/App.tsx).
@@ -92,8 +91,7 @@ export const verbs = {
    * left must not show up as "Daemon offline".
    */
   async staysConnected(ctx: VerbContext): Promise<{ steady: boolean; statuses: string[] }> {
-    // Connected, the status draws nothing: it is read, not waited to be seen.
-    await connected(ctx, "Status turns to connected");
+    await see(ctx, `${STATUS}.status-online`, "Status turns to connected");
     const watch = `async () => {
       const said = [];
       const until = Date.now() + ${WATCH_MS};
