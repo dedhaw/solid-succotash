@@ -42,8 +42,36 @@ export const verbs = {
     });
     return { together: (await workspaceOf(ctx, body.repo, body.second)) === workspace };
   },
+
+  /**
+   * Whether two worktrees made by `seedPair` were deleted, folder and all,
+   * and whether the repository still has their branches.
+   */
+  async deleted(
+    ctx: VerbContext,
+    body: { repo: string; first: string; second: string },
+  ): Promise<{ gone: boolean; branchesKept: boolean }> {
+    const root = repoPath(ctx, body.repo);
+    const branches = [body.first, body.second];
+    const listed = (await entryOf(ctx, body.repo))?.worktrees.map((each) => each.branch) ?? [];
+    // Only an empty answer about the repository itself would make this hollow.
+    let gone = listed.includes("main") && !branches.some((branch) => listed.includes(branch));
+    let branchesKept = true;
+    for (const branch of branches) {
+      const folder = await daemonCall(ctx, "GET", "/api/fs/tree", {
+        query: { root: `${root}-${branch}` },
+      });
+      if (folder.ok) gone = false;
+      const ref = await daemonCall(ctx, "GET", "/api/fs/file", {
+        query: { root, path: `.git/refs/heads/${branch}` },
+      });
+      if (!ref.ok) branchesKept = false;
+    }
+    return { gone, branchesKept };
+  },
 };
 
 export const verbsMeta = {
   seedPair: { title: "Make a workspace of two worktrees through the daemon" },
+  deleted: { title: "Check that worktrees are deleted and their branches kept" },
 };

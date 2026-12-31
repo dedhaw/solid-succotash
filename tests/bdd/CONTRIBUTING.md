@@ -96,7 +96,7 @@ and `{persona} sees "{text}" in the {place}` both match the same step.
 
 ## Fixture repositories
 
-`scripts/bdd.sh` creates `repo-01` .. `repo-40` for every run. Each has
+`scripts/bdd.sh` creates `repo-01` .. `repo-50` for every run. Each has
 `README.md`, `notes.txt` (`notes for repo-NN`), `greeting` (`greetings from
 repo-NN`), `src/main.rs` and one commit on `main`. Steps refer to them by
 name; the driver turns a name into a path with `repoPath(ctx, "repo-NN")`.
@@ -123,6 +123,7 @@ All scenarios of a run share one daemon and run at the same time, so:
 | 31-32 | relay |
 | 33-34 | notifications |
 | 35-36 | models |
+| 41-44 | workspaces |
 
 ## A worked example
 
