@@ -31,6 +31,7 @@
 //! command removes. The output of a command that lists models is read for the
 //! models' ids, names and descriptions only, and is not kept.
 
+mod antigravity;
 pub mod chat;
 pub mod models;
 pub mod providers;
@@ -1650,6 +1651,10 @@ fn resume_session(
     let own_server = *own_servers
         .entry(session.provider.clone())
         .or_insert_with(|| has_own_server(runner, &provider, &program));
+    let conversation = match (provider.resume_by_id, runner.home()) {
+        (true, Some(home)) => antigravity::last_conversation(&home, &worktree),
+        _ => None,
+    };
     spawner.respawn(
         &session.terminal_id,
         SpawnRequest {
@@ -1658,7 +1663,11 @@ fn resume_session(
             // Never the original prompt: that would do the work again. The
             // model it was started with, though: a restart is no reason for
             // another one.
-            args: provider.resume_session_args(session.model.as_deref(), own_server),
+            args: provider.resume_session_args(
+                session.model.as_deref(),
+                own_server,
+                conversation.as_deref(),
+            ),
             env: session_env(runner, &provider, session.model.as_deref()),
             title: Some(session.title.clone()),
         },

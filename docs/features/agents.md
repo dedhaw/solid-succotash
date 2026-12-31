@@ -196,6 +196,14 @@ prompt in it and no environment; the `title` is saved, and by default that is
 the first line of the prompt. A file saved before sessions had a `model` is
 read as sessions without one.
 
+**Antigravity comes back by its conversation's id.** In a directory with no
+conversation of its own, `agy --continue` opens the one of the nearest
+directory above it (seen with 1.6.7), so an agent that was never used came
+back in another project's. The daemon looks the directory up in `agy`'s own
+`~/.gemini/antigravity-cli/cache/last_conversations.json` and passes
+`--conversation <id>`; when exactly that directory is not in it, or the file
+cannot be read, the agent starts afresh (`agents/antigravity.rs`).
+
 Resume arguments continue "the most recent conversation in this directory",
 which is what each CLI offers without knowing its own conversation id. Two
 sessions of the same provider in the same worktree therefore both continue the
@@ -1763,7 +1771,7 @@ handling are shared and need no change.
 | `codex` | `codex --no-daemon` | `codex --no-daemon -- <prompt>` | `codex --no-daemon resume --last` | `codex login` | `codex logout` | `codex login status` | no |
 | `gemini` | `gemini` | `gemini --prompt-interactive <prompt>` | `gemini` (afresh) | `gemini` (it asks on start) | none | none | no |
 | `opencode` | `opencode --standalone` | `opencode --standalone --prompt <prompt>` | `opencode --standalone --continue` | `opencode auth login` | `opencode auth logout` (it asks which) | none | no |
-| `agy` | `agy --no-server` | `agy --no-server --prompt-interactive <prompt>` | `agy --no-server --continue` | `agy login` | `agy logout` | `agy login --status` | no |
+| `agy` | `agy --no-server` | `agy --no-server --prompt-interactive <prompt>` | `agy --no-server --conversation <id>`, or afresh | `agy login` | `agy logout` | `agy login --status` | no |
 
 The prompt is always passed as one argument, never through a shell.
 
@@ -1812,9 +1820,9 @@ Models:
   (2), opencode (15) and Antigravity (23), no entry for Gemini CLI, in
   under 3 seconds; again from the kept lists in 0.2 seconds.
 - `--model` was read from the `--help` of `claude`, `codex` (also under
-  `codex resume`) and `agy`. No session was started with one against a real
-  CLI, and that `agy --continue --model <id>` accepts both is not stated by
-  its help. Gemini CLI's flag is from its documentation.
+  `codex resume`) and `agy`. Sessions of all three were started with
+  one and came back with it after a restart (Codex 0.179, Claude Code 2.1.352,
+  Antigravity 1.6.7). Gemini CLI's flag is from its documentation.
 
 What was checked, and what was not:
 
@@ -1835,13 +1843,11 @@ What was checked, and what was not:
   directory"), `codex resume --last` ("Continue the most recent session
   without showing the picker"; sessions of other directories are left out
   unless `--all`), `opencode --continue` ("Continue the last session") and
-  `agy --continue` ("Continue the most recent conversation").
+  `agy --conversation` ("Resume a previous conversation by ID").
   `opencode --continue` was run in a directory with no session and started a
-  new one. What `claude`, `codex` and `agy` do when there is no conversation
-  to continue (the agent was started and never used) was not seen: if one of
-  them exits instead, that session shows as failed after the restart. That
-  `agy --continue` only looks at the current directory is not stated by its
-  help.
+  new one, and so does `codex resume --last`. `claude --continue` prints "No
+  conversation found to continue" and exits 1, so a Claude Code agent that was
+  never used shows as failed after the restart (issue #207).
 - `opencode auth list` prints stored integrations instead of answering yes or
   no, so opencode's sign-in state is `unknown`.
 - A one-word prompt that is also a subcommand name (for example `update`) may
