@@ -141,6 +141,13 @@
   background: var(--bg-hover);
 }
 
+/* A session whose terminal was closed: there is nothing to open. */
+.agents-session-closed,
+.agents-session-closed:hover {
+  background: none;
+  color: var(--text-muted);
+}
+
 .agents-dot {
   flex: none;
   width: 7px;
