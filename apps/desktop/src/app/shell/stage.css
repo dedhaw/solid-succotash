@@ -33,6 +33,20 @@
   z-index: 3;
 }
 
+/* The stage of a workspace that is not selected: laid out as it was, so its
+   views keep their size, but not on screen. Its views are hidden one by one
+   (none is .st-on), since a view sets its own visibility. */
+.st-panes.st-parked {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.st-parked .st-pane {
+  animation: none;
+  transition: none;
+}
+
 /* ---------- panes ---------- */
 /* A pane's rect is a fraction of the stage (set inline in %). The gaps between
    panes and the 8/12/12 stage margin are the pane's own padding, so everything

@@ -260,7 +260,7 @@ describe("changing the layout", () => {
   it("adds an agent for a workspace that is not on screen once the tools are", () => {
     let state = initialPanes();
     for (const kind of ["term", "browser", "draw"] as const) state = openTab(state, kind);
-    state = setLayout(state, "cols2", { workspaces: ["/repo", "/repo-x"], workspaceId: "/repo" });
+    state = setLayout(state, "cols2", { workspaceId: "/repo" });
     expect(state.panes[1]?.tabs).toMatchObject([{ kind: "agent", ws: "/repo-x" }]);
   });
 

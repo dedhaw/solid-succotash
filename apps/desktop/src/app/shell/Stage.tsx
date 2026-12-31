@@ -8,19 +8,27 @@
  * view is not remounted when its tab moves to another pane or the layout
  * changes, and a hidden view keeps its state. Dragging a tab (`tabDrag.ts`)
  * goes through the same pane actions, so it does not remount one either.
+ *
+ * Each workspace of the open repository has its own stage. The selected
+ * one's panes are on screen; the others' (`parked` in the store) are drawn
+ * too, in a layer of their own that is hidden and inert but laid out the
+ * same, so their views stay mounted at their size and nothing moves in the
+ * DOM when another workspace is selected.
  */
 import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { tabKind } from "../../features/tabKinds";
 import {
   activeTab,
+  isSolo,
   type Pane,
+  type PaneState,
   paneRects,
   type Rect,
   type SplitInfo,
   treeSplits,
 } from "../workspace/model";
-import { selectSolo, useWorkspace } from "../workspace/store";
+import { useWorkspace } from "../workspace/store";
 import { dragRatio, edgesOf, HANDLE_STEP } from "./stageGeometry";
 import { TabStrip, useLeaving } from "./TabStrip";
 import { abortTabDrag } from "./tabDrag";
@@ -41,37 +49,48 @@ function hostFor(tabId: string): HTMLElement {
   return host;
 }
 
-/** Renders every open tab's view into its host. */
+/**
+ * Renders every open tab's view into its host: the selected workspace's, and
+ * those of the parked stages, which are neither visible nor focused.
+ */
 function TabViews({ shown }: { shown: boolean }) {
   const panes = useWorkspace((state) => state.panes);
+  const parked = useWorkspace((state) => state.parked);
   const focusedPane = useWorkspace((state) => state.focusedPane);
 
-  // Hosts of closed tabs go once React has let go of their portals.
+  // Hosts of closed tabs go once React has let go of their portals. A tab of
+  // a workspace that is not selected is still open.
   useEffect(() => {
-    const open = new Set(panes.flatMap((pane) => pane.tabs.map((tab) => tab.id)));
+    const stages = [panes, ...Object.values(parked).map((stage) => stage.panes)];
+    const open = new Set(stages.flat().flatMap((pane) => pane.tabs.map((tab) => tab.id)));
     for (const [id, host] of hosts) {
       if (open.has(id)) continue;
       host.remove();
       hosts.delete(id);
     }
-  }, [panes]);
+  }, [panes, parked]);
 
-  return panes.flatMap((pane) =>
-    pane.tabs.map((tab) => {
-      const { View } = tabKind(tab.kind);
-      const visible = shown && activeTab(pane)?.id === tab.id;
-      return createPortal(
-        <View
-          tab={tab}
-          paneId={pane.id}
-          visible={visible}
-          focused={visible && pane.id === focusedPane}
-        />,
-        hostFor(tab.id),
-        tab.id,
-      );
-    }),
-  );
+  const views = (list: Pane[], live: boolean) =>
+    list.flatMap((pane) =>
+      pane.tabs.map((tab) => {
+        const { View } = tabKind(tab.kind);
+        const visible = live && shown && activeTab(pane)?.id === tab.id;
+        return createPortal(
+          <View
+            tab={tab}
+            paneId={pane.id}
+            visible={visible}
+            focused={visible && pane.id === focusedPane}
+          />,
+          hostFor(tab.id),
+          tab.id,
+        );
+      }),
+    );
+  return [
+    ...views(panes, true),
+    ...Object.values(parked).flatMap((stage) => views(stage.panes, false)),
+  ];
 }
 
 /** Which stage edges a pane touches: those sides get the stage's own margin. */
@@ -94,14 +113,18 @@ interface PaneViewProps {
   pane: Pane;
   rect: Rect;
   solo: boolean;
+  /** The pane keyboard commands act on. */
+  focused: boolean;
+  /** Its stage holds more than one pane. */
+  multi: boolean;
+  /** Its stage is the selected workspace's: on screen. A parked pane only keeps its views laid out. */
+  live: boolean;
   /** The pane is gone from the layout and fading out: it holds no views any more. */
   leaving: boolean;
   onGone: (id: string) => void;
 }
 
-function PaneView({ pane, rect, solo, leaving, onGone }: PaneViewProps) {
-  const focused = useWorkspace((state) => state.focusedPane === pane.id);
-  const multi = useWorkspace((state) => state.panes.length > 1);
+function PaneView({ pane, rect, solo, focused, multi, live, leaving, onGone }: PaneViewProps) {
   const focusPane = useWorkspace((state) => state.focusPane);
   const body = useRef<HTMLDivElement>(null);
   const current = activeTab(pane);
@@ -113,14 +136,14 @@ function PaneView({ pane, rect, solo, leaving, onGone }: PaneViewProps) {
     for (const tab of pane.tabs) {
       const host = hostFor(tab.id);
       if (host.parentElement !== element) element.appendChild(host);
-      const on = tab.id === current?.id;
+      const on = live && tab.id === current?.id;
       host.classList.toggle("st-on", on);
       host.inert = !on;
       host.setAttribute("aria-hidden", on ? "false" : "true");
       host.setAttribute("aria-label", tabKind(tab.kind).label);
       host.dataset.kind = tab.kind;
     }
-  }, [pane.tabs, current?.id, leaving]);
+  }, [pane.tabs, current?.id, leaving, live]);
 
   useEffect(() => {
     if (!leaving) return;
@@ -148,11 +171,16 @@ function PaneView({ pane, rect, solo, leaving, onGone }: PaneViewProps) {
         width: percent(rect.w),
         height: percent(rect.h),
       }}
-      onPointerDownCapture={() => focusPane(pane.id)}
-      onFocusCapture={() => focusPane(pane.id)}
+      onPointerDownCapture={live ? () => focusPane(pane.id) : undefined}
+      onFocusCapture={live ? () => focusPane(pane.id) : undefined}
       {...edges(rect)}
     >
-      <TabStrip pane={pane} solo={solo} />
+      {/* A parked pane keeps the strip's height, so its views keep their size. */}
+      {live ? (
+        <TabStrip pane={pane} solo={solo} />
+      ) : (
+        <div className="st-strip" aria-hidden="true" />
+      )}
       <div className="st-body" ref={body} />
     </section>
   );
@@ -226,44 +254,85 @@ function SplitHandle({ split }: { split: SplitInfo }) {
   );
 }
 
-/** `shown` is false while the welcome screen covers the stage: nothing in it is visible then. */
-export function Stage({ shown }: { shown: boolean }) {
-  const panes = useWorkspace((state) => state.panes);
-  const tree = useWorkspace((state) => state.tree);
-  const solo = useWorkspace(selectSolo);
+const WHOLE: Rect = { x: 0, y: 0, w: 1, h: 1 };
+
+/**
+ * One workspace's panes, tiled by its tree. The selected workspace's layer is
+ * on screen with its split handles; a parked one is hidden and inert.
+ */
+function StageLayer({ stage, live }: { stage: PaneState; live: boolean }) {
+  const { panes, tree, focusedPane } = stage;
+  const solo = isSolo(stage);
   const rects = paneRects(tree);
-  const whole: Rect = { x: 0, y: 0, w: 1, h: 1 };
   // A pane that lost its last tab stays where it was while it fades out.
   const [drawn, gone] = useLeaving(panes);
   const last = useRef(new Map<string, Rect>());
-  for (const pane of panes) last.current.set(pane.id, rects[pane.id] ?? whole);
+  for (const pane of panes) last.current.set(pane.id, rects[pane.id] ?? WHOLE);
   useEffect(() => {
-    const live = new Set(drawn.map((entry) => entry.item.id));
-    for (const id of last.current.keys()) if (!live.has(id)) last.current.delete(id);
+    const kept = new Set(drawn.map((entry) => entry.item.id));
+    for (const id of last.current.keys()) if (!kept.has(id)) last.current.delete(id);
   }, [drawn]);
+
+  return (
+    <>
+      <div
+        className={live ? "st-panes" : "st-panes st-parked"}
+        inert={!live}
+        aria-hidden={!live || undefined}
+      >
+        {drawn.map(({ item: pane, leaving }) => (
+          <PaneView
+            key={pane.id}
+            pane={pane}
+            rect={last.current.get(pane.id) ?? WHOLE}
+            solo={solo && !leaving}
+            focused={live && focusedPane === pane.id}
+            multi={panes.length > 1}
+            live={live}
+            leaving={leaving}
+            onGone={gone}
+          />
+        ))}
+      </div>
+      {live ? (
+        <div className="st-handles">
+          {treeSplits(tree).map((split) => (
+            <SplitHandle key={split.id} split={split} />
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** `shown` is false while the welcome screen covers the stage: nothing in it is visible then. */
+export function Stage({ shown }: { shown: boolean }) {
+  const layout = useWorkspace((state) => state.layout);
+  const tree = useWorkspace((state) => state.tree);
+  const panes = useWorkspace((state) => state.panes);
+  const focusedPane = useWorkspace((state) => state.focusedPane);
+  const parked = useWorkspace((state) => state.parked);
+  // Without a repository there is one stage, and no workspace to name it by.
+  const selected = useWorkspace((state) => state.workspaceId) ?? "";
+
+  // The layers keep the order they first appeared in, so selecting another
+  // workspace moves nothing in the DOM (a moved frame would load again).
+  const order = useRef<string[]>([]);
+  const ids = [selected, ...Object.keys(parked).filter((id) => id !== selected)];
+  order.current = [
+    ...order.current.filter((id) => ids.includes(id)),
+    ...ids.filter((id) => !order.current.includes(id)),
+  ];
 
   // A drag does not outlive the stage.
   useEffect(() => abortTabDrag, []);
 
   return (
     <main className="st-stage" id="stage" inert={!shown} aria-hidden={!shown}>
-      <div className="st-panes">
-        {drawn.map(({ item: pane, leaving }) => (
-          <PaneView
-            key={pane.id}
-            pane={pane}
-            rect={last.current.get(pane.id) ?? whole}
-            solo={solo && !leaving}
-            leaving={leaving}
-            onGone={gone}
-          />
-        ))}
-      </div>
-      <div className="st-handles">
-        {treeSplits(tree).map((split) => (
-          <SplitHandle key={split.id} split={split} />
-        ))}
-      </div>
+      {order.current.map((id) => {
+        const stage = id === selected ? { layout, tree, panes, focusedPane } : parked[id];
+        return stage ? <StageLayer key={id} stage={stage} live={id === selected} /> : null;
+      })}
       <div className="st-drop" aria-hidden="true" />
       <TabViews shown={shown} />
     </main>

@@ -34,6 +34,7 @@ import {
   kindOfFeature,
   type LayoutPreset,
   moveTab,
+  nameTab,
   type OpenOptions,
   openTab,
   type Pane,
@@ -121,6 +122,14 @@ export interface WorkspaceState extends PaneState {
   workspaces: Workspace[];
   /** Id of the selected workspace, or null without a repository. */
   workspaceId: string | null;
+  /**
+   * The stages of the open repository's other workspaces, by workspace id:
+   * each workspace has its own panes, tabs and layout. `layout`, `tree`,
+   * `panes` and `focusedPane` are the selected workspace's; selecting another
+   * one parks them here and takes that one's out (a workspace with nothing
+   * open starts with one agent tab). Their views stay mounted, hidden.
+   */
+  parked: Record<string, PaneState>;
   trayTab: TrayTab;
   /**
    * The Environment tray as the person left it: open (true) or pushed away
@@ -135,9 +144,10 @@ export interface WorkspaceState extends PaneState {
   trayMenuOpen: boolean;
   /**
    * The tabs closed in this window, the last one closed last, each with the
-   * id of the repository it was open in. Not remembered across launches.
+   * ids of the repository and the workspace it was open in. Not remembered
+   * across launches.
    */
-  closedTabs: (ClosedTab & { repo: string | null })[];
+  closedTabs: (ClosedTab & { repo: string | null; ws: string | null })[];
 
   /**
    * Opens a known repository (by id): in the workspace last selected there
@@ -185,7 +195,7 @@ export interface WorkspaceState extends PaneState {
   closeOtherTabs: (paneId: string, tabId: string) => void;
   /** Closes every tab of every pane, through `closeTab`: what is left is one agent tab, and what a guard kept. */
   closeAllTabs: () => void;
-  /** Brings back the tab closed last in the open repository (see `reopenTab` in `model.ts`). */
+  /** Brings back the tab closed last in the selected workspace (see `reopenTab` in `model.ts`). */
   reopenClosedTab: () => void;
   /** Shows the next (`1`) or previous (`-1`) tab of the focused pane, round and round. */
   cycleTab: (delta: 1 | -1) => void;
@@ -193,6 +203,11 @@ export interface WorkspaceState extends PaneState {
   cyclePane: (delta: 1 | -1) => void;
   /** A feature names one of its tabs, or points it at something else: `ref`, `title`, `sub`. */
   updateTab: (tabId: string, patch: TabPatch) => void;
+  /**
+   * Gives a tab the name the user typed, which then wins over the feature's
+   * `title` (`tabTitle`). Null or an empty name: back to the feature's name.
+   */
+  renameTab: (tabId: string, name: string | null) => void;
   activateTab: (paneId: string, tabId: string) => void;
   /**
    * Moves a tab to another pane or reorders it in its own. `index` counts the
@@ -258,7 +273,14 @@ export function setCloseGuard(kind: TabKind, guard: CloseGuard | null): void {
 
 const STORAGE_KEY = "workspace.layout";
 
-interface SavedRepo extends PaneState {
+/**
+ * What is remembered of a repository: a stage per workspace. Before stages
+ * were per workspace the repository's one stage was stored flat, as the
+ * `PaneState` fields; that is still read, as the stage of the workspace the
+ * repository is first shown in.
+ */
+interface SavedRepo extends Partial<PaneState> {
+  stages?: Record<string, PaneState>;
   trayTab?: TrayTab;
 }
 
@@ -333,19 +355,46 @@ function repoKey(repo: RepoRef): string {
   return `${daemonKey(getDaemon())}|${repo.path}`;
 }
 
-/** What was on screen the last time this repository was open, if anything. */
-function restore(repo: RepoRef): Pick<WorkspaceState, keyof PaneState | "trayTab"> | null {
+interface Restored {
+  /** The stage of the workspace being shown, when one was remembered. */
+  stage: PaneState | null;
+  /** The remembered stages of the repository's other workspaces. */
+  parked: Record<string, PaneState>;
+  trayTab: TrayTab;
+}
+
+/**
+ * What was open the last time this repository was: the stage of each of its
+ * workspaces, `workspaceId` being the one about to be shown. Null: nothing.
+ */
+function restore(repo: RepoRef, workspaceId: string): Restored | null {
   if (windowRole() !== "main") return null;
   const saved = load().repos[repoKey(repo)];
-  const clean = sanitizePanes(saved);
-  if (!clean) return null;
-  // A draft does not outlive the window: a tab that was pinned to one follows the selection.
-  const panes: PaneState = clean.panes.some((pane) => pane.tabs.some((tab) => isDraftId(tab.ws)))
-    ? { ...clean, panes: clean.panes.map((pane) => retarget(pane, isDraftId, null)) }
-    : clean;
+  if (!saved || typeof saved !== "object") return null;
+  const raw: [string, unknown][] =
+    saved.stages && typeof saved.stages === "object"
+      ? Object.entries(saved.stages)
+      : [[workspaceId, saved]];
+  const stages: Record<string, PaneState> = {};
+  const seen = new Set<string>();
+  for (const [id, value] of raw) {
+    // A draft does not outlive the window, and neither does what was open in it.
+    if (isDraftId(id)) continue;
+    const clean = sanitizePanes(value);
+    if (!clean) continue;
+    // One tab, one view: an id two stages claim is the first one's.
+    const ids = clean.panes.flatMap((pane) => [pane.id, ...pane.tabs.map((tab) => tab.id)]);
+    if (ids.some((other) => seen.has(other))) continue;
+    for (const other of ids) seen.add(other);
+    // A tab that was pinned to a draft follows the selection.
+    stages[id] = { ...clean, panes: clean.panes.map((pane) => retarget(pane, isDraftId, null)) };
+  }
+  if (Object.keys(stages).length === 0) return null;
+  const { [workspaceId]: stage, ...parked } = stages;
   return {
-    ...panes,
-    trayTab: typeof saved?.trayTab === "string" ? saved.trayTab : "files",
+    stage: stage ?? null,
+    parked,
+    trayTab: typeof saved.trayTab === "string" ? saved.trayTab : "files",
   };
 }
 
@@ -588,6 +637,63 @@ const paneStateOf = (state: PaneState): PaneState => ({
   focusedPane: state.focusedPane,
 });
 
+type Stages = Pick<WorkspaceState, keyof PaneState | "parked" | "workspaceId">;
+
+/** Every stage of the open repository: the shown one first, then the parked ones. */
+function stagesOf(state: Stages): { ws: string | null; stage: PaneState }[] {
+  return [
+    { ws: state.workspaceId, stage: paneStateOf(state) },
+    ...Object.entries(state.parked).map(([ws, stage]) => ({ ws, stage })),
+  ];
+}
+
+/**
+ * The change that selects another workspace of the same repository: the
+ * stage on screen is parked under the workspace it belongs to (`keep` false:
+ * that workspace is gone, and its stage with it), and the next one's comes
+ * out, or the stage a workspace starts with: one agent tab. One change, so
+ * nothing ever sees one workspace selected with another's tabs.
+ */
+function swapStage(
+  state: Stages,
+  next: string,
+  keep = true,
+): Partial<Pick<WorkspaceState, keyof PaneState | "parked" | "workspaceId">> {
+  if (state.workspaceId === next) return {};
+  const parked = { ...state.parked };
+  if (keep && state.workspaceId !== null) parked[state.workspaceId] = paneStateOf(state);
+  const stage = parked[next];
+  delete parked[next];
+  return { workspaceId: next, parked, ...(stage ?? initialPanes()) };
+}
+
+/** `retarget` over every stage. What nothing changed in keeps its identity. */
+function retargetStages(
+  state: Pick<WorkspaceState, "panes" | "parked">,
+  from: (ws: string) => boolean,
+  to: string | null,
+): Pick<WorkspaceState, "panes" | "parked"> {
+  const each = (panes: Pane[]): Pane[] => {
+    const next = panes.map((pane) => retarget(pane, from, to));
+    return next.some((pane, index) => pane !== panes[index]) ? next : panes;
+  };
+  let parked = state.parked;
+  for (const [ws, stage] of Object.entries(state.parked)) {
+    const panes = each(stage.panes);
+    if (panes !== stage.panes) parked = { ...parked, [ws]: { ...stage, panes } };
+  }
+  return { panes: each(state.panes), parked };
+}
+
+function withoutStage(
+  parked: Record<string, PaneState>,
+  workspaceId: string,
+): Record<string, PaneState> {
+  if (!(workspaceId in parked)) return parked;
+  const { [workspaceId]: _gone, ...rest } = parked;
+  return rest;
+}
+
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   /** Applies a pure change from `model.ts`. */
   const change = (apply: (state: PaneState) => PaneState) => {
@@ -596,6 +702,26 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     if (after !== before) set(paneStateOf(after));
   };
 
+  /**
+   * Applies a pure change to the stage that `holds` what it is about: the
+   * shown one, else a parked one (a hidden terminal still names its tab).
+   */
+  const changeIn = (
+    holds: (stage: PaneState) => boolean,
+    apply: (state: PaneState) => PaneState,
+  ) => {
+    const state = get();
+    if (holds(state)) return change(apply);
+    for (const [ws, stage] of Object.entries(state.parked)) {
+      if (!holds(stage)) continue;
+      const after = apply(stage);
+      if (after !== stage) set({ parked: { ...state.parked, [ws]: after } });
+      return;
+    }
+  };
+  const holdsTab = (tabId: string) => (stage: PaneState) =>
+    findTab(stage, (tab) => tab.id === tabId) !== undefined;
+
   return {
     repo: null,
     repos: [],
@@ -603,6 +729,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     sidebarOpen: load().sidebarOpen ?? true,
     workspaces: [],
     workspaceId: null,
+    parked: {},
     trayTab: "files",
     trayOpen: load().trayOpen ?? null,
     trayMenuOpen: false,
@@ -638,7 +765,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!workspace) return;
       // Said first: a draft shares its path with the main worktree, so the
       // path alone does not say which of the two is meant.
-      if (workspace.draft || isDraftId(get().workspaceId)) set({ workspaceId: workspace.id });
+      if (workspace.draft || isDraftId(get().workspaceId)) set(swapStage(get(), workspace.id));
       useShell.getState().setActiveWorktree(workspace.path);
       followWorktree(workspace.path);
     },
@@ -653,7 +780,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       drafts = [...drafts, { id, repo: repo.id, base: base.path, chats: [] }];
       set({ workspaces: shownWorkspaces(entry) });
       get().selectWorkspace(id);
-      // The agent tab that follows the selection: in a draft it is an empty chat.
+      // The agent tab its stage starts with follows the selection: in a draft it is an empty chat.
       get().openTab("agent");
       return id;
     },
@@ -670,12 +797,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!draft) return;
       const selected = get().workspaceId === draftId;
       drafts = drafts.filter((candidate) => candidate !== draft);
-      set({ panes: get().panes.map((pane) => retarget(pane, (ws) => ws === draftId, null)) });
-      refreshWorkspaces();
-      if (!selected) return;
+      // What was open in the draft goes with it.
+      const kept = retargetStages(get(), (ws) => ws === draftId, null);
+      if (!selected) {
+        set({ panes: kept.panes, parked: withoutStage(kept.parked, draftId) });
+        refreshWorkspaces();
+        return;
+      }
       const known = openSet().find((candidate) => samePath(candidate.path, get().repo?.path ?? ""));
       const landing = (known ? landingOf(known, null) : null) ?? draft.base;
-      set({ workspaceId: landing });
+      set(swapStage({ ...get(), parked: kept.parked }, landing, false));
+      refreshWorkspaces();
       useShell.getState().setActiveWorktree(landing);
       followWorktree(landing);
     },
@@ -688,8 +820,27 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const selected = get().workspaceId === draftId;
       drafts = drafts.filter((candidate) => candidate !== draft);
       became.set(draftId, id);
+      // The draft's stage is the new workspace's: on screen it stays, parked it
+      // moves. (Unless that workspace is already the one on screen.)
+      const moved = retargetStages(get(), (ws) => ws === draftId, id);
+      let parked = moved.parked;
+      const stage = parked[draftId];
+      if (selected) parked = withoutStage(parked, id);
+      else if (stage) {
+        parked = withoutStage(parked, draftId);
+        if (get().workspaceId !== id) parked = { ...parked, [id]: stage };
+      }
+      const closedTabs = get().closedTabs;
       set({
-        panes: get().panes.map((pane) => retarget(pane, (ws) => ws === draftId, id)),
+        panes: moved.panes,
+        parked,
+        ...(closedTabs.some((closed) => closed.ws === draftId)
+          ? {
+              closedTabs: closedTabs.map((closed) =>
+                closed.ws === draftId ? { ...closed, ws: id } : closed,
+              ),
+            }
+          : {}),
         // The same change as the row's: a tab never sees the draft gone and nothing in its place.
         ...(get().repo?.id === entry.repo.id ? { workspaces: shownWorkspaces(entry) } : {}),
         ...(selected ? { workspaceId: id } : {}),
@@ -713,18 +864,25 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     openTab: (kind, options) => change((state) => openTab(state, kind, options)),
     closeTab: (paneId, tabId, force = false) => {
+      // The tab may be in a parked stage: another workspace's row or command closed it.
+      const holds = (stage: PaneState) =>
+        stage.panes.some(
+          (pane) => pane.id === paneId && pane.tabs.some((candidate) => candidate.id === tabId),
+        );
+      const home = stagesOf(get()).find(({ stage }) => holds(stage));
+      if (!home) return;
       if (!force) {
-        const tab = get()
-          .panes.find((pane) => pane.id === paneId)
-          ?.tabs.find((candidate) => candidate.id === tabId);
+        const tab = findTab(home.stage, (candidate) => candidate.id === tabId)?.tab;
         const guard = tab && closeGuards.get(tab.kind);
         if (tab && guard && !guard(tab, paneId)) return;
       }
-      const closed = closedTabOf(get(), paneId, tabId);
-      change((state) => closeTab(state, paneId, tabId));
-      if (closed && !findTab(get(), (candidate) => candidate.id === tabId)) {
+      const closed = closedTabOf(home.stage, paneId, tabId);
+      changeIn(holds, (state) => closeTab(state, paneId, tabId));
+      if (closed && !findTabAnywhere(get(), (candidate) => candidate.id === tabId)) {
         const repo = get().repo?.id ?? null;
-        set({ closedTabs: [...get().closedTabs, { ...closed, repo }].slice(-CLOSED_MAX) });
+        set({
+          closedTabs: [...get().closedTabs, { ...closed, repo, ws: home.ws }].slice(-CLOSED_MAX),
+        });
       }
     },
     closeOtherTabs: (paneId, tabId) => {
@@ -739,31 +897,30 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
     reopenClosedTab: () => {
       const repo = get().repo?.id ?? null;
+      const ws = get().workspaceId;
       const closedTabs = get().closedTabs;
-      const closed = [...closedTabs].reverse().find((candidate) => candidate.repo === repo);
+      const closed = [...closedTabs]
+        .reverse()
+        .find((candidate) => candidate.repo === repo && candidate.ws === ws);
       if (!closed) return;
       set({ closedTabs: closedTabs.filter((candidate) => candidate !== closed) });
       change((state) => reopenTab(state, closed));
     },
     cycleTab: (delta) => change((state) => cycleTab(state, delta)),
     cyclePane: (delta) => change((state) => cyclePane(state, delta)),
-    updateTab: (tabId, patch) => change((state) => patchTab(state, tabId, patch)),
+    updateTab: (tabId, patch) =>
+      changeIn(holdsTab(tabId), (state) => patchTab(state, tabId, patch)),
+    renameTab: (tabId, name) => changeIn(holdsTab(tabId), (state) => nameTab(state, tabId, name)),
     activateTab: (paneId, tabId) => change((state) => activateTab(state, paneId, tabId)),
     moveTab: (tabId, toPaneId, index) => change((state) => moveTab(state, tabId, toPaneId, index)),
     splitPane: (targetPaneId, side, tabId) =>
       change((state) => splitPane(state, targetPaneId, side, tabId)),
     setSplitRatio: (splitId, ratio) => change((state) => setSplitRatio(state, splitId, ratio)),
-    setTabDirty: (tabId, dirty) => change((state) => setTabDirty(state, tabId, dirty)),
+    setTabDirty: (tabId, dirty) =>
+      changeIn(holdsTab(tabId), (state) => setTabDirty(state, tabId, dirty)),
     focusPane: (paneId) => change((state) => focusPane(state, paneId)),
     setLayout: (layout) =>
-      change((state) =>
-        setLayout(state, layout, {
-          workspaces: get()
-            .workspaces.filter((workspace) => !workspace.draft)
-            .map((workspace) => workspace.id),
-          workspaceId: get().workspaceId,
-        }),
-      ),
+      change((state) => setLayout(state, layout, { workspaceId: get().workspaceId })),
     setTrayTab: (trayTab) => set({ trayTab }),
     setTrayMenuOpen: (trayMenuOpen) => {
       if (get().trayMenuOpen !== trayMenuOpen) set({ trayMenuOpen });
@@ -841,6 +998,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
       followWorktree(useShell.getState().activeWorktree);
       refreshWorkspaces();
+      // A list from before the selection cannot say a worktree is gone.
+      if (nextEntries && fresh) pruneParked();
     },
     syncChats: (nextChats) => {
       const since: Record<string, number> = {};
@@ -1031,6 +1190,21 @@ export function leaveRepo(path: string, worktrees: string[] = []): void {
   }
 }
 
+/** Drops the parked stages of workspaces the open repository no longer has. */
+function pruneParked(): void {
+  const { repo, parked } = useWorkspace.getState();
+  if (!repo || repo.provisional) return;
+  const entry = entries.find((candidate) => candidate.repo.id === repo.id);
+  if (!entry || entry.error !== null) return;
+  const listed = shownWorkspaces(entry);
+  const kept = Object.fromEntries(
+    Object.entries(parked).filter(([id]) => listed.some((workspace) => workspace.id === id)),
+  );
+  if (Object.keys(kept).length !== Object.keys(parked).length) {
+    useWorkspace.setState({ parked: kept });
+  }
+}
+
 /** Recomputes the open repository's workspaces from what the daemon last said. */
 function refreshWorkspaces(): void {
   const { repo, workspaces } = useWorkspace.getState();
@@ -1050,7 +1224,7 @@ function followWorktree(path: string | null): void {
   const state = useWorkspace.getState();
   if (path === null) {
     if (state.repo !== null)
-      useWorkspace.setState({ repo: null, workspaces: [], workspaceId: null });
+      useWorkspace.setState({ repo: null, workspaces: [], workspaceId: null, parked: {} });
     return;
   }
   // A selected draft stands on the main worktree's path: that path is the
@@ -1063,23 +1237,27 @@ function followWorktree(path: string | null): void {
     const workspaceId = workspaces.find((workspace) => samePath(workspace.id, path))?.id ?? path;
     touch(entry.repo, workspaceId);
     if (state.repo?.id === entry.repo.id && !state.repo.provisional) {
-      if (state.workspaceId !== workspaceId) useWorkspace.setState({ workspaceId });
+      // Another workspace of the repository on screen: its own stage shows.
+      if (state.workspaceId !== workspaceId) useWorkspace.setState(swapStage(state, workspaceId));
       return;
     }
     const repo: RepoRef = { ...entry.repo };
+    const saved = restore(repo, workspaceId);
     useWorkspace.setState({
       repo,
       workspaces,
       workspaceId,
+      parked: saved?.parked ?? {},
+      ...(saved ? { trayTab: saved.trayTab } : {}),
       // A provisional repository that turned out real keeps what is on screen
-      // unless this repository has a remembered layout.
-      ...(restore(repo) ?? (state.repo?.provisional ? {} : initialPanes())),
+      // unless a stage is remembered for this workspace.
+      ...(saved?.stage ?? (state.repo?.provisional ? {} : initialPanes())),
     });
     return;
   }
   const known = state.workspaces.find((workspace) => samePath(workspace.id, path));
   if (known) {
-    if (state.workspaceId !== known.id) useWorkspace.setState({ workspaceId: known.id });
+    if (state.workspaceId !== known.id) useWorkspace.setState(swapStage(state, known.id));
     return;
   }
   const name = baseName(path);
@@ -1087,6 +1265,7 @@ function followWorktree(path: string | null): void {
     repo: { id: `path:${path}`, name, path, provisional: true },
     workspaces: [{ id: path, branch: name, path, harness: null, status: "idle", main: true }],
     workspaceId: path,
+    parked: {},
     ...(state.repo === null ? {} : initialPanes()),
   });
 }
@@ -1127,10 +1306,10 @@ export const selectTrayHost = (state: WorkspaceState): Tab | undefined => {
   return state.panes[0]?.tabs.find((tab) => tab.kind === "agent" || tab.kind === "editor");
 };
 
-/** A tab closed in the open repository can be brought back. */
+/** A tab closed in the selected workspace can be brought back. */
 export const selectCanReopen = (state: WorkspaceState): boolean => {
   const repo = state.repo?.id ?? null;
-  return state.closedTabs.some((closed) => closed.repo === repo);
+  return state.closedTabs.some((closed) => closed.repo === repo && closed.ws === state.workspaceId);
 };
 
 /** The sidebar is drawn as the full tray, not the pill. */
@@ -1167,12 +1346,71 @@ export const useSelectedWorkspace = (): Workspace | undefined => useWorkspace(se
 /** How many workspaces need a person. */
 export const useAttentionCount = (): number => useWorkspace((state) => attention(state).length);
 
-/** The workspace an agent tab shows: its own if pinned, else the selected one. */
+/** The panes of every stage of the open repository: the shown ones first, then the parked. */
+export function everyPane(state: Stages): Pane[] {
+  const parked = Object.values(state.parked);
+  return parked.length === 0
+    ? state.panes
+    : [...state.panes, ...parked.flatMap((stage) => stage.panes)];
+}
+
+/**
+ * Every open tab of the open repository, in whichever workspace. This, not
+ * `panes`, says whether a tab is still open: selecting another workspace
+ * takes a tab off the screen, not away.
+ */
+export function everyTab(state: Stages): Tab[] {
+  return everyPane(state).flatMap((pane) => pane.tabs);
+}
+
+/** A tab in any stage, with its pane and the id of the workspace whose stage that is. */
+export function findTabAnywhere(
+  state: Stages,
+  match: (tab: Tab) => boolean,
+): { tab: Tab; pane: Pane; ws: string | null } | undefined {
+  for (const { ws, stage } of stagesOf(state)) {
+    const hit = findTab(stage, match);
+    if (hit) return { ...hit, ws };
+  }
+  return undefined;
+}
+
+/** Id of the workspace whose stage holds the tab. Null: no such tab (or no repository). */
+export function tabHome(state: Stages, tabId: string): string | null {
+  return findTabAnywhere(state, (tab) => tab.id === tabId)?.ws ?? null;
+}
+
+/** Shows a tab wherever it is: selects the workspace it lives in if another one is, then the tab. */
+export function showTab(tabId: string): boolean {
+  const hit = findTabAnywhere(useWorkspace.getState(), (tab) => tab.id === tabId);
+  if (!hit) return false;
+  if (hit.ws !== null && hit.ws !== useWorkspace.getState().workspaceId) {
+    useWorkspace.getState().selectWorkspace(hit.ws);
+  }
+  useWorkspace.getState().activateTab(hit.pane.id, tabId);
+  return useWorkspace.getState().panes.some((pane) => pane.id === hit.pane.id);
+}
+
+/**
+ * The workspace a tab is in: the one an agent tab is pinned to, else the one
+ * whose stage holds the tab, which is the selected one for a tab on screen.
+ * A view stays mounted while its workspace is not selected, so it asks this
+ * (with its `tab`, `id` included), not for the selected workspace.
+ */
 export function tabWorkspace(
-  state: Pick<WorkspaceState, "workspaces" | "workspaceId">,
-  tab: { ws?: string | null },
+  state: Pick<WorkspaceState, "workspaces" | "workspaceId"> & {
+    parked?: Record<string, PaneState>;
+  },
+  tab: { id?: string; ws?: string | null },
 ): Workspace | undefined {
-  const id = tab.ws ?? state.workspaceId;
+  let home: string | undefined;
+  if (tab.ws == null && tab.id !== undefined && state.parked) {
+    const id = tab.id;
+    home = Object.keys(state.parked).find((ws) =>
+      state.parked?.[ws]?.panes.some((pane) => pane.tabs.some((other) => other.id === id)),
+    );
+  }
+  const id = tab.ws ?? home ?? state.workspaceId;
   const own = state.workspaces.find((workspace) => workspace.id === id);
   if (own || !isDraftId(tab.ws)) return own;
   // Pinned to a draft that is gone: the worktree it became, else the selected workspace.
@@ -1204,13 +1442,17 @@ useWorkspace.subscribe((state, previous) => {
     state.tree !== previous.tree ||
     state.panes !== previous.panes ||
     state.focusedPane !== previous.focusedPane ||
+    state.parked !== previous.parked ||
+    state.workspaceId !== previous.workspaceId ||
     state.trayTab !== previous.trayTab;
   if (!changed && repo === previous.repo) return;
   save((saved) => {
-    saved.repos[repoKey(repo)] = {
-      ...paneStateOf(state),
-      trayTab: state.trayTab,
-    };
+    // A stage per workspace. A draft's is this window's only.
+    const stages: Record<string, PaneState> = {};
+    for (const { ws, stage } of stagesOf(state)) {
+      if (ws !== null && !isDraftId(ws)) stages[ws] = stage;
+    }
+    saved.repos[repoKey(repo)] = { stages, trayTab: state.trayTab };
   });
 });
 
@@ -1287,6 +1529,7 @@ export function resetWorkspace(): void {
     sidebarOpen: true,
     workspaces: [],
     workspaceId: null,
+    parked: {},
     trayTab: "files",
     trayOpen: null,
     trayMenuOpen: false,
