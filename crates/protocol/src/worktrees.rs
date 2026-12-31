@@ -511,6 +511,7 @@ mod tests {
                     dirty: false,
                     shown: true,
                     workspace: Some("main:r1".into()),
+                    setup: None,
                 },
                 Worktree {
                     repo: "r1".into(),
@@ -525,6 +526,7 @@ mod tests {
                     dirty: false,
                     shown: false,
                     workspace: None,
+                    setup: None,
                 },
             ],
             error: None,

@@ -3081,6 +3081,8 @@ async fn the_setup_of_a_repository_says_what_would_be_copied_and_what_is_wrong()
 #[derive(Default)]
 struct FakeSpawner {
     started: std::sync::Mutex<Vec<(String, crate::SpawnRequest)>>,
+    /// Something else runs in the terminals there are.
+    taken: std::sync::atomic::AtomicBool,
 }
 
 impl FakeSpawner {
@@ -3108,6 +3110,9 @@ impl crate::Spawner for FakeSpawner {
     }
 
     fn respawn(&self, id: &str, request: crate::SpawnRequest) -> Result<()> {
+        if self.taken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::Invalid("still running".into()));
+        }
         let mut started = self.started.lock().unwrap();
         started.push((id.to_string(), request));
         Ok(())
@@ -3274,7 +3279,18 @@ async fn the_users_own_command_needs_no_approval_and_can_be_run_again() {
         .await
         .unwrap();
     assert_eq!(spawner.commands()[1].0, "t1");
+    // Not twice at once.
+    let twice = fx.service.run_setup(run_setup(&made.path, None)).await;
+    invalid(twice.unwrap_err());
+    assert_eq!(spawner.commands().len(), 2);
     assert_eq!(exits(&fx, "t1", 0).await.state, SetupState::Done);
+    // In another terminal when that one is used for something else.
+    spawner
+        .taken
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let moved = fx.service.run_setup(run_setup(&made.path, None)).await;
+    assert_eq!(moved.unwrap().terminal_id.as_deref(), Some("t3"));
+    assert_eq!(exits(&fx, "t3", 0).await.state, SetupState::Done);
     fx.service.dismiss_setup(&made.path).await.unwrap();
     assert_eq!(setup_of(&fx, &repo, &made.path).await, None);
 }

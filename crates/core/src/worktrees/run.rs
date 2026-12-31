@@ -222,11 +222,17 @@ impl Inner {
             .get(path)
             .filter(|run| run.id == identity(path))
             .map(|run| run.setup.clone());
+        if before
+            .as_ref()
+            .is_some_and(|run| run.state == SetupState::Running)
+        {
+            return Err(Error::Invalid("the setup is still running".into()));
+        }
         let mut setup = WorktreeSetup {
             state: SetupState::Running,
             command: found.command,
             source: found.source,
-            terminal_id: before.as_ref().and_then(|run| run.terminal_id.clone()),
+            terminal_id: before.and_then(|run| run.terminal_id),
             exit_code: None,
             error: None,
         };
@@ -236,9 +242,6 @@ impl Inner {
             SetupSource::Repository => self.setup.is_approved(&repo.id, &setup.command),
         };
         if !allowed {
-            if before.is_some_and(|run| run.state == SetupState::Running) {
-                return Err(Error::Invalid("the setup is still running".into()));
-            }
             setup.state = SetupState::Waiting;
             self.record(&mut runs, repo, path, setup.clone());
             return Ok(setup);
@@ -249,10 +252,13 @@ impl Inner {
             .get()
             .ok_or_else(|| Error::other("there is nothing to run the setup command in"))?;
         let request = request(repo, path, &setup.command);
-        // Again in the same terminal, which refuses while it still runs.
-        match &setup.terminal_id {
-            Some(id) => spawner.respawn(id, request)?,
-            None => setup.terminal_id = Some(spawner.spawn(request).await?),
+        // Again in the same terminal, unless something else runs there now.
+        let again = setup
+            .terminal_id
+            .as_ref()
+            .is_some_and(|id| spawner.respawn(id, request.clone()).is_ok());
+        if !again {
+            setup.terminal_id = Some(spawner.spawn(request).await?);
         }
         tracing::info!(worktree = %path, source = ?setup.source, "worktrees: setup command started");
         self.record(&mut runs, repo, path, setup.clone());

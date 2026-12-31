@@ -225,7 +225,8 @@ of the workspace says so, with **Show output** (its terminal) and, after a
 failure, **Run again**. A workspace that is not on screen gets a toast when
 its setup fails or waits. One that went well says nothing. **Run worktree
 setup** in the command palette, and the play button on a worktree's row in
-Settings, run it at any time, in the same terminal.
+Settings, run it at any time, in the same terminal unless something else runs
+there by now.
 
 How it stands is `setup` on the `Worktree`, kept in
 `<data_dir>/worktrees/runs.json`. One that was running when the daemon stopped
@@ -309,7 +310,7 @@ type WorktreeSetup = {
   state: "waiting" | "running" | "done" | "failed"; // waiting: for approval
   command: string;             // what runs, ran, or waits
   source: "settings" | "repository";
-  terminal_id: string | null;  // kept when it is run again
+  terminal_id: string | null;  // usually kept when it is run again
   exit_code: number | null;    // null unless it ended by itself
   error: string | null;        // why it could not be started
 };
