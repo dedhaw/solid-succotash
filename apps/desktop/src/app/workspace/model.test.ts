@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   activateTab,
   activeTab,
+  adoptTabs,
   closedTabOf,
   closeTab,
   cyclePane,
@@ -26,6 +27,7 @@ import {
   setSplitRatio,
   setTabDirty,
   splitPane,
+  stageOfTabs,
   TAB_KINDS,
   tabTitle,
   treePanes,
@@ -528,5 +530,143 @@ describe("a tab's name", () => {
       expect(tabTitle(cleared.panes[0]?.tabs[1] ?? {})).toBe("zsh");
     }
     expect(nameTab(state, "nope", "x")).toBe(state);
+  });
+});
+
+describe("an id that is not there any more", () => {
+  // A pane or tab can close between a press and what it does: nothing may change.
+  it("changes nothing, whatever is asked of it", () => {
+    const state = setLayout(initialPanes(), "cols2");
+    const pane = state.panes[0]?.id ?? "";
+    const tab = state.panes[0]?.tabs[0]?.id ?? "";
+    expect(patchTab(state, "gone", { title: "x" })).toBe(state);
+    expect(nameTab(state, "gone", "x")).toBe(state);
+    expect(setTabDirty(state, "gone", true)).toBe(state);
+    expect(closeTab(state, "gone", tab)).toBe(state);
+    expect(closeTab(state, pane, "gone")).toBe(state);
+    expect(moveTab(state, "gone", pane)).toBe(state);
+    expect(moveTab(state, tab, "gone")).toBe(state);
+    expect(splitPane(state, "gone", "left", tab)).toBe(state);
+    expect(setSplitRatio(state, "gone", 0.3)).toBe(state);
+    expect(closedTabOf(state, "gone", tab)).toBeNull();
+    expect(closedTabOf(state, pane, "gone")).toBeNull();
+  });
+});
+
+describe("tabs that come from another stage", () => {
+  it("go last in the focused pane and leave the tab in front there", () => {
+    const state = openTab(initialPanes(), "editor", { ref: "a.ts" });
+    const front = focusedTab(state)?.id;
+    const next = adoptTabs(state, [{ id: "moved", kind: "term", ref: "t1" }]);
+    expect(kinds(next)).toEqual([["agent", "editor", "term"]]);
+    expect(focusedTab(next)?.id).toBe(front);
+    expect(adoptTabs(state, [])).toBe(state);
+  });
+
+  it("make a stage of their own with the first in front, and none without tabs", () => {
+    const stage = stageOfTabs([
+      { id: "a", kind: "term" },
+      { id: "b", kind: "browser" },
+    ]);
+    expect(stage?.panes).toHaveLength(1);
+    expect(stage && focusedTab(stage)?.id).toBe("a");
+    expect(stage && treePanes(stage.tree)).toEqual([stage?.focusedPane]);
+    expect(stageOfTabs([])).toBeNull();
+  });
+});
+
+describe("damaged stored state", () => {
+  const pane = (id: string) => ({
+    id,
+    active: `${id}-tab`,
+    tabs: [{ id: `${id}-tab`, kind: "term", ref: id }],
+  });
+  const leaf = (id: string) => ({ type: "pane", id });
+
+  it("keeps the panes and tabs that can be read beside ones that cannot", () => {
+    const read = sanitizePanes({
+      focusedPane: 4,
+      panes: [
+        null,
+        { id: 3, tabs: [] },
+        { id: "no-tabs" },
+        {
+          id: "p1",
+          active: "t1",
+          tabs: [null, { id: 9, kind: "term" }, { id: "t1", kind: "draw" }],
+        },
+        // The same pane id twice: the second would be drawn on top of the first.
+        { id: "p1", active: "t2", tabs: [{ id: "t2", kind: "term" }] },
+      ],
+    });
+    expect(read).toEqual({
+      layout: "single",
+      tree: { type: "pane", id: "p1" },
+      focusedPane: "p1",
+      panes: [{ id: "p1", active: "t1", tabs: [{ id: "t1", kind: "draw" }] }],
+    });
+  });
+
+  it("rebuilds a tree with a node it cannot read, or a pane in two places", () => {
+    const panes = [pane("p1"), pane("p2")];
+    const split = (over: object) => ({
+      type: "split",
+      id: "s1",
+      dir: "col",
+      ratio: 0.3,
+      a: leaf("p1"),
+      b: leaf("p2"),
+      ...over,
+    });
+    for (const tree of [
+      split({ dir: "diagonal" }),
+      split({ type: "tabs" }),
+      split({ a: null }),
+      split({ b: leaf("p1") }),
+      leaf("p1"),
+    ]) {
+      const read = sanitizePanes({ layout: "custom", focusedPane: "p2", panes, tree });
+      expect(read?.tree).toMatchObject({ dir: "row", ratio: 0.5, a: leaf("p1"), b: leaf("p2") });
+      // What was open and focused is not lost with the arrangement.
+      expect(read?.panes).toEqual(panes);
+      expect(read?.focusedPane).toBe("p2");
+    }
+  });
+
+  it("repairs a split with no id and a share that is not a number", () => {
+    const read = sanitizePanes({
+      layout: "someday",
+      focusedPane: "p1",
+      panes: [pane("p1"), pane("p2")],
+      tree: { type: "split", dir: "col", ratio: "wide", a: leaf("p1"), b: leaf("p2") },
+    });
+    expect(read?.layout).toBe("custom");
+    expect(read?.tree).toMatchObject({ dir: "col", ratio: 0.5 });
+    // The divider needs an id to be dragged by.
+    const id = read ? (treeSplits(read.tree)[0]?.id ?? "") : "";
+    expect(id).not.toBe("");
+    expect(read && treeSplits(setSplitRatio(read, id, 0.7).tree)[0]?.ratio).toBe(0.7);
+  });
+
+  it("loses no tab when more panes than any preset holds have no usable tree", () => {
+    const ids = ["p1", "p2", "p3", "p4", "p5", "p6"];
+    const read = sanitizePanes({ focusedPane: "p6", panes: ids.map(pane), tree: null });
+    expect(read?.panes).toHaveLength(4);
+    expect(read?.panes.flatMap((each) => each.tabs.map((tab) => tab.ref)).sort()).toEqual(ids);
+    expect(read && treePanes(read.tree)).toHaveLength(4);
+    // The focused pane was merged away: another one that exists has the keyboard.
+    expect(read?.panes.map((each) => each.id)).toContain(read?.focusedPane);
+  });
+});
+
+describe("a stage whose ids do not agree", () => {
+  it("shows the first tab and acts on the first pane", () => {
+    const state = openTab(initialPanes(), "term");
+    const pane = state.panes[0];
+    if (!pane) throw new Error("no pane");
+    const stale = { ...state, focusedPane: "gone", panes: [{ ...pane, active: "gone" }] };
+    expect(focusedTab(stale)?.kind).toBe("agent");
+    expect(focusedTab(cycleTab(stale, 1))?.kind).toBe("term");
+    expect(kinds(openTab(stale, "draw"))).toEqual([["agent", "term", "draw"]]);
   });
 });
