@@ -39,8 +39,8 @@ The app never reads, copies, stores, logs or sends a provider's credentials.
   (some carry account details), and nothing is passed to the CLI but the
   messages you type and your answers to its permission requests.
 - **Listing models** runs the provider's own command for it (never its status
-  command). Its output is read for each model's id, name and description and
-  for nothing else, then dropped: it is not stored, and not logged, also not
+  command). Its output is read for each model's id, name, description and
+  effort levels and for nothing else, then dropped: it is not stored, and not logged, also not
   when it cannot be read (the log then names the provider and no more). Claude
   Code's answer has an `account` object beside its models; that part is
   skipped as the line is parsed and is never held.
@@ -66,13 +66,17 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       chat: true when the provider can run as a chat (POST /chats)
       images: true when a chat message to it can carry pictures
 
-    ProviderModels { provider, name, chat, default_label, models }
+    ProviderModels { provider, name, chat, default_label, models, default_effort_levels? }
       provider, name, chat: the Provider's id, name and chat
       default_label: name of the model the CLI uses when none is asked for
                      ("Opus 5.5"); null when it does not say
       models: AgentModel[]; empty when the CLI gave no list
-    AgentModel { id, name, description }
+      default_effort_levels: the effort levels of the CLI's default model; absent
+                     when it has none or the CLI does not say
+    AgentModel { id, name, description, effort_levels? }
       id: what follows the CLI's model flag, verbatim
+      effort_levels: how hard it can be told to think, least first, in the CLI's
+                     words ("low", "xhigh"); absent when it has no levels
       name: the id again when the CLI gives no name; description: null when it gives none
 
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home }
@@ -358,7 +362,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, effort?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
@@ -366,7 +370,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
+| `POST /chats/{id}/effort` | `{ effort }` (a string, or null) | Changes how hard the agent thinks | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
+| `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
 | `POST /chats/{id}/shell` | `{ command }` | Runs a shell command for the person, see [Shell commands](#shell-commands) | `201` and the `shell` item |
 | `POST /chats/{id}/shell/{item_id}/stop` | | Ends that command and everything it started | `204` |
@@ -551,6 +557,32 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   what it was and a `session` event says so; nothing is added to the
   transcript. For Claude Code this is a `set_model` control request. A
   restored chat is started again with its `requested_model`.
+- `effort` is a level of the chat's model (`effort_levels`), at the start or
+  with `POST /effort`: `{ "effort": "low" }`, or `{ "effort": null }` for the
+  CLI's own default. It works like the model: the session's `effort` is the
+  one asked for (absent: the default), a live agent takes it from its next
+  request to the model on, also in the middle of a turn, an ended chat that is
+  `resumable` only keeps it, and a restored or continued chat is started with
+  it. `400 invalid` for a level the model does not have, for a provider
+  without levels, and in an ended chat that is not `resumable`. For a model
+  the CLI does not list, any level the CLI has is accepted.
+  The session's `effort_in_use` is what the agent says it works at, so the
+  default can be named; it is asked for after a chat's first turn and after
+  each change of effort or model.
+  When `POST /model` changes to a model without the chat's level, the effort
+  goes back to the default once the agent has taken the model, and a `notice`
+  in the transcript says so.
+  For Claude Code this is `--effort <level>` at the start and an
+  `apply_flag_settings` control request afterwards. Checked with Claude Code
+  2.1.352: the request changes `output_config.effort` of the next API request
+  (seen by a stand-in API), `null` goes back to the default, no settings file
+  is written, a level that does not exist is answered with `success` and
+  ignored (which is why the daemon checks it), `--resume` alone does not bring
+  the level back, and a level the model lacks becomes the nearest one it has,
+  or none. (`/effort low` as a message works too, "this session only", but
+  costs a turn.) Through a daemon: a change on a running chat, a turn after
+  it, a change to a model without levels, a restart, and a chat continued
+  after it was stopped.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
@@ -562,6 +594,83 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   out: starting the CLI runs the user's session-start hooks. Both parameters
   are required (`400 invalid` without them); an unknown provider or path is
   an empty list. See [Slash commands](#slash-commands).
+
+### Forking and rewinding
+
+`POST /chats/{id}/fork` makes a new chat out of this one, which is never
+changed: `{}` copies all of it (a fork), `{ "before_item": "i7" }` copies
+what came before that message (a rewind; `i7` has to be a `user` item). The
+copy has the same worktree, `home`, `mode`, `requested_model` and other
+settings, the transcript items under the same ids, the title with a mark no
+other chat has ("Fix it (copy)", "Fix it (copy 2)", "Fix it (rewound)"), and
+`forked_from`. Its `spawned` is empty (a worktree is listed with the chat
+that made it) and its cost starts at nothing.
+
+- **No agent is started.** The copy is an ended chat that is `resumable`
+  (`idle`, `running: false`); its first message starts the CLI on a copy of
+  the provider's conversation (Claude Code: `--resume <the source's id>
+  --fork-session --resume-session-at <message id>`). From then on it has a
+  conversation id of its own and is resumed like any other chat. Where the
+  copy ends is fixed when it is made and kept in its file, so what is said
+  in the source afterwards, a restart of the daemon, or another copy of the
+  same chat changes nothing about it.
+- Pictures of the copied messages are shown from the same files as in the
+  source; they stay until the last chat that shows them is deleted.
+- A rewind to a chat's first message is an empty chat: its first message
+  starts a new conversation.
+- **Files are not touched.** The worktree stays as it is, also what the agent
+  did to it after the message gone back to.
+- **While a turn runs** (also one that waits for an answer) a fork has what
+  came before that turn, and a `notice` item that says so; the source goes on. In a chat's first turn
+  there is nothing to copy: `400 invalid`. A rewind works at any time.
+- **Sub-agents and background commands** that still run belong to the
+  source. In the copy they are `stopped`, and its agent is told with the
+  first message not to wait for them.
+- **What the agent still had to be told** (to make a worktree, or that the
+  work was given one) goes with the copy. A rewound chat whose `home` is
+  another worktree than it started in is told of it again.
+- `rewindable_from` on the session names the first `user` item that can be
+  gone back to; every later one can be too. To go back the daemon needs the
+  provider's id of the message before, which it keeps for each `user` item.
+  In a chat saved before it did, what was said until then can only be
+  copied whole (`400 invalid` for a rewind). Where such a chat ends is not
+  known either until its agent has said something more: a fork of it made
+  before that starts its agent at once, to take the copy before the source
+  goes on.
+- `can_fork` is missing for a provider that cannot copy a conversation, and
+  from an older daemon. `404 not_found` for an unknown chat or item; `400
+  invalid`, with the reason, for an item that is not a `user` item, a chat in
+  which nothing was said, one its CLI refused to resume, and one whose
+  worktree or CLI is gone.
+- If the CLI has lost the source's conversation when the copy first starts,
+  the copy ends with the CLI's error, as a resume that fails does.
+
+Checked with Claude Code 2.1.352, by hand and through a daemon (each chat was
+asked which words it had been told):
+
+- `--resume X --fork-session` answers under a new `session_id` and leaves the
+  file of X byte for byte as it was. The conversation is read when the CLI
+  starts, not with the first message.
+- `--resume-session-at <uuid>` is not in `claude --help`. It cuts the copy
+  after the message of that `uuid`, that message included. Every `assistant`
+  and `user` line on stdout has a `uuid` (`--replay-user-messages` is not
+  needed: the copy ends with the message *before* the person's). It worked
+  for an answer, a tool call without its result, a turn that was
+  interrupted, a slash command's answer, a turn that a background command
+  started, and for messages from before a `/compact` and, by the earlier
+  `session_id`, a `/clear`. A copy keeps the uuids, so it can be copied
+  again at any of them. An unknown one ends the CLI with exit code 1 and "No
+  message found with message.uuid of: …".
+- `total_cost_usd` of a copy goes on from the source's when the source's
+  process has ended, and starts at nothing while it is alive. The daemon
+  takes what the first turn did not cost itself (`total_cost_usd` less
+  `model_usage_since_last_result`) for the source's and leaves it out.
+- The CLI can also put files back (a `rewind_files` control request with the
+  uuid of a `user` line, started with
+  `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1`). It is not used, because it
+  is not safe here: it put back the files the agent had changed with `Edit`
+  and `Write`, deleted the one it had made, left the one a shell command
+  had made, and threw away a line a person had since added to one of them.
 
 ### Slash commands
 
@@ -637,6 +746,10 @@ wakes nobody: an ended chat that is `resumable` stays ended. The code is
   still runs is told with the first message after its end. What is not told
   yet is saved with the chat. After a restart a command that was running is
   `stopped`, with what it had printed, and the agent is told so.
+- **In a copy** of the chat (a fork or a rewind) the agent is told again of
+  every command its conversation does not know: those that ended after the
+  last message in the copy. A command that still runs goes on in the source
+  only; the copy has it as `stopped`.
 - **A chat of commands only** has no conversation yet: carried on after a
   restart, or continued after a stop, its agent starts a new one.
 - **Who may**: the route is under `/api` with the daemon's token, exactly as
@@ -748,7 +861,12 @@ chat was last saved:
       activity?,       // ChatActivity: thinking or compacting, right now
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
-      other_mode?      // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      effort?,         // the effort level asked for; absent for the CLI's default
+      effort_in_use?,  // the level the agent says it works at
+      can_fork?,       // true: POST /chats/{id}/fork works for this provider
+      rewindable_from?, // id of the first user item the chat can be rewound to
+      forked_from?     // ChatForkedFrom: the chat this one is a copy of
     }
     PendingPermission { request_id, item_id, tool, kind, target, at_ms,
                         description?, detail?, suggestions? }  // as on the permission item
@@ -761,6 +879,8 @@ chat was last saved:
     RateLimit         { window, utilization, resets_at_ms, status }
       window: the provider's name, e.g. "five_hour", "seven_day"; utilization: 0 to 1, or null;
       status: the provider's word, e.g. "allowed", "allowed_warning", "rejected"
+    ChatForkedFrom    { id, title, rewound }
+      title: the source's when the copy was made; rewound: it ends before one of its messages
     SubagentSummary   { item_id, name, description, status }
     ChatCommand       { name, description, argument_hint, aliases }
       name, aliases: without the slash; argument_hint: e.g. "<model>", or null
@@ -798,7 +918,7 @@ works it out when the agent ends, when it starts, and each time
 gives the last answer. A daemon older than this field never sends it: read a
 missing `resumable` as false.
 
-The five fields marked `?` on the session are left out of the JSON when they
+The fields marked `?` on the session are left out of the JSON when they
 have nothing to say, and a daemon from before them never sends them:
 
 - `questions`: see the `question` item below. A question is not in
@@ -820,6 +940,8 @@ have nothing to say, and a daemon from before them never sends them:
   of the four it was in, which is no longer true, and `other_mode` names
   the real one in the provider's word. It goes away when the agent is in
   one of the four again (`POST /mode` gets it there).
+- `can_fork`, `rewindable_from` and `forked_from`: see
+  [Forking and rewinding](#forking-and-rewinding).
 
 Every item has `id` (unique within the session, never changes; an item is
 updated in place), `at_ms`, and `type` with these fields. A field marked `?`
@@ -1269,7 +1391,10 @@ What a Claude Code chat does and does not do:
 arguments that start the CLI as a chat and, with `resume_args(session_id)`,
 the ones added to carry an earlier conversation on in a new process (the
 default is `None`: that provider's chats end with the daemon; the id is what
-the codec reported as `Update::ProviderSession`). `ChatCodec` translates for one
+the codec reported as `Update::ProviderSession`). `fork_args(session_id, at)`
+gives the ones that start on a copy of a conversation instead, up to the
+message `at` (an id the codec reported as `Update::At`); the default `None`
+means its chats cannot be forked or rewound. `ChatCodec` translates for one
 session: `decode(line)` turns a line of the CLI's output into `Update`s
 (text, tool start and end, sub-agent, permission request, end of turn), and
 `user_message`, `interrupt` and `answer` produce the lines to write back
@@ -1548,6 +1673,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   opens the model menu, and with one picks the listed model whose id or name
   it is (or has in it), `default` being the harness's own; a name the list
   does not have is sent to the agent as it stands, for its CLI to take.
+  `/effort <level>` changes the effort where the model has levels (a word
+  that is not one of them goes to the agent, as does every `/effort` of a
+  model without),
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
   mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
   (also `/history`, `/chats`) opens the chat history and `/rename <title>`

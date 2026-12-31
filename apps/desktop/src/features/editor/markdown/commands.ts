@@ -98,16 +98,36 @@ function segments(state: EditorState, from: number, to: number): { from: number;
   return out;
 }
 
+/**
+ * How much of a code span is its fence, at each side: any number of backticks,
+ * and one space if both sides have it, as text that starts with a backtick needs.
+ */
+export function codeFence(span: string): number {
+  const ticks = /^`+/.exec(span)?.[0].length ?? 0;
+  const code = span.slice(ticks, -ticks);
+  return /^ [\s\S]* $/.test(code) && code.trim() ? ticks + 1 : ticks;
+}
+
+/** The marks that make `code` a code span: a fence its own backticks do not end. */
+export function codeMarks(code: string): [open: string, close: string] {
+  const longest = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  return /^`|`$/.test(code) ? [`${fence} `, ` ${fence}`] : [fence, fence];
+}
+
 export function toggleInline(mark: InlineMark): StateCommand {
   const name = NODE_OF[mark];
   const size = mark.length;
   return ({ state, dispatch }) => {
+    /** The length of a node's marks, at each side. */
+    const sizeOf = (node: { from: number; to: number }) =>
+      mark === "`" ? codeFence(state.sliceDoc(node.from, node.to)) : size;
     const spec = state.changeByRange((range) => {
       let { from, to } = range;
       if (range.empty) {
         const inside = around(state, from, from, (candidate) => candidate === name);
         // At the end of bold text: carry on without it.
-        if (inside && from === inside.to - size) {
+        if (inside && from === inside.to - sizeOf(inside)) {
           return { range: EditorSelection.cursor(inside.to) };
         }
         const opened =
@@ -134,8 +154,9 @@ export function toggleInline(mark: InlineMark): StateCommand {
       );
       const changes: ChangeSpec[] = [];
       const strip = (node: { from: number; to: number }) => {
-        changes.push({ from: node.from, to: node.from + size });
-        changes.push({ from: node.to - size, to: node.to });
+        const length = sizeOf(node);
+        changes.push({ from: node.from, to: node.from + length });
+        changes.push({ from: node.to - length, to: node.to });
       };
       if (covering.every((node) => node !== null)) {
         for (const at of new Set(covering.map((node) => node?.from))) {
@@ -158,7 +179,20 @@ export function toggleInline(mark: InlineMark): StateCommand {
           for (const node of inner) strip(node);
           const start = Math.min(part.from, ...inner.map((node) => node.from));
           const end = Math.max(part.to, ...inner.map((node) => node.to));
-          changes.push({ from: start, insert: mark }, { from: end, insert: mark });
+          let marks: [string, string] = [mark, mark];
+          if (mark === "`") {
+            // Without the fences of the code that is taken into it.
+            let code = "";
+            let at = start;
+            for (const node of inner) {
+              const fence = sizeOf(node);
+              code += state.sliceDoc(at, node.from);
+              code += state.sliceDoc(node.from + fence, node.to - fence);
+              at = node.to;
+            }
+            marks = codeMarks(code + state.sliceDoc(at, end));
+          }
+          changes.push({ from: start, insert: marks[0] }, { from: end, insert: marks[1] });
         });
       }
       const set = state.changes(changes);

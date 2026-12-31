@@ -279,12 +279,8 @@ async fn a_chat_that_waits_for_a_worktree_runs_in_the_main_one_and_says_so() {
     let request = StartChat {
         provider: "claude".into(),
         worktree: h.worktree(),
-        prompt: None,
-        title: None,
-        mode: None,
-        model: None,
         make_worktree: true,
-        images: Vec::new(),
+        ..StartChat::default()
     };
     let id = h.agents.chat.start(request).await.unwrap().id;
     let place = |item: ChatItem| match item.body {

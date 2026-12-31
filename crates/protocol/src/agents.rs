@@ -54,6 +54,10 @@ pub struct AgentModel {
     /// Human name. The id again when the CLI gives none.
     pub name: String,
     pub description: Option<String>,
+    /// How hard the model can be told to think, least first, in the CLI's
+    /// own words (`low`, `max`). Empty when it has no such levels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort_levels: Vec<String>,
 }
 
 /// One entry of `GET /api/agents/models`: a provider that is installed and
@@ -71,6 +75,10 @@ pub struct ProviderModels {
     pub default_label: Option<String>,
     /// Empty when the CLI gave no list.
     pub models: Vec<AgentModel>,
+    /// The effort levels of the model used when none is asked for. Empty
+    /// when it has none, or the CLI does not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_effort_levels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -835,6 +843,47 @@ pub struct ChatSession {
     /// show this instead. Absent while the agent is in a mode the app knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_mode: Option<String>,
+    /// The effort level that was asked for, at start or with
+    /// `POST /api/agents/chats/{id}/effort`. Absent: the CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The effort level the agent says it works at, which is how its default
+    /// is known. Absent until it has said so, or when the model has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_in_use: Option<String>,
+    /// True if the provider can copy a conversation, so that this chat can
+    /// be forked: `POST /api/agents/chats/{id}/fork`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_fork: bool,
+    /// Id of the first `user` item the chat can be rewound to; it can be to
+    /// every later one too. Absent if there is none: nothing was said yet,
+    /// or everything was said before the daemon kept what this takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewindable_from: Option<String>,
+    /// The chat this one is a copy of. Absent if it is not one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ChatForkedFrom>,
+}
+
+/// Where a chat was copied from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatForkedFrom {
+    /// The source's id. The source may have been removed since.
+    pub id: String,
+    /// The source's title when the copy was made.
+    pub title: String,
+    /// The copy ends before one of the source's messages.
+    #[serde(default)]
+    pub rewound: bool,
+}
+
+/// Body of `POST /api/agents/chats/{id}/fork`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkChat {
+    /// Id of a `user` item: the copy ends just before it. Absent: all of the
+    /// chat, or while a turn runs all that came before that turn.
+    #[serde(default)]
+    pub before_item: Option<String>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so
@@ -869,10 +918,21 @@ pub struct StartChat {
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
+    /// One of the model's `effort_levels`. Omit for the CLI's default.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// Pictures of the first message, as in [`SendChatMessage::images`].
     /// With pictures and no `prompt` they are the first message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ChatImageRef>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/effort`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetChatEffort {
+    /// Null or absent: back to the CLI's own default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// Body of `POST /api/agents/chats/{id}/model`.
@@ -1068,13 +1128,16 @@ mod tests {
                     id: "sonnet".into(),
                     name: "Sonnet 5.5".into(),
                     description: Some("Most efficient for simpler tasks".into()),
+                    effort_levels: vec!["low".into(), "high".into()],
                 },
                 AgentModel {
                     id: "ollama/qwen".into(),
                     name: "ollama/qwen".into(),
                     description: None,
+                    effort_levels: Vec::new(),
                 },
             ],
+            default_effort_levels: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&entry).unwrap(),
@@ -1085,7 +1148,8 @@ mod tests {
                 "default_label": "Opus 5.5",
                 "models": [
                     { "id": "sonnet", "name": "Sonnet 5.5",
-                      "description": "Most efficient for simpler tasks" },
+                      "description": "Most efficient for simpler tasks",
+                      "effort_levels": ["low", "high"] },
                     { "id": "ollama/qwen", "name": "ollama/qwen", "description": null },
                 ],
             })

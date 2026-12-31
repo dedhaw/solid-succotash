@@ -297,11 +297,7 @@ impl State {
     /// True if nothing was ever said in the chat: all it has is commands the
     /// person ran, so there is no conversation to pick up.
     pub(super) fn nothing_said(&self) -> bool {
-        self.first_item == 1
-            && self
-                .items
-                .iter()
-                .all(|item| matches!(item.body, ChatItemBody::Shell { .. }))
+        only_commands(self.first_item, &self.items)
     }
 
     /// Closes a command the last daemon was running when it went. What it
@@ -385,6 +381,57 @@ impl State {
         // What the agent has yet to be told is on disk with it.
         self.store.mark_now(&self.session.id);
     }
+}
+
+/// True for the items of a chat in which nothing was ever said.
+pub(super) fn only_commands(first_item: u64, items: &[ChatItem]) -> bool {
+    first_item == 1
+        && items
+            .iter()
+            .all(|item| matches!(item.body, ChatItemBody::Shell { .. }))
+}
+
+/// For a copy of a chat that has these `items`: the commands its agent has to
+/// be told of, which are those that ended after the last message in it. A
+/// message that is not in the copy may have told the source's agent of them.
+/// One that still runs stays the source's: in the copy it is `stopped`.
+pub(super) fn untold_in_copy(items: &mut [ChatItem]) -> Untold {
+    let said_at = items
+        .iter()
+        .rposition(|item| matches!(item.body, ChatItemBody::User { .. }));
+    let told_until = said_at.map(|index| items[index].at_ms);
+    let mut untold = Untold::default();
+    for (index, item) in items.iter_mut().enumerate() {
+        let ChatItemBody::Shell {
+            command,
+            cwd,
+            status,
+            exit_code,
+            output,
+            duration_ms,
+            ..
+        } = &mut item.body
+        else {
+            continue;
+        };
+        if *status == ToolStatus::Running {
+            *status = ToolStatus::Stopped;
+            continue;
+        }
+        // Begun before that message, it can still have ended after it.
+        let ended_at = item.at_ms.saturating_add(duration_ms.unwrap_or(0));
+        let after = said_at.is_none_or(|said_at| index > said_at);
+        if after || told_until.is_some_and(|told| ended_at > told) {
+            untold.add(Command {
+                command: command.clone(),
+                cwd: cwd.clone(),
+                status: *status,
+                exit_code: *exit_code,
+                output: output.clone(),
+            });
+        }
+    }
+    untold
 }
 
 fn validate_command(command: &str) -> Result<String> {

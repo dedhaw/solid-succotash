@@ -233,6 +233,31 @@ describe("inline marks", () => {
   it("takes the marks off on every line of the selection", () => {
     expect(edited("^**one**\n**two**^", toggleInline("**"))).toBe("one\ntwo");
   });
+  it.each([
+    ["`a^b`", "ab"],
+    ["x ``a^`b`` y", "x a`b y"],
+    ["^``a`b``^", "a`b"],
+    ["``^a`b^``", "a`b"],
+    ["`` `a^` ``", "`a`"],
+    ["```` a```b^c ````", "a```bc"],
+    ["` ^a`", " a"],
+  ])("takes the whole fence off the code in %j", (text, plain) => {
+    expect(edited(text, toggleInline("`"))).toBe(plain);
+  });
+  it.each([
+    ["^a`b^", "``a`b``"],
+    ["^`a^", "`` `a ``"],
+    ["^a``^", "``` a`` ```"],
+    ["^one ``a`b``^", "``one a`b``"],
+  ])("puts a fence around %j that its backticks do not end", (text, code) => {
+    expect(edited(text, toggleInline("`"))).toBe(code);
+  });
+  it("leaves code at its end, however long its fence", () => {
+    expect(run("``a`b^`` c", toggleInline("`"))).toEqual({ handled: true, text: "``a`b`` c" });
+  });
+  it("takes code partly in the selection into the new code", () => {
+    expect(edited("^one ``two``^ three", toggleInline("`"))).toBe("`one two` three");
+  });
   it("changes nothing for a selection of spaces", () => {
     expect(edited("a^   ^b", toggleInline("*"))).toBe("a   b");
   });

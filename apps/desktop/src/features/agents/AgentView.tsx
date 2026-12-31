@@ -40,6 +40,7 @@ import { rankPaths } from "../editor/quickOpen";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import {
+  effortFor,
   freshKey,
   harnessFor,
   lastMode,
@@ -75,6 +76,7 @@ import {
   renameChat,
   runShell,
   sendChatMessage,
+  setChatEffort,
   setChatMode,
   setChatModel,
   startChat,
@@ -106,6 +108,8 @@ import {
   saveEdit,
   useDrafts,
 } from "./drafts";
+import { EffortPick } from "./EffortPick";
+import { effortChoices, effortLevels } from "./effort";
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
@@ -388,7 +392,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const menuOpen = useAgentData((state) => state.menu === tab.id);
   /** The daemon's list of chats has come: which chat the tab shows is settled. */
   const chatsKnown = useAgentData((state) => state.chats !== null);
-  const { toggleMenu, pick, noteModel, setFresh, noteChat } = useAgentData.getState();
+  const pickedEffort = useAgentData((state) => state.pickedEffort);
+  const { toggleMenu, pick, noteModel, pickEffort, noteEffort, setFresh, noteChat } =
+    useAgentData.getState();
 
   const worktree = workspace?.path ?? null;
   /** What the tab shows the chat of: a draft shares its path with the main worktree. */
@@ -520,6 +526,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   /** What the selector says: the model, or the harness when the model is its default. */
   const selected = modelId === null ? name : modelName(models, providerId, modelId);
 
+  // The effort level, kept as the model is. No levels: neither picker nor command.
+  const levels = effortLevels(models, providerId, modelId);
+  const askedEffort = session?.effort ?? null;
+  useLayoutEffect(() => {
+    if (chatId && chatProvider) noteEffort(tab.id, chatProvider, askedEffort);
+  }, [chatId, chatProvider, askedEffort, tab.id, noteEffort]);
+  const effort = effortFor(tab.id, providerId, modelId, { models, pickedEffort });
+  const effortInUse = live && askedEffort === effort ? session?.effort_in_use : undefined;
+
   // What its sub-agents say is shown with each of them, not in the chat.
   const every = transcript?.items;
   const items = useMemo(() => mainItems(every ?? []), [every]);
@@ -629,9 +644,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const argument = chatMode ? choiceQuery(text) : null;
   const choiceWanted = argument !== null && focus && slashClosed !== text;
   const listed = useChatCommands(providerId, worktree, slashWanted || choiceWanted);
+  const noEffort = levels.length === 0;
+  const commands = useMemo(
+    () => slashCommands(listed, noEffort ? ["effort"] : []),
+    [listed, noEffort],
+  );
   const matches = useMemo(
-    () => (slashWanted ? matchCommands(slashCommands(listed), slash ?? "") : []),
-    [slashWanted, listed, slash],
+    () => (slashWanted ? matchCommands(commands, slash ?? "") : []),
+    [slashWanted, commands, slash],
   );
   const [slashAt, setSlashAt] = useState({ query: slash, index: 0 });
   // Other letters, other rows: the highlight starts at the best one again.
@@ -644,18 +664,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const argued = useMemo(
     () =>
       choiceWanted && argument
-        ? (slashCommands(listed).find((command) =>
+        ? (commands.find((command) =>
             [command.name, ...command.aliases].some((name) => name.toLowerCase() === argument.name),
           ) ?? null)
         : null,
-    [choiceWanted, argument, listed],
+    [choiceWanted, argument, commands],
   );
   const ofModel = argued?.name === "model";
   const choices = useMemo(() => {
     if (!argued || !argument) return [];
     const all = ofModel
       ? modelChoices(models, providerId, modelId)
-      : hintChoices(argued.argument_hint);
+      : argued.run === "effort"
+        ? effortChoices(levels, effort, effortInUse)
+        : hintChoices(argued.argument_hint);
     // The app's `/mode` starts on the mode in use.
     const marked =
       argued.run === "mode"
@@ -664,7 +686,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           )
         : all;
     return matchChoices(marked, argument.arg);
-  }, [argued, argument, ofModel, models, providerId, modelId, mode]);
+  }, [argued, argument, ofModel, models, providerId, modelId, mode, levels, effort, effortInUse]);
   // A command that needs its argument starts on a row: the model in use, else
   // the first. One that runs without starts on none, and Enter sends what is typed.
   const choiceStart =
@@ -692,10 +714,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     () =>
       named === null
         ? null
-        : (slashCommands(listed).find((command) =>
+        : (commands.find((command) =>
             [command.name, ...command.aliases].some((name) => name.toLowerCase() === named),
           ) ?? null),
-    [named, listed],
+    [named, commands],
   );
 
   // The file picker: open while a file is named with `@` at the caret.
@@ -810,6 +832,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           ...(hasModes ? { mode } : {}),
           ...(draft ? { make_worktree: true } : {}),
           ...(modelId ? { model: modelId } : {}),
+          ...(effort ? { effort } : {}),
         });
         // Before the tab is bound to it: in a draft only the draft's own chats show.
         if (draft) {
@@ -1289,6 +1312,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         if (!section || (!model && wanted !== "default")) return false;
         if (busy) setError("The model can be changed when the agent is done.");
         else if ((model?.id ?? null) !== modelId) pickModel(section, model);
+        return true;
+      }
+      case "effort": {
+        const wanted = args.toLowerCase();
+        // What is not a level of this model is the agent's to take.
+        if (wanted !== "" && wanted !== "default" && !levels.includes(wanted)) return false;
+        if (levels.length === 0) return false;
+        if (wanted === "") setError(`Name a level: default, ${levels.join(", ")}.`);
+        else changeEffort(wanted === "default" ? null : wanted);
         return true;
       }
       default:
@@ -1771,6 +1803,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       });
   };
 
+  /** Another effort level (null: the default): for this chat, and the next ones. */
+  const changeEffort = (next: string | null) => {
+    if (next === effort) return;
+    pickEffort(tab.id, providerId, next);
+    if (!session || !live) return;
+    setError(null);
+    setChatEffort(session.id, next)
+      .then(noteChat)
+      .catch((cause: unknown) => {
+        pickEffort(tab.id, session.provider, askedEffort);
+        setError(message(cause));
+      });
+  };
+
   const current = { provider: providerId, model: modelId };
 
   const extra = statusExtra(session);
@@ -1967,6 +2013,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 <span className="ag-mode-dot" aria-hidden="true" />
                 {otherMode ?? chatModeName(mode)}
               </button>
+            ) : null}
+            {chatMode ? (
+              <EffortPick
+                levels={levels}
+                current={effort}
+                inUse={effortInUse}
+                onPick={changeEffort}
+                onDone={focusInput}
+              />
             ) : null}
             {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {chatMode ? <ContextNote context={session?.context} /> : null}
