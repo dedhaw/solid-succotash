@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import sheet from "./agent.css?raw";
 import type { WorkflowItem } from "./chat";
 import { WorkflowRow, WorkflowView } from "./Workflow";
 
@@ -39,6 +40,12 @@ describe("WorkflowRow", () => {
     expect(row).toHaveTextContent("Read · 0 of 2 finished");
     fireEvent.click(row);
     expect(onAgent).toHaveBeenCalledWith("wf");
+  });
+
+  it("lets the note give way before the name", () => {
+    render(<WorkflowRow item={flow()} fresh={false} />);
+    expect(screen.getByText("Read · 0 of 2 finished")).toHaveClass("ag-flow-note");
+    expect(sheet).toMatch(/\.ag-flow-note \{\s*flex-shrink: 1000;/);
   });
 });
 

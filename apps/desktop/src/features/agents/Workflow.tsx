@@ -25,7 +25,7 @@ export const WorkflowRow = memo(function WorkflowRow({
     <>
       <span className="ag-verb">Workflow</span>
       <span className="ag-what">{item.name}</span>
-      <span className="ag-note">{workflowText(item)}</span>
+      <span className="ag-note ag-flow-note">{workflowText(item)}</span>
     </>
   );
   return (
