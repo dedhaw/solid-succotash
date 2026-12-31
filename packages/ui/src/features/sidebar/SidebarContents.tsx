@@ -597,7 +597,9 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
     wrap.toggleAttribute("data-more-below", below);
     const section = wrap.parentElement;
     if (!section) return;
-    const head = section.offsetHeight - wrap.offsetHeight;
+    // Where the list starts, not the section's height less the list's: that
+    // height follows from this number, so it would only ever grow.
+    const head = wrap.offsetTop - section.offsetTop;
     section.style.setProperty("--sb-ws-need", `${head + list.scrollHeight + 1}px`);
   }, []);
 
@@ -617,19 +619,30 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
   const observer = useRef<ResizeObserver | null>(null);
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
+    // A frame later: measuring can resize the list, which is observed too, and
+    // the browser reports that as an error ("ResizeObserver loop").
+    let frame = 0;
+    const remeasure = () => {
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
     const watching = new ResizeObserver(() => {
-      measure();
+      remeasure();
       if (!reducedMotion()) follow();
       else if (following.current.frame === 0) place();
     });
     observer.current = watching;
     for (const element of elements.current.values()) watching.observe(element);
     // The list's own box changes with the tray and with the lists below it.
-    const boxed = new ResizeObserver(measure);
+    const boxed = new ResizeObserver(remeasure);
     if (scroller.current) boxed.observe(scroller.current);
     return () => {
       watching.disconnect();
       boxed.disconnect();
+      cancelAnimationFrame(frame);
       observer.current = null;
     };
   }, [follow, place, measure]);

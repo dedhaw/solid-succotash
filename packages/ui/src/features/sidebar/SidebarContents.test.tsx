@@ -603,6 +603,13 @@ describe("More workspaces than the list shows", () => {
     // What the section may not shrink under: all its rows.
     const section = screen.getByRole("region", { name: "Workspaces" });
     expect(section.style.getPropertyValue("--sb-ws-need")).toBe("901px");
+    // The section's own height has no say in it: it is set from this number,
+    // so counting it would leave a gap that grows and never closes.
+    Object.defineProperty(section, "offsetHeight", { configurable: true, value: 1200 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 400 });
+    fireEvent.scroll(list);
+    expect(section.style.getPropertyValue("--sb-ws-need")).toBe("401px");
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 900 });
 
     fireEvent.scroll(list, { target: { scrollTop: 600 } });
     expect(wrap).toHaveAttribute("data-more-above");
