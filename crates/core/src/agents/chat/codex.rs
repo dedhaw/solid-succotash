@@ -20,7 +20,7 @@
 //! written to those settings.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -285,13 +285,13 @@ struct CodexCodec {
     interrupted: HashSet<String>,
     /// The turns that were cut short, with what sub-agents do for them.
     cut_turns: HashSet<String>,
-    /// When the usage limits start over that Codex last said are used up.
-    limit_resets: Option<u64>,
     /// Codex has said something about its MCP servers since the list of them
     /// was last asked for. One without servers never does.
     mcp_news: bool,
     /// That list is on its way.
     mcp_asked: bool,
+    /// The usage limits by their id, each with all that Codex has said of it.
+    limits: BTreeMap<String, Value>,
 }
 
 impl CodexCodec {
@@ -314,9 +314,9 @@ impl CodexCodec {
             items: HashMap::new(),
             changes: HashMap::new(),
             tools: HashMap::new(),
-            limit_resets: None,
             mcp_news: false,
             mcp_asked: false,
+            limits: BTreeMap::new(),
             requests: HashMap::new(),
             reasons: HashMap::new(),
             beginning: Beginning::default(),
@@ -891,17 +891,14 @@ impl CodexCodec {
             }
             // The account's, so it names no conversation.
             "account/rateLimits/updated" => {
-                let from = &params["rateLimits"];
-                let limits = limits(from);
-                if !limits.is_empty() {
-                    // More than one can be used up: all have to start over.
-                    let used_up = limits.iter().filter(|limit| limit.status == "rejected");
-                    self.limit_resets = used_up
-                        .map(|limit| limit.resets_at_ms)
-                        .collect::<Option<Vec<_>>>()
-                        .and_then(|times| times.into_iter().max())
-                        .filter(|_| waiting_helps(&from["rateLimitReachedType"]));
+                let news = &params["rateLimits"];
+                let id = news["limitId"].as_str().unwrap_or(ACCOUNT_LIMIT);
+                if !self.limits.contains_key(id) && self.limits.len() >= MAX_LIMITS {
+                    return Vec::new();
                 }
+                let known = self.limits.entry(id.to_string()).or_default();
+                merge(known, news);
+                let limits = limits(known);
                 return Vec::from_iter((!limits.is_empty()).then_some(Update::Limits(limits)));
             }
             _ => {}
@@ -1019,7 +1016,7 @@ impl CodexCodec {
         // Codex says before this when the limit resets.
         if turn["error"]["codexErrorInfo"] == "usageLimitExceeded" {
             updates.push(Update::LimitReached {
-                resets_at_ms: self.limit_resets,
+                resets_at_ms: limit_resets(self.limits.values()),
             });
         }
         self.busy = false;
@@ -1900,17 +1897,18 @@ fn refusal(id: &Value, method: &str) -> String {
     json!({ "id": id, "result": result }).to_string()
 }
 
-/// The end of a row there is nothing more to say about.
+/// The limit that all work counts against. Others are for a model.
+const ACCOUNT_LIMIT: &str = "codex";
+const MAX_LIMITS: usize = 8;
+
 /// Percent of a usage limit from which on the chat warns. Codex has no word
 /// of its own for "nearly".
 const LIMIT_WARNS_FROM: f64 = 80.0;
 
 /// The windows of the account's usage limit, named as Claude Code's are:
-/// Codex only says how long each is. A window that is not there says nothing:
-/// Codex sends what is new.
+/// Codex only says how long each is.
 fn limits(from: &Value) -> Vec<RateLimit> {
-    // `codex` is the one that all work counts against. Others are for a model.
-    let of = from["limitId"].as_str().filter(|id| *id != "codex");
+    let of = from["limitId"].as_str().filter(|id| *id != ACCOUNT_LIMIT);
     let of = of.map(|id| short_line(from["limitName"].as_str().unwrap_or(id), 20));
     let mut limits = Vec::new();
     for place in ["primary", "secondary"] {
@@ -1950,10 +1948,47 @@ fn limits(from: &Value) -> Vec<RateLimit> {
     limits
 }
 
-/// Whether a used up limit is a matter of time (`RateLimitReachedType`), and
-/// not of credits or of what a workspace's owner allows.
-fn waiting_helps(reached: &Value) -> bool {
-    reached.is_null() || reached == "rate_limit_reached"
+/// Adds what Codex says of a limit to what it said before. It sends what is
+/// new: what is missing or null does not take back an earlier word.
+fn merge(known: &mut Value, news: &Value) {
+    let Value::Object(news) = news else {
+        if !news.is_null() {
+            *known = news.clone();
+        }
+        return;
+    };
+    if !known.is_object() {
+        *known = json!({});
+    }
+    for (key, value) in news.iter().filter(|(_, value)| !value.is_null()) {
+        merge(&mut known[key.as_str()], value);
+    }
+}
+
+/// When a turn that a usage limit refused can go on. Codex does not say which
+/// limit it was, so this is only known if just one can have been. It is not a
+/// matter of time if credits or what a workspace's owner allows are used up.
+fn limit_resets<'a>(known: impl Iterator<Item = &'a Value>) -> Option<u64> {
+    let reached = |limit: &Value| {
+        let used_up = limits(limit)
+            .iter()
+            .any(|window| window.status == "rejected");
+        used_up || !limit["rateLimitReachedType"].is_null() || limit["spendControlReached"] == true
+    };
+    let mut reached = known.filter(|limit| reached(limit));
+    let (Some(limit), None) = (reached.next(), reached.next()) else {
+        return None;
+    };
+    let reason = &limit["rateLimitReachedType"];
+    if limit["spendControlReached"] == true || !(reason.is_null() || reason == "rate_limit_reached")
+    {
+        return None;
+    }
+    // Both windows can be used up: then both have to start over.
+    let windows = limits(limit).into_iter();
+    let used_up = windows.filter(|window| window.status == "rejected");
+    let times: Option<Vec<u64>> = used_up.map(|window| window.resets_at_ms).collect();
+    times?.into_iter().max()
 }
 
 /// Codex replaces the conversation so far with a summary, to make room.
@@ -1961,6 +1996,7 @@ fn compacts(item: &Value) -> bool {
     item["type"] == "contextCompaction"
 }
 
+/// The end of a row there is nothing more to say about.
 fn ended_as(key: String, status: ToolStatus) -> Update {
     Update::ToolEnd {
         key,
