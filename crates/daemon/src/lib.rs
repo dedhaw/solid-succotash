@@ -12,6 +12,7 @@
 //! cannot set headers from a browser).
 
 pub mod auth;
+pub mod data_lock;
 pub mod error;
 pub mod logging;
 pub mod routes;
