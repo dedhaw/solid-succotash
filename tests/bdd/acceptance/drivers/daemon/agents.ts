@@ -53,6 +53,21 @@ function dataDir(ctx: VerbContext): string {
   return daemonFacts(ctx).fixtures.replace(/\/[^/]+$/, "/data");
 }
 
+/**
+ * What the stand-in for the `claude` CLI was sent in a repository, word for
+ * word, oldest first (tests/bdd/fakes/claude.mjs keeps it in its home).
+ */
+async function heardIn(ctx: VerbContext, repo: string): Promise<string[]> {
+  const answer = await daemonCall(ctx, "GET", "/api/fs/file", {
+    query: {
+      root: daemonFacts(ctx).fixtures.replace(/\/[^/]+$/, "/home"),
+      path: `.fake-claude/heard-${repo}.json`,
+    },
+  });
+  const content = (answer.json as { content?: string } | null)?.content;
+  return answer.ok && content ? (JSON.parse(content) as string[]) : [];
+}
+
 interface SessionJson {
   id?: string;
   terminal_id?: string;
@@ -124,6 +139,28 @@ async function branchesOf(ctx: VerbContext, repo: string): Promise<string[]> {
 }
 
 export const verbs = {
+  /** Whether the chat agent of a repository was sent exactly this, and nothing else. */
+  async heardComment(
+    ctx: VerbContext,
+    body: { repo: string; file: string; line: string; quoted: string; comment: string },
+  ): Promise<{ heard: boolean; messages: string[] }> {
+    const wanted = [
+      "Comments on the changes:",
+      "",
+      `${body.file}, line ${body.line}:`,
+      "```diff quoted",
+      `+${body.quoted}`,
+      "```",
+      body.comment,
+    ].join("\n");
+    let messages: string[] = [];
+    for (let attempt = 0; attempt < 40 && messages.length === 0; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+      messages = await heardIn(ctx, body.repo);
+    }
+    return { heard: messages.length === 1 && messages[0] === wanted, messages };
+  },
+
   /** Starts a stand-in agent that prints a line and then waits. */
   async startStandIn(
     ctx: VerbContext,
@@ -171,6 +208,7 @@ export const verbs = {
 };
 
 export const verbsMeta = {
+  heardComment: { title: "Read what the agent was sent" },
   startStandIn: { title: "Start a stand-in agent in a repository" },
   startWorktreeMaker: { title: "Start a stand-in agent that creates a worktree when told to" },
   makeWorktree: { title: "Tell the stand-in agent to create a worktree" },
