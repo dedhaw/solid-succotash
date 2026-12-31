@@ -449,6 +449,33 @@ staggered rise.
   (`removeWorktree`), asks once more before forcing when git refuses
   (`DaemonError.code === "invalid"`, uncommitted changes), toasts and
   refreshes the list.
+- **A workspace's pull request**: when the branch of a worktree has a pull
+  request on GitHub, its row shows a small badge after the subtitle
+  (`PullBadge`, features/worktrees/PullBadge.tsx): a mark for the state and
+  `#108`. `describePull` (features/worktrees/pulls.ts) decides what it says,
+  the most pressing thing first: merged, closed, draft, then for an open one
+  conflicts, checks failing, merging (set to merge by itself), checks
+  running, changes requested, checks passing or approved, else open. The mark
+  is coloured by that (`data-tone`: `danger`, `busy` = `--pop`, `warn`, `ok`,
+  `merged` = `--info`, `muted`, `plain`); the number stays quiet. The row is a
+  button, so the badge is not one: the row's tooltip gains a line ("#108
+  Title — checks passing"), a screen reader hears ", pull request #108, checks
+  passing", and the hover actions gain **Open pull request #108** (first, on
+  main too), which shows the page in a browser tab as a link in an agent's
+  answer does (`openPull`). The palette has "Open pull request #108: Title"
+  (`workspace.openPull`) while the selected workspace has one. A draft shows
+  nothing. The Worktrees settings page draws the same badge as a button on
+  each worktree's row. Both read one shared store (`usePull(path)`,
+  `usePulls()`): one `GET /api/worktrees/pulls` for every reader, asked again
+  on `worktrees` events, `agents`/`finished`, `terminal`/`exited`,
+  `connection`/`open`, a daemon change, the window coming back, and every 60
+  seconds while the window shows and something reads; nothing is asked while
+  nothing reads. A failed request keeps the badges; another daemon drops them
+  at once. Where GitHub cannot be asked (`unavailable`) or the daemon is
+  older (404, then not asked again until the stream reopens) there is no
+  badge and no message. The Worktrees page's Refresh asks with `fresh=true`,
+  as do `agents`/`finished` and `terminal`/`exited` (whatever ended may have
+  just pushed or opened one).
 - **Agents**, **Terminals**, **Browsers**: one row per open pane tab of that
   kind (click: `activateTab`; `+`: `newAgentTab()` for an agent,
   `newTerminalTab()` for a terminal, `openTab("browser", { fresh: true })` for

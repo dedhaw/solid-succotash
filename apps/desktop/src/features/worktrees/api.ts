@@ -51,6 +51,36 @@ export interface CreateWorktree {
   path?: string;
 }
 
+/** A pull request on GitHub, as far as a worktree's badge needs it. */
+export interface PullRequest {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "merged" | "closed";
+  draft: boolean;
+  checks: "none" | "pending" | "passing" | "failing";
+  /** Set to merge by itself once its requirements are met. */
+  auto_merge: boolean;
+  conflicts: boolean;
+  review: "approved" | "changes_requested" | "review_required" | null;
+}
+
+/** The pull request of the branch a worktree has checked out. */
+export interface WorktreePull {
+  /** The worktree's path, the same string as `Worktree.path`. */
+  path: string;
+  branch: string;
+  pull: PullRequest;
+}
+
+export interface RepoPulls {
+  /** Id of the repository. */
+  repo: string;
+  pulls: WorktreePull[];
+  /** Why nothing can be said (no `gh`, not signed in, not on GitHub); `pulls` is empty then. */
+  unavailable: string | null;
+}
+
 /** The part of an agent session (`GET /api/agents/sessions`) this feature reads. */
 interface AgentSession {
   worktree?: string | null;
@@ -77,6 +107,20 @@ export const NO_ACTIVITY: Activity = { agents: {}, terminals: [] };
 
 export function listWorktrees(signal?: AbortSignal): Promise<RepoWorktrees[]> {
   return api<RepoWorktrees[]>("/api/worktrees", { signal });
+}
+
+/**
+ * The pull requests of the worktrees' branches, per repository. `fresh` asks
+ * the daemon to ask GitHub now instead of answering from what it remembers.
+ * A daemon from before pull requests rejects with a 404 `DaemonError`.
+ */
+export function fetchPulls(
+  options: { repo?: string; fresh?: boolean; signal?: AbortSignal } = {},
+): Promise<RepoPulls[]> {
+  return api<RepoPulls[]>("/api/worktrees/pulls", {
+    query: { repo: options.repo, fresh: options.fresh ? true : undefined },
+    signal: options.signal,
+  });
 }
 
 export function addRepo(path: string): Promise<Repo> {

@@ -24,6 +24,8 @@ import {
 } from "./api";
 import "./worktrees.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
+import { PullBadge } from "./PullBadge";
+import { describePull, openPull, refreshPulls, usePull } from "./pulls";
 
 /**
  * What a command asks one part of the panel to do, for the state that lives
@@ -230,6 +232,7 @@ function WorktreeRow({
   const flags = flagsOf(worktree);
   // Nothing to open in a bare repository or a directory that is gone.
   const selectable = !worktree.bare && !worktree.prunable;
+  const pull = usePull(worktree.path);
 
   useEffect(() => {
     if (ask?.kind === "remove" && ask.target === worktree.path) setConfirming(true);
@@ -272,6 +275,21 @@ function WorktreeRow({
           {label}
         </button>
         {flags.length > 0 ? <span className="wt-flags">{flags.join(", ")}</span> : null}
+        {pull ? (
+          <button
+            type="button"
+            className="wt-pull"
+            title={describePull(pull).words}
+            aria-label={`Open pull request ${describePull(pull).words}`}
+            onClick={() => {
+              openPull(pull);
+              // The page opens in a browser tab, which this dialog would cover.
+              useShell.getState().closeSettings();
+            }}
+          >
+            <PullBadge pull={pull} />
+          </button>
+        ) : null}
         {worktree.dirty ? (
           <span className="wt-dirty" title="Uncommitted changes">
             <span className="sr-only">Uncommitted changes</span>
@@ -715,6 +733,7 @@ export function WorktreesPanel() {
       run: () => {
         load();
         loadActivity();
+        refreshPulls(true);
       },
     },
     ...entries.flatMap(({ repo, worktrees }) =>
@@ -796,6 +815,7 @@ export function WorktreesPanel() {
         onRefresh={() => {
           load();
           loadActivity();
+          refreshPulls(true);
         }}
       />
     </div>

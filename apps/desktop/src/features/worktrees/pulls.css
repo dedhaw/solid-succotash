@@ -1,0 +1,48 @@
+/* A worktree's pull request, small (PullBadge.tsx). Prefix wt-pr. The mark
+   takes the colour of how it is going; the number stays quiet. */
+.wt-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  /* It arrives a moment after its row, with the daemon's answer. */
+  animation: ws-fade var(--med) var(--ease);
+}
+
+.wt-pr svg {
+  flex: none;
+  transition: color var(--med) ease;
+}
+
+.wt-pr-n {
+  color: var(--text-faint);
+}
+
+.wt-pr[data-tone="muted"] {
+  color: var(--text-faint);
+}
+
+.wt-pr[data-tone="ok"] {
+  color: var(--ok);
+}
+
+.wt-pr[data-tone="busy"] {
+  color: var(--pop);
+}
+
+.wt-pr[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.wt-pr[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.wt-pr[data-tone="merged"] {
+  color: var(--info);
+}
