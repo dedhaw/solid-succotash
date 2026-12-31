@@ -280,6 +280,8 @@ impl State {
             spawned: Vec::new(),
             subagents,
             activity: None,
+            // They are of the source's process.
+            mcp_servers: Vec::new(),
             context: source.context.clone().filter(|_| !rewound),
             started_at_ms: now,
             updated_at_ms: now,

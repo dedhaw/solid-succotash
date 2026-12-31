@@ -219,7 +219,7 @@ describe("who is watching an agent that began in a draft", () => {
     expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument();
   });
 
-  it("its later worktree takes along a person who is in the workspace it became", async () => {
+  it("a later worktree it only created leaves a person in the workspace it became there", async () => {
     await openDraft();
     listed = [app(MAIN, LOGIN, CART)];
     emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
@@ -230,7 +230,32 @@ describe("who is watching an agent that began in a draft", () => {
     emit("agents", "worktree_spawned", byChat("/code/app-docs", "docs", "/code/app"));
     await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
     vi.useRealTimers();
+    await waitFor(() => expect(ids()).toContain("/code/app-docs"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The agent still lives in fix/cart, and so does its tab.
+    expect(store().workspaceId).toBe("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+    expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument();
+  });
+
+  it("a later worktree it moves into takes along a person who has its tab in front", async () => {
+    await openDraft();
+    listed = [app(MAIN, LOGIN, CART)];
+    emit("agents", "worktree_spawned", byChat("/code/app-cart", "fix/cart", "/code/app"));
+    await waitFor(() => expect(store().workspaceId).toBe("/code/app-cart"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
+
+    vi.useFakeTimers();
+    listed = [app(MAIN, LOGIN, CART, DOCS)];
+    emit("agents", "worktree_spawned", {
+      ...byChat("/code/app-docs", "docs", "/code/app"),
+      moved: true,
+      from: "/code/app-cart",
+    });
+    await act(() => vi.advanceTimersByTimeAsync(SPAWN_SETTLE_MS));
+    vi.useRealTimers();
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-docs"));
+    expect(focusedTab(store())).toMatchObject({ kind: "agent", ref: "c1" });
   });
 });
 

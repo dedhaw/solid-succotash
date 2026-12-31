@@ -26,7 +26,7 @@ use workspace_core::{
 
 /// What Claude Code answers to `initialize`, shortened, with made-up account
 /// details where the real ones are.
-const CLAUDE_MODELS: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"account":{"email":"someone@example.com"},"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"sonnet","displayName":"Sonnet 5.5","resolvedModel":"claude-sonnet-5-5"}]}}}"#;
+const CLAUDE_MODELS: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"models-1","response":{"account":{"email":"someone@example.com"},"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work","resolvedModel":"claude-opus-5-5","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"sonnet","displayName":"Sonnet 5.5","resolvedModel":"claude-sonnet-5-5","supportsEffort":true,"supportedEffortLevels":["low","high"]},{"value":"small","displayName":"Small","resolvedModel":"claude-small"}]}}}"#;
 
 /// `claude` is installed and signed in, `codex` installed and signed out,
 /// `gemini` (which has no sign-out command) installed, nothing else exists.
@@ -1021,12 +1021,18 @@ async fn a_worktree_an_agent_makes_shows_on_its_session() {
                 "provider": "claude",
                 "worktree": h.worktree(),
             },
+            "moved": true,
+            "from": h.worktree(),
             // The repository is not registered: no workspace to join.
             "workspace": "",
         })
     );
     let (_, sessions) = h.send("GET", "/api/agents/sessions", None).await;
     assert_eq!(sessions[0]["spawned"], json!([new]));
+    // It made the worktree to work in: that is where it belongs now, though
+    // it was started elsewhere.
+    assert_eq!(sessions[0]["home"], json!(new));
+    assert_eq!(sessions[0]["worktree"], h.worktree());
 
     // Who made it is also listed on its own, for when the session is gone.
     let (status, spawned) = h.send("GET", "/api/agents/spawned", None).await;
@@ -1085,9 +1091,13 @@ async fn models_lists_what_each_usable_provider_offers() {
                 "chat": true,
                 "default_label": "Opus 5.5",
                 "models": [
-                    { "id": "opus", "name": "Opus 5.5", "description": "For complex work" },
-                    { "id": "sonnet", "name": "Sonnet 5.5", "description": null },
+                    { "id": "opus", "name": "Opus 5.5", "description": "For complex work",
+                      "effort_levels": ["low", "high", "max"] },
+                    { "id": "sonnet", "name": "Sonnet 5.5", "description": null,
+                      "effort_levels": ["low", "high"] },
+                    { "id": "small", "name": "Small", "description": null },
                 ],
+                "default_effort_levels": ["low", "high", "max"],
             },
             {
                 "provider": "gemini",
@@ -1246,6 +1256,80 @@ async fn a_chats_model_is_set_at_start_and_changed_over_http() {
 }
 
 #[tokio::test]
+async fn a_chats_effort_is_checked_against_its_model_and_changed_over_http() {
+    let h = Harness::with_scripted_chat();
+    let start = |model: Option<&str>, effort: &str| json!({ "provider": "claude", "worktree": h.worktree(), "model": model, "effort": effort });
+    let (status, error) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(start(Some("sonnet"), "max")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error["message"],
+        "invalid request: this model has no effort level \"max\"; it has low, high"
+    );
+    let (status, session) = h
+        .send("POST", "/api/agents/chats", Some(start(None, "max")))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    assert_eq!(session["effort"], "max");
+    let id = session["id"].as_str().unwrap();
+
+    let path = format!("/api/agents/chats/{id}/effort");
+    for body in [
+        json!({ "effort": "medium" }),
+        json!({ "effort": "--yolo" }),
+        json!({ "effort": 7 }),
+        json!("low"),
+    ] {
+        let (status, error) = h.send("POST", &path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(error["code"], "invalid", "{body}");
+    }
+    let (status, _) = h
+        .send(
+            "POST",
+            "/api/agents/chats/nope/effort",
+            Some(json!({ "effort": "low" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Another model, which has no level of that name: the default.
+    let (status, _) = h
+        .send(
+            "POST",
+            &format!("/api/agents/chats/{id}/model"),
+            Some(json!({ "model": "sonnet" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let chat = format!("/api/agents/chats/{id}");
+    let mut session = json!(null);
+    for _ in 0..12_000 {
+        let (_, transcript) = h.send("GET", &chat, None).await;
+        session = transcript["session"].clone();
+        if session["effort"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(session["effort"], json!(null));
+
+    let (status, changed) = h
+        .send("POST", &path, Some(json!({ "effort": "high" })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(changed["effort"], "high");
+    let (status, cleared) = h.send("POST", &path, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["effort"], json!(null));
+}
+
+#[tokio::test]
 async fn a_chat_of_a_new_workspace_is_asked_to_make_a_worktree_and_can_be_given_one() {
     let h = Harness::with_scripted_chat();
     let (status, session) = h
@@ -1290,6 +1374,32 @@ async fn a_chat_of_a_new_workspace_is_asked_to_make_a_worktree_and_can_be_given_
     let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
     assert_eq!(chats[0]["spawned"], json!([made]));
     assert_eq!(chats[0]["home"], made);
+
+    // A chat that was not waiting for a worktree is told to work in the one
+    // it is handed just the same: it belongs there from then on.
+    let (_, other) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": h.worktree() })),
+        )
+        .await;
+    assert_eq!(other["home"], h.worktree());
+    let handed = std::path::Path::new(&h.worktree()).join("wt-handed");
+    std::fs::create_dir_all(&handed).unwrap();
+    let handed = handed.to_str().unwrap().to_string();
+    let other_uri = format!(
+        "/api/agents/chats/{}/worktrees",
+        other["id"].as_str().unwrap()
+    );
+    let (status, other) = h
+        .send("POST", &other_uri, Some(json!({ "path": handed })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other["home"], handed);
+    assert_eq!(other["worktree"], h.worktree());
+    let (_, chats) = h.send("GET", "/api/agents/chats", None).await;
+    assert_eq!(chats[1]["home"], handed);
 
     for (uri, body, wanted) in [
         (

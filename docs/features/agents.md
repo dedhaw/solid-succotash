@@ -39,8 +39,8 @@ The app never reads, copies, stores, logs or sends a provider's credentials.
   (some carry account details), and nothing is passed to the CLI but the
   messages you type and your answers to its permission requests.
 - **Listing models** runs the provider's own command for it (never its status
-  command). Its output is read for each model's id, name and description and
-  for nothing else, then dropped: it is not stored, and not logged, also not
+  command). Its output is read for each model's id, name, description and
+  effort levels and for nothing else, then dropped: it is not stored, and not logged, also not
   when it cannot be read (the log then names the provider and no more). Claude
   Code's answer has an `account` object beside its models; that part is
   skipped as the line is parsed and is never held.
@@ -66,13 +66,17 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       chat: true when the provider can run as a chat (POST /chats)
       images: true when a chat message to it can carry pictures
 
-    ProviderModels { provider, name, chat, default_label, models }
+    ProviderModels { provider, name, chat, default_label, models, default_effort_levels? }
       provider, name, chat: the Provider's id, name and chat
       default_label: name of the model the CLI uses when none is asked for
                      ("Opus 5.5"); null when it does not say
       models: AgentModel[]; empty when the CLI gave no list
-    AgentModel { id, name, description }
+      default_effort_levels: the effort levels of the CLI's default model; absent
+                     when it has none or the CLI does not say
+    AgentModel { id, name, description, effort_levels? }
       id: what follows the CLI's model flag, verbatim
+      effort_levels: how hard it can be told to think, least first, in the CLI's
+                     words ("low", "xhigh"); absent when it has no levels
       name: the id again when the CLI gives no name; description: null when it gives none
 
     Session { id, provider, worktree, terminal_id, title, status, exit_code, started_at_ms, spawned, model, home }
@@ -80,8 +84,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
       worktree: where the agent was started, as the file system names the
                 directory (the path `GET /api/worktrees` lists), however the
                 request spelled it
-      home: the worktree whose workspace the session belongs to: `worktree`,
-            or the repository's main worktree once `worktree` was removed
+      home: the worktree whose workspace the session belongs to: `worktree`
+            at the start, then a worktree the agent creates to work in
             (see "Where an agent belongs")
       spawned: paths of the worktrees this agent created (see "Worktrees an agent creates")
       model: the model it was started with; null for the CLI's own default
@@ -197,6 +201,12 @@ which is what each CLI offers without knowing its own conversation id. Two
 sessions of the same provider in the same worktree therefore both continue the
 same, most recent conversation after a restart.
 
+For the same reason **a session that moved is started again in its
+`worktree`, not in its `home`**: in its home the CLI would not find the
+conversation. This is a known limit. It keeps its `home`, so it is still
+listed in that workspace and its tab is still there; only the agent's own
+directory is where it began, until it moves again by itself.
+
 `agents::Service::shutdown()` (called through `Core::shutdown()`) stops saving.
 The daemon going away kills the agents' terminals; without this they would be
 saved as failed and not started again.
@@ -207,7 +217,7 @@ saved as failed and not started again.
 |---|---|---|
 | `agents` | `started` | `{ id, provider, worktree, terminal_id }` |
 | `agents` | `finished` | `{ id, provider, worktree, exit_code }` |
-| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, workspace }` |
+| `agents` | `worktree_spawned` | `{ repo, path, branch, agent: { kind, id, provider, worktree }, moved, from, workspace }` |
 | `agents` | `moved` | `{ id, provider, home }`: a terminal session's `home` changed (see "Where an agent belongs") |
 
 `finished` is published for failures too; `exit_code` tells them apart (0 is
@@ -257,8 +267,19 @@ The worktrees feature notices and publishes `worktrees`/`created` with
 
 The winner's `spawned` gains the path, and `agents`/`worktree_spawned` says so:
 `agent.kind` is `terminal` (a `Session`) or `chat` (a `ChatSession`),
-`agent.worktree` is where the agent itself runs, `branch` is null for a
-worktree with no branch. A chat also publishes `agent_chat`/`session`.
+`agent.worktree` is where the agent was started (it never changes), `branch`
+is null for a worktree with no branch. `moved` is true when this made `path`
+the agent's `home`, and `from` is the agent's `home` just before (see "Where
+an agent belongs" for when an agent moves). A client that reads a payload
+without them takes `moved` as false and `from` as empty.
+
+The agent's session is changed and announced first, so whoever hears
+`worktree_spawned` finds the session already up to date:
+
+- A chat: `agent_chat`/`session` (with the new `spawned`, and the new `home`
+  if it changed), then `agents`/`worktree_spawned`.
+- A terminal session: it is saved, then `agents`/`moved` if its `home`
+  changed, then `agents`/`worktree_spawned`.
 
 Before that event the worktree is shown and joins the agent's workspace (see
 "Workspaces: groups of worktrees" in [worktrees.md](worktrees.md)): the one
@@ -289,8 +310,9 @@ When the service falls behind the event bus (it keeps 1024 events) it looks
 at the worktrees instead of the events it missed: it asks the worktrees
 feature for every repository's list, drops what is gone as above, and links a
 worktree that is new since the last news of that repository, and that the
-app did not make, as if its `created` had arrived. A repository it never
-heard of gives it nothing to compare with: nothing is linked there.
+app did not make, as if its `created` had arrived: the agent moves by the
+same rule, and the same events say so in the same order. A repository it
+never heard of gives it nothing to compare with: nothing is linked there.
 
 What can still go wrong: a person who makes a worktree by hand within a minute
 of a chat's worktree call that made none (it failed, say), or while the only
@@ -306,30 +328,78 @@ path). `worktree` (where it was started) and `spawned` (what it made or was
 handed) keep their meaning and say who opened a workspace; `home` says where
 the agent is listed.
 
-- A terminal `Session`: `home` is `worktree`.
-- A `ChatSession`: `home` is `worktree` at the start. A chat started with
-  `make_worktree: true` has `awaiting_worktree: true` until the **first**
-  worktree it creates or is handed (`POST /chats/{id}/worktrees`): that one
-  becomes its `home`, once, and `awaiting_worktree` is false from then on.
-  Later worktrees only join `spawned`. The `home` of any other chat never
-  moves to a worktree it made.
-- When the home worktree is removed (`worktrees`/`removed`), a chat is at
+- `home` is `worktree` at the start, for a terminal `Session` and for a
+  `ChatSession`.
+- **An agent that creates a worktree to work in moves there.** When a
+  worktree is put down to an agent (see "Worktrees an agent creates"), it
+  becomes the agent's `home`, whether the agent started in the main worktree
+  or in another one. A later one moves it again: an agent that makes A, then
+  B, then C ends in C, and each `worktree_spawned` has `moved: true` and the
+  previous home in `from`.
+- **Except when the agent is handing out work.** Then the worktree only
+  joins `spawned`, and `worktree_spawned` has `moved: false`:
+  - **A sub-agent's worktree** (chats only). The call the worktree is put
+    down to is a sub-agent started with `isolation: "worktree"`, or a
+    `git worktree add` that a sub-agent ran: the worktree is for the
+    sub-agent to work in.
+  - **A burst.** Another worktree was put down to the same agent less than
+    1 second earlier (`FAN_OUT_WINDOW_MS`). This one does not move the
+    agent, and the move the first worktree of the burst made is taken back:
+    `home` is again what it was before the burst began (announced like any
+    change of `home`, before this worktree's `worktree_spawned`, whose `from`
+    is the worktree the agent is taken out of). Every further worktree within
+    1 second of the one before it belongs to the same burst. If the home
+    from before the burst was removed meanwhile, the agent goes to its
+    `worktree`, or to the main worktree when that is gone too. What was made
+    when is kept in memory only: after a restart of the daemon the next
+    worktree starts afresh.
+- **A chat started with `make_worktree: true`** has `awaiting_worktree: true`
+  until the first worktree it creates or is handed. That one always becomes
+  its `home`, also when it is a sub-agent's, and a burst that follows leaves
+  the chat in it. `awaiting_worktree` is false from then on, and later
+  worktrees follow the rules above.
+- **A worktree a chat is handed** (`POST /chats/{id}/worktrees`) becomes its
+  `home`, whether or not the chat was waiting for one: the agent is told to
+  work there. It is no part of a burst: a worktree the chat makes right after
+  moves it as usual. Handing a chat the worktree it started in, or one it
+  already has, changes nothing, `home` included.
+- When the home worktree is removed (`worktrees`/`removed`), the agent is at
   home in its `worktree` again; if that is what was removed, or is gone too,
-  the chat or terminal session is at home in the repository's main worktree
-  (`repo` of the event), so it is still in a workspace. `awaiting_worktree`
-  stays false.
+  it is at home in the repository's main worktree (`repo` of the event), so
+  it is still in a workspace. `awaiting_worktree` stays false.
 - A change of `home` is published: `agent_chat`/`session` for a chat,
   `agents`/`moved` for a terminal session.
-- `home` is saved. A session or chat saved before there was one is at home in
-  its `worktree`. At the start of the daemon a chat whose home is no longer a
+- `home` is saved, and an agent that moved is still in its new home after a
+  restart. A session or chat saved before there was one is at home in its
+  `worktree`. At the start of the daemon an agent whose home is no longer a
   directory goes back to its `worktree` if that is one; where neither is, it
   stays as it is (the repository is not known then).
+- **Where an agent is started again.** A chat whose provider picks a
+  conversation up by its id from any worktree of the repository (Claude
+  Code's `--resume <id>`: `resumes_anywhere` on its adapter) is started again
+  in its `home`, after a restart and when an ended chat is continued with a
+  message, if its home is another worktree than `worktree` and still a
+  directory; else in its `worktree`. Started in its home, it is told so with
+  the next thing said to it (the app's note, as when a chat is handed a
+  worktree): its work goes on there, not in `worktree`, and it is not to make
+  another worktree for it. A terminal session is always started again in its
+  `worktree`: the resume arguments of the CLIs (`--continue`, `resume
+  --last`) find a conversation by the directory it was started in (see
+  "After a restart" under terminal sessions).
 
 An agent whose home is not in a repository's `worktrees`/`listed` (or in the
-list asked for after falling behind the bus) moves the same way: a chat to
-its `worktree` if that is listed, else to the main worktree; a terminal
-session to the main worktree. One that cannot be tied to the repository (its
-own worktree is gone and it made none) stays as it is.
+list asked for after falling behind the bus) moves the same way: to its
+`worktree` if that is listed, else to the main worktree. One that cannot be
+tied to the repository (its own worktree is gone and it made none) stays as
+it is.
+
+What can still go wrong: the 1 second is a guess at what an agent is doing.
+An agent that hands out two worktrees more than 1 second apart (two
+`git worktree add` commands, one after the other, for others to work in)
+moves to each in turn and ends in the last. An agent that makes two worktrees
+for itself within 1 second moves to neither. A terminal agent's sub-agents
+cannot be seen, so a single worktree its harness makes for one moves the
+terminal agent there.
 
 **Where an agent is, is a workspace.** The worktrees feature shows a worktree
 made outside the app only once it is a workspace (`Worktree.shown`,
@@ -349,6 +419,39 @@ resolve symlinks, `.` and trailing slashes, and saved sessions and chats are
 brought to that form when the daemon starts (where the directory exists). A
 path inside a worktree is kept as it is, not mapped to the worktree's root.
 
+### Diagnosing attribution
+
+Every decision above is one `info` line of `workspace_core::agents` in the
+log (`<data dir>/logs/workspace.log`; on macOS
+`~/Library/Application Support/app.workspace.desktop/logs/workspace.log`;
+see "Logs" in docs/architecture.md). Lines hold ids, provider ids and paths
+only. For each worktree made outside the app:
+
+- `new worktree credited to nobody: <why>`, where why is one of:
+  `already known as an agent's`, `no agent is running in another worktree
+  of this repository`, `no agent has evidence of making it`,
+  `<n> agents have the same evidence (<evidence>)`, or `the only active
+  terminal has a chat in the middle of a turn beside it`.
+- `new worktree credited to <Terminal|Chat> <id>`, with `agent`, `provider`,
+  `moved`, `from`, `home` and `why` (where it went: `it made the worktree to
+  work in`, `made for a sub-agent`, `one of a burst: back in its home from
+  before the burst`, `one of a burst, and its home from before the burst is
+  gone`, `the chat was waiting for its first worktree`, or `the agent is
+  gone meanwhile`).
+
+Both have `worktree`, `branch`, `elsewhere` (running agents of other
+repositories, not considered) and `candidates`, every agent considered as
+`Kind:id(provider, worktree -> home, evidence[, working])`, where evidence
+is `Named`, `NamedEarlier`, `Made`, `Active` or `no evidence`.
+
+Other changes of `home` are logged too: `agent's home was removed`, `agent's
+home is no longer a worktree of <repo>` (a `listed` or catch-up),
+`worktree handed to the chat`, `saved chat's home is gone` (at startup), and,
+when a chat whose work moved is started again, `moved chat resumed in
+<place>` with `worktree`, `home` and `why` (`its work moved there`, or why
+not: `its home is not a directory`, `no provider conversation id yet`, `the
+provider cannot resume it from another directory`).
+
 ## Chat sessions
 
 A chat is one run of a provider's CLI as a child process of the daemon (no
@@ -365,7 +468,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | Method and path | Body | Does | Returns |
 |---|---|---|---|
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
-| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
+| `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, effort?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
 | `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
@@ -373,6 +476,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/questions/{request_id}` | `{ answers }` or `{ dismiss: true }` | Answers a question the agent asked the person, or leaves it unanswered | `204` |
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
+| `POST /chats/{id}/effort` | `{ effort }` (a string, or null) | Changes how hard the agent thinks | The `ChatSession` |
+| `POST /chats/{id}/mcp` | `{ reconnect? }` (a server's name) | Has the running agent look at its MCP servers again, after connecting to one of them again | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
 | `POST /chats/{id}/worktrees` | `{ path }` | Hands the chat a worktree someone else created for its work | The `ChatSession` |
@@ -414,14 +519,14 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   (the `prompt`, else the first `POST /messages`); the `user` item of the
   transcript holds the user's words only. It is said once. The worktree the
   agent then makes is linked to the chat the usual way (see "Worktrees an
-  agent creates") and becomes the chat's `home`; until then the chat has
-  `awaiting_worktree: true` (see "Where an agent belongs").
+  agent creates") and becomes the chat's `home`, whatever it is for; until
+  then the chat has `awaiting_worktree: true` (see "Where an agent belongs").
 - `POST /worktrees` is for a worktree the app made for the chat's work, when
   the user names such a workspace after its agent began. `path` joins the
-  chat's `spawned` (the workspace counts as opened by that agent) and, for a
-  chat that was `awaiting_worktree`, becomes its `home`: the chat belongs to
-  that workspace and no longer to the one it started in. `agent_chat`/`session`
-  says so; `agents`/`worktree_spawned` is not published, because no agent
+  chat's `spawned` (the workspace counts as opened by that agent) and becomes
+  its `home`, whether or not the chat was `awaiting_worktree` (which is false
+  from then on): the chat belongs to that workspace and no longer to the one
+  it was in. `agent_chat`/`session` says so; `agents`/`worktree_spawned` is not published, because no agent
   made it. The worktree is written to the record like one the agent made, so
   `GET /spawned` still lists it once the chat is removed. The agent is told, with
   its next message and outside the transcript, that the work has that
@@ -439,7 +544,9 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   (`running: false` and `resumable: false`; the message starts with "this
   chat has ended", and gives the reason when there is one to give).
 - **A message to an ended chat that is `resumable` continues it.** The CLI is
-  started again in the same worktree on the same conversation, in the
+  started again on the same conversation (in its `home` if its work moved
+  there and the provider can, else in its `worktree`: see "Where an agent
+  belongs"), in the
   session's `mode` and with its `requested_model` (Claude Code: `--resume
   <its session id>`, as after a restart), and the message is its next turn.
   The chat keeps its id, title, transcript, cost and `started_at_ms`. The
@@ -557,6 +664,32 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   what it was and a `session` event says so; nothing is added to the
   transcript. For Claude Code this is a `set_model` control request. A
   restored chat is started again with its `requested_model`.
+- `effort` is a level of the chat's model (`effort_levels`), at the start or
+  with `POST /effort`: `{ "effort": "low" }`, or `{ "effort": null }` for the
+  CLI's own default. It works like the model: the session's `effort` is the
+  one asked for (absent: the default), a live agent takes it from its next
+  request to the model on, also in the middle of a turn, an ended chat that is
+  `resumable` only keeps it, and a restored or continued chat is started with
+  it. `400 invalid` for a level the model does not have, for a provider
+  without levels, and in an ended chat that is not `resumable`. For a model
+  the CLI does not list, any level the CLI has is accepted.
+  The session's `effort_in_use` is what the agent says it works at, so the
+  default can be named; it is asked for after a chat's first turn and after
+  each change of effort or model.
+  When `POST /model` changes to a model without the chat's level, the effort
+  goes back to the default once the agent has taken the model, and a `notice`
+  in the transcript says so.
+  For Claude Code this is `--effort <level>` at the start and an
+  `apply_flag_settings` control request afterwards. Checked with Claude Code
+  2.1.352: the request changes `output_config.effort` of the next API request
+  (seen by a stand-in API), `null` goes back to the default, no settings file
+  is written, a level that does not exist is answered with `success` and
+  ignored (which is why the daemon checks it), `--resume` alone does not bring
+  the level back, and a level the model lacks becomes the nearest one it has,
+  or none. (`/effort low` as a message works too, "this session only", but
+  costs a turn.) Through a daemon: a change on a running chat, a turn after
+  it, a change to a model without levels, a restart, and a chat continued
+  after it was stopped.
 - `POST /stop` and `DELETE` wait until the process has gone. They ask it to
   leave (interrupt, then close its input) and kill it after 2 seconds.
 - Every route with an `{id}` answers `404 not_found` for an unknown chat.
@@ -595,8 +728,9 @@ that made it) and its cost starts at nothing.
 - **Files are not touched.** The worktree stays as it is, also what the agent
   did to it after the message gone back to.
 - **While a turn runs** (also one that waits for an answer) a fork has what
-  came before that turn, and a `notice` item that says so; the source goes on. In a chat's first turn
-  there is nothing to copy: `400 invalid`. A rewind works at any time.
+  came before that turn, and a `notice` item that says so; the source goes
+  on. In a chat's first turn there is nothing to copy: `400 invalid`. A
+  rewind works at any time.
 - **Sub-agents and background commands** that still run belong to the
   source. In the copy they are `stopped`, and its agent is told with the
   first message not to wait for them.
@@ -645,6 +779,41 @@ asked which words it had been told):
   is not safe here: it put back the files the agent had changed with `Edit`
   and `Write`, deleted the one it had made, left the one a shell command
   had made, and threw away a line a person had since added to one of them.
+
+### MCP servers
+
+A chat's agent has the MCP servers of the person's own setup and of the
+project. The session's `mcp_servers` says how each is. The daemon asks the
+agent when a turn starts, when it ends, and on `POST /chats/{id}/mcp`; the
+answer comes as a `session` event. With `{ "reconnect": "<name>" }` the agent
+first connects to that server again, which is `connecting` until it has
+answered. It is `400 invalid` for a chat whose agent is not running and for a
+name the chat does not have. The list is empty once the agent has ended.
+
+The CLI's answer holds each server's whole configuration. Only the name, the
+state, the scope and the number of tools are read of it
+(`crates/core/src/agents/chat/mcp.rs`); the command, the URL, the headers and
+the environment are neither told to a client, saved, nor logged. An error can
+repeat them, so everything in it that is in the configuration, any URL and
+any long word with digits in it becomes "…", and it is cut to 200 characters.
+
+Checked with Claude Code 2.1.352, with small servers made for it, by hand and
+through a daemon:
+
+- An `mcp_status` control request is answered with `mcpServers`, also before
+  the first message. `status` was `pending`, `connected`, `failed`,
+  `needs-auth` or `disabled`.
+- `mcp_reconnect` with `serverName` answers `success`, or an `error` when it
+  did not work; a server that never answers takes 30 seconds. A server that
+  was repaired could be used in the same chat afterwards.
+- **There is no on and off.** `mcp_toggle` works at once, but the CLI saves it
+  in `~/.claude.json` for the directory, so the server was off in another
+  chat there too. The list shows `off`; `/mcp` in a terminal changes it.
+- **Signing in** (`mcp_authenticate`) gives a URL and waits for the browser to
+  come back to an address of its own. That is left to `/mcp` in a terminal.
+- **No waiting for approval was seen.** Under `claude -p` the servers of a
+  project's `.mcp.json` were started without asking, in a directory nobody
+  had trusted. Should a CLI report such a state, its own word is shown.
 
 ### Slash commands
 
@@ -701,8 +870,8 @@ chat was last saved:
 
 | Last saved as | After the restart |
 |---|---|
-| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again in the same worktree on the same conversation, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
-| Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item, and the chat is `working` again |
+| Agent alive, no turn running (`idle`, `done`, `failed` with `running: true`) | The CLI is started again on the same conversation, in its `home` if its work moved into another worktree that is still there (Claude Code; the agent is told so with the next thing said to it), else in its `worktree`, in the mode it was in and with its `requested_model` (Claude Code: the usual arguments plus `--resume <its session id>`, `--permission-mode <mode>` and, with a model, `--model <id>`). Same status as before; the next message goes to it |
+| Agent alive, in a turn (`working` or `needs`) | The same, and the turn is picked up: the cut-short turn is closed with a `result` item (`interrupted: true`), then the daemon sends the agent "The app was closed during this turn. Continue from where you left off." as a `user` item (with the note that it works in its home, if it was started there), and the chat is `working` again |
 | Ended (`running: false`: stopped, exited or failed) | Listed as it was. Not started by the restart; `resumable` is worked out anew, and the next message starts it again if it is true (see [Routes](#routes)) |
 | Agent alive, but it cannot be started again | Ended (`running: false`, `failed`), with a last `error` item "This chat could not be continued after the app restarted: …" and the reason: the provider is gone or not installed, the worktree is not a directory any more, or the agent had not yet said which conversation it was in |
 
@@ -764,10 +933,16 @@ chat was last saved:
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
+      effort?,         // the effort level asked for; absent for the CLI's default
+      effort_in_use?,  // the level the agent says it works at
+      mcp_servers?,    // McpServer[]: of the running agent; absent when it has none
       can_fork?,       // true: POST /chats/{id}/fork works for this provider
       rewindable_from?, // id of the first user item the chat can be rewound to
       forked_from?     // ChatForkedFrom: the chat this one is a copy of
     }
+    McpServer { name, status, scope?, tools?, error? }
+      status: "connected" | "connecting" | "failed" | "needs_sign_in" | "off", or
+      another word of the provider's; tools: how many, when connected
     PendingPermission { request_id, item_id, tool, kind, target, at_ms,
                         description?, detail?, suggestions? }  // as on the permission item
     PendingQuestion   { request_id, item_id, questions, at_ms }  // as on the question item
@@ -1058,6 +1233,7 @@ Chats do not publish on topic `agents`, and do not use a terminal.
 | `fetchChats()`, `startChat(request)`, `fetchChat(id)` | The `GET`/`POST` routes |
 | `adoptWorktree(id, path)` | `POST /chats/{id}/worktrees`: the chat is handed a worktree made for its work |
 | `sendChatMessage(id, text)`, `interruptChat(id)`, `stopChat(id)`, `removeChat(id)` | The action routes |
+| `forkChat(id, beforeItem?)` | `POST /chats/{id}/fork`; answers with the copy's `ChatSession`. A view uses `copyChat` (`fork.ts`), which also puts the copy in the lists |
 | `renameChat(id, title)` | `POST /chats/{id}/title`; answers with the `ChatSession` |
 | `answerPermission(id, requestId, "allow" \| "deny", message?, suggestion?)` | Answers a request. `suggestion`: with `"allow"`, a suggestion's `id`, to not be asked the same again in this chat |
 | `answerQuestion(id, requestId, answers)` | Answers a question: `answers` is `{ [question text]: label \| label[] }`, one entry for every question |
@@ -1453,10 +1629,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   registered in `Background.tsx`, so it works with the sidebar hidden; a
   focused terminal keeps `Ctrl+N`). It is off with no repository open.
 - **An agent has one home workspace** (docs/ui-shell.md, "Which workspace
-  an agent belongs to"): the worktree it runs its work in, which for a chat
-  started in a workspace with no worktree yet becomes the first worktree it
-  makes or is handed. A worktree an agent *created* does not list that agent;
-  it only says who opened it. The tab asks the store which agents are a
+  an agent belongs to"): the worktree it runs its work in, which is where
+  it started until it makes a worktree to work in or is handed one ("Where an
+  agent belongs" above). A worktree an agent *created* for others to work in
+  does not list that agent; it only says who opened it. The tab asks the store which agents are a
   workspace's (`chatsOf`, `agentsOf`), so a tab in the main workspace never
   takes or keeps a chat a draft still holds, and a draft has no terminal
   agents. Wherever "of that workspace" is said below, that is what is meant.
@@ -1564,10 +1740,17 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   opens the model menu, and with one picks the listed model whose id or name
   it is (or has in it), `default` being the harness's own; a name the list
   does not have is sent to the agent as it stands, for its CLI to take.
+  `/effort <level>` changes the effort where the model has levels (a word
+  that is not one of them goes to the agent, as does every `/effort` of a
+  model without),
+  `/mcp` opens the list of the chat's MCP servers (below; with words after
+  it, or in a chat without servers, it goes to the agent),
   `/mode <auto|ask|accept-edits|plan>` and `/plan` change the mode as the
   mode switch does, and `/stop` (also `/interrupt`) is Stop. `/resume`
   (also `/history`, `/chats`) opens the chat history and `/rename <title>`
-  renames the tab's chat (both below). They stand in
+  renames the tab's chat (both below). `/fork` (also `/branch`) and
+  `/rewind` (also `/checkpoint`) copy the chat, below; the list has them only
+  for a chat that can be copied (`can_fork`). They stand in
   for a provider's command of the same name.
   `/clear` (also `/new`, `/reset`) makes the tab an empty chat with the same
   harness and stops the agent of the chat it leaves (`POST /stop`), unless
@@ -1579,6 +1762,25 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   daemon started the list has only the app's commands. A provider without a
   chat runs in its terminal, where its own slash menu works as it does in any
   terminal.
+- **Fork and rewind** (`fork.ts`, `RewindList.tsx`): both go on in a copy
+  ([Forking and rewinding](#forking-and-rewinding)), and the chat itself
+  stays in the history as it was. `/fork` and the command `agents.fork`
+  ("Fork chat") open the copy in a new agent tab beside this one, also while
+  the agent works (the copy then ends before the turn that runs).
+  `/rewind` and `agents.rewind` ("Rewind chat") open a list over the text
+  bar with the messages the person sent, from the whole transcript and the
+  newest first, with the keys of the chat history below: typing filters, Up
+  and Down move, Enter chooses, Escape or a press elsewhere closes. "Rewind
+  to here", an icon beside Copy on a message, does the same for that
+  message. This tab then shows a copy that ends before the message, and the
+  message's text and pictures are in the text bar to be changed; nothing is
+  sent. Text that was in the bar comes back with Up, pictures that were in
+  it stay, and queued messages are held. The chat the tab leaves has its
+  agent stopped, as with `/clear`. Both places say that files in the
+  worktree stay as they are now. Rewinding is not offered while the agent
+  works (`/rewind` says to stop it first), and neither is offered in a
+  sub-agent's view, for a provider that cannot copy a conversation, or, for
+  a rewind, on messages from before `rewindable_from`.
 - **Chat history** (`ChatHistory.tsx`, `history.ts`): `/resume` (also
   `/history`, `/chats`) and the command `agents.history` ("Show chat
   history") open a list over the text bar with every chat of the tab's
@@ -1588,8 +1790,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   tab" on the chat the tab shows or "In another tab" on one another agent
   tab shows, what the chat is doing (`chatMark`: "Working", "Needs you" for
   a request nobody answered, "Ended" once its agent has gone; nothing for a
-  chat that waits for a message), its harness and when it last changed
-  ("3m ago"). The list has a filter field, which has the keyboard: typing
+  chat that waits for a message, or for a copy nobody has written in yet),
+  "Copy" or "Rewound" on a copy of another chat (its tooltip names that
+  one), its harness and when it last changed ("3m ago"). The list has a filter field, which has the keyboard: typing
   keeps the chats with that in their title (`/resume login` opens the list
   with `login` typed), Up and Down move the highlight, Enter opens the
   highlighted chat, and Escape or a press anywhere else closes the list;
@@ -1904,6 +2107,14 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   "Weekly limit reached, resets Fri 9:00 AM". With several, the one reached
   shows and the tooltip has them all. It goes away once the window has
   started over.
+- **MCP servers** (`McpList.tsx`): `/mcp` and the command "Show MCP servers"
+  open a list over the text bar: each server, its state in words (how many
+  tools, why it failed) and its scope, with a button that connects again to
+  one that failed or needs a sign-in. The agent is asked when the list opens,
+  and every 2 seconds while a server is connecting. While one has failed,
+  "MCP server failed" stands beside the mode switch until the list was opened
+  once; the same failure in another chat of the window is not said again. A
+  chat without servers shows none of this.
 
 #### What the agent's text may draw
 

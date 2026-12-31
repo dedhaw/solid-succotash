@@ -6,6 +6,7 @@
  */
 import { useEffect } from "react";
 import { create } from "zustand";
+import { type AgentPlace, homeOf, samePath } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { fetchModels, fetchProviders, fetchSessions } from "./api";
@@ -18,12 +19,16 @@ import {
   providerSupportsChat,
   watchChats,
 } from "./chat";
+import { effortLevels } from "./effort";
 import type { Provider, ProviderModels, Session } from "./types";
 
 /** The harness picked last, offered first in the next empty chat. */
 const LAST_KEY = "agents.harness";
 /** The model picked with it. Absent: the harness's own default. */
 const LAST_MODEL_KEY = "agents.model";
+
+/** The effort level picked last with a harness. Absent: its own default. */
+const lastEffortKey = (providerId: string) => `agents.effort.${providerId}`;
 
 /** The mode picked last, which the next empty chat starts in. */
 const LAST_MODE_KEY = "agents.mode";
@@ -33,6 +38,13 @@ export interface ModelPick {
   provider: string;
   /** Null: the harness's own default. */
   model: string | null;
+}
+
+/** An effort level picked for a tab, as `ModelPick`. */
+export interface EffortPicked {
+  provider: string;
+  /** Null: the harness's own default. */
+  effort: string | null;
 }
 
 /** Names to show before the daemon has answered, or if it does not list the provider. */
@@ -59,6 +71,8 @@ interface AgentData {
   picked: Record<string, string>;
   /** The model picked with it, by tab id. */
   pickedModel: Record<string, ModelPick>;
+  /** The effort level picked with them, by tab id. */
+  pickedEffort: Record<string, EffortPicked>;
   /**
    * Tab and worktree pairs (`freshKey`) that asked for a new chat: not given
    * an older one. It holds until the tab is bound to a chat again there.
@@ -66,6 +80,13 @@ interface AgentData {
   fresh: Record<string, true>;
   /** Id of the tab whose model menu is open. */
   menu: string | null;
+  /**
+   * Agents whose home just became another worktree, and the worktree they
+   * left, by agent id. The tab that shows one keeps showing it there
+   * (`staysIn`) until its tabs have moved to the new workspace's stage, or
+   * the window decided they do not (`release`): at most `STAY_MS`.
+   */
+  staying: Record<string, string>;
 
   loadProviders: () => Promise<void>;
   loadModels: () => Promise<void>;
@@ -76,10 +97,23 @@ interface AgentData {
   noteChat: (chat: ChatSession) => void;
   /** Drops a chat the daemon no longer has. */
   dropChat: (id: string) => void;
+  /**
+   * The daemon said an agent's home is another worktree now (`agents`/`moved`,
+   * or `worktree_spawned` with `moved`): the lists say so without waiting for
+   * the daemon's, and the agent stays on show where it was (`staying`) until
+   * `release`. `from` is where it was, when the event says.
+   */
+  agentMoved: (kind: "terminal" | "chat", id: string, home: string, from?: string) => void;
+  /** The window has decided: the agent shows only where it belongs. */
+  release: (id: string) => void;
   /** The person's choice for a tab: kept for the tab, and as the last pick. */
   pick: (tabId: string, providerId: string, model?: string | null) => void;
   /** The model a tab's chat turned out to have. Not a choice: the last pick stays. */
   noteModel: (tabId: string, providerId: string, model: string | null) => void;
+  /** The person's choice of effort for a tab: kept for the tab, and as the last pick. */
+  pickEffort: (tabId: string, providerId: string, effort: string | null) => void;
+  /** The effort a tab's chat turned out to have, as `noteModel`. */
+  noteEffort: (tabId: string, providerId: string, effort: string | null) => void;
   setFresh: (tabId: string, worktree: string, fresh: boolean) => void;
   toggleMenu: (tabId: string) => void;
   closeMenu: () => void;
@@ -99,6 +133,57 @@ function withNoted(chats: ChatSession[]): ChatSession[] {
 
 /** Numbers the requests for the terminal sessions: only the newest one's answer counts. */
 let sessionsAsked = 0;
+
+/** How long an agent that moved stays on show where it was, if nobody says sooner. */
+export const STAY_MS = 6000;
+
+/** Where each agent was last known to belong, by agent id. */
+const homes = new Map<string, string>();
+const stays = new Map<string, ReturnType<typeof setTimeout>>();
+
+function expire(id: string): void {
+  clearTimeout(stays.get(id));
+  stays.set(
+    id,
+    setTimeout(() => useAgentData.getState().release(id), STAY_MS),
+  );
+}
+
+/**
+ * Notes where the listed agents belong. One whose home changed since it was
+ * last listed stays on show in the worktree it left for a moment: returned as
+ * the `staying` to set together with the list, so no tab sees its agent gone
+ * before the window has decided whether to follow it.
+ */
+function noteHomes(agents: readonly (AgentPlace & { id: string })[]): {
+  staying?: Record<string, string>;
+} {
+  let staying: Record<string, string> | null = null;
+  for (const agent of agents) {
+    const home = homeOf(agent);
+    const before = homes.get(agent.id);
+    homes.set(agent.id, home);
+    if (before === undefined || samePath(before, home)) continue;
+    staying = { ...(staying ?? useAgentData.getState().staying), [agent.id]: before };
+    expire(agent.id);
+  }
+  return staying ? { staying } : {};
+}
+
+/**
+ * The agent a tab is bound to has just left this workspace and is still on
+ * show in it (`staying`). A draft never holds one: its chats are its own
+ * wherever their agent works.
+ */
+export function staysIn(
+  agentId: string | undefined,
+  workspace: { path: string; draft?: unknown } | undefined,
+  staying: Record<string, string>,
+): boolean {
+  if (agentId === undefined || !workspace || workspace.draft) return false;
+  const left = staying[agentId];
+  return left !== undefined && samePath(left, workspace.path);
+}
 
 /**
  * What each tab showed last in each workspace (a chat's or a terminal
@@ -168,8 +253,10 @@ export const useAgentData = create<AgentData>((set, get) => ({
   sessions: null,
   picked: {},
   pickedModel: {},
+  pickedEffort: {},
   fresh: {},
   menu: null,
+  staying: {},
 
   loadProviders: async () => {
     try {
@@ -197,7 +284,7 @@ export const useAgentData = create<AgentData>((set, get) => ({
     try {
       const sessions = await fetchSessions();
       // An answer from before a newer request was sent may be from before what it was sent for.
-      if (mine === sessionsAsked) set({ sessions });
+      if (mine === sessionsAsked) set({ sessions, ...noteHomes(sessions) });
     } catch {
       // As above.
     }
@@ -205,6 +292,7 @@ export const useAgentData = create<AgentData>((set, get) => ({
   noteSession: (session) => {
     const sessions = get().sessions ?? [];
     if (!sessions.some((other) => other.id === session.id)) {
+      homes.set(session.id, homeOf(session));
       set({ sessions: [...sessions, session] });
     }
   },
@@ -222,6 +310,7 @@ export const useAgentData = create<AgentData>((set, get) => ({
     if (!known) noted.set(chat.id, chat);
     set({
       chats: known ? chats.map((other) => (other === known ? chat : other)) : [...chats, chat],
+      ...noteHomes([chat]),
     });
   },
   dropChat: (id) => {
@@ -232,6 +321,36 @@ export const useAgentData = create<AgentData>((set, get) => ({
     if (chats?.some((chat) => chat.id === id)) {
       set({ chats: chats.filter((chat) => chat.id !== id) });
     }
+  },
+  agentMoved: (kind, id, home, from) => {
+    const list: (AgentPlace & { id: string })[] | null =
+      kind === "chat" ? get().chats : get().sessions;
+    const known = list?.find((agent) => agent.id === id);
+    const moved = known !== undefined && !samePath(homeOf(known), home);
+    // Where it was: the event says, else the list that has not heard of the move yet.
+    const before = from || (moved ? homeOf(known) : undefined);
+    const left = before !== undefined && !samePath(before, home) ? before : undefined;
+    homes.set(id, home);
+    if (!moved && left === undefined) return;
+    if (left !== undefined) expire(id);
+    const at = (agent: { id: string }) => agent.id === id;
+    set({
+      ...(moved && kind === "chat"
+        ? { chats: (get().chats ?? []).map((chat) => (at(chat) ? { ...chat, home } : chat)) }
+        : {}),
+      ...(moved && kind === "terminal"
+        ? { sessions: (get().sessions ?? []).map((one) => (at(one) ? { ...one, home } : one)) }
+        : {}),
+      ...(left !== undefined ? { staying: { ...get().staying, [id]: left } } : {}),
+    });
+  },
+  release: (id) => {
+    clearTimeout(stays.get(id));
+    stays.delete(id);
+    if (!(id in get().staying)) return;
+    const staying = { ...get().staying };
+    delete staying[id];
+    set({ staying });
   },
   pick: (tabId, providerId, model = null) => {
     set({
@@ -251,6 +370,20 @@ export const useAgentData = create<AgentData>((set, get) => ({
     if (known?.provider === providerId && known.model === model) return;
     set({ pickedModel: { ...get().pickedModel, [tabId]: { provider: providerId, model } } });
   },
+  pickEffort: (tabId, providerId, effort) => {
+    get().noteEffort(tabId, providerId, effort);
+    try {
+      if (effort === null) localStorage.removeItem(lastEffortKey(providerId));
+      else localStorage.setItem(lastEffortKey(providerId), effort);
+    } catch {
+      // As above.
+    }
+  },
+  noteEffort: (tabId, providerId, effort) => {
+    const known = get().pickedEffort[tabId];
+    if (known?.provider === providerId && known.effort === effort) return;
+    set({ pickedEffort: { ...get().pickedEffort, [tabId]: { provider: providerId, effort } } });
+  },
   setFresh: (tabId, worktree, fresh) => {
     const key = freshKey(tabId, worktree);
     const next = { ...get().fresh };
@@ -269,7 +402,10 @@ export const useAgentData = create<AgentData>((set, get) => ({
 export function resetAgentData(): void {
   noted.clear();
   lastShown.clear();
-  sessionsAsked = 0;
+  homes.clear();
+  for (const timer of stays.values()) clearTimeout(timer);
+  stays.clear();
+  sessionsAsked += 1;
   useAgentData.setState({
     providers: null,
     models: null,
@@ -278,8 +414,10 @@ export function resetAgentData(): void {
     sessions: null,
     picked: {},
     pickedModel: {},
+    pickedEffort: {},
     fresh: {},
     menu: null,
+    staying: {},
   });
 }
 
@@ -345,6 +483,24 @@ export function modelFor(
   return entry?.models.some((candidate) => candidate.id === model) ? model : null;
 }
 
+/**
+ * The effort of a tab's next chat with `model` of `providerId`: what was
+ * picked for the tab with that harness, else what was picked last anywhere
+ * with it. Null, the harness's own default, for a level the model lacks.
+ */
+export function effortFor(
+  tabId: string,
+  providerId: string,
+  model: string | null,
+  state: Pick<AgentData, "models" | "pickedEffort">,
+): string | null {
+  const ofTab = state.pickedEffort[tabId];
+  const effort = ofTab?.provider === providerId ? ofTab.effort : stored(lastEffortKey(providerId));
+  return effort !== null && effortLevels(state.models, providerId, model).includes(effort)
+    ? effort
+    : null;
+}
+
 /** The name to show for a model: the provider's name for it, else its id. */
 export function modelName(
   models: ProviderModels[] | null,
@@ -364,7 +520,10 @@ function start(): () => void {
   void data.loadModels();
   void data.loadSessions();
   const stopChats = watchChats(
-    (chats) => useAgentData.setState({ chats: withNoted(chats) }),
+    (chats) => {
+      const listed = withNoted(chats);
+      useAgentData.setState({ chats: listed, ...noteHomes(listed) });
+    },
     (error) => {
       // A daemon from before chat sessions answers 404: every tab is an empty
       // chat. Anything else (no answer, a daemon still starting) says nothing:

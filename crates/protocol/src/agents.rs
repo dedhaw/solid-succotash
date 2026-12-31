@@ -54,6 +54,10 @@ pub struct AgentModel {
     /// Human name. The id again when the CLI gives none.
     pub name: String,
     pub description: Option<String>,
+    /// How hard the model can be told to think, least first, in the CLI's
+    /// own words (`low`, `max`). Empty when it has no such levels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort_levels: Vec<String>,
 }
 
 /// One entry of `GET /api/agents/models`: a provider that is installed and
@@ -71,6 +75,10 @@ pub struct ProviderModels {
     pub default_label: Option<String>,
     /// Empty when the CLI gave no list.
     pub models: Vec<AgentModel>,
+    /// The effort levels of the model used when none is asked for. Empty
+    /// when it has none, or the CLI does not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_effort_levels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,16 +113,19 @@ pub struct Session {
     /// The model it was started with. Null: the CLI's own default.
     #[serde(default)]
     pub model: Option<String>,
-    /// The worktree whose workspace the session belongs to: `worktree`, or
-    /// the repository's main worktree once `worktree` has been removed.
-    /// Empty only in a file saved before there was one; the daemon always
-    /// answers with it set.
+    /// The one worktree whose workspace the session belongs to. It is
+    /// `worktree` at the start, and becomes a worktree the agent creates to
+    /// work in (not one of several made at once). If the home worktree is
+    /// removed it falls back to `worktree`, or to the repository's main
+    /// worktree when that is gone too. Empty only in a file saved before
+    /// there was one; the daemon always answers with it set.
     #[serde(default)]
     pub home: String,
 }
 
 /// Payload of the `agents`/`moved` event: a terminal session's `home`
-/// changed, because the worktree it was in is gone.
+/// changed, because the agent created a worktree to work in or because the
+/// worktree it was in is gone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMoved {
     /// Id of the `Session`.
@@ -184,7 +195,8 @@ pub struct SpawningAgent {
     /// Id of the `Session` or `ChatSession`.
     pub id: String,
     pub provider: String,
-    /// The worktree the agent itself runs in.
+    /// The worktree the agent was started in. Where it belongs now is
+    /// `home` of its session; see `moved` and `from` of the event.
     pub worktree: String,
 }
 
@@ -199,6 +211,15 @@ pub struct WorktreeSpawned {
     /// Null when the new worktree has no branch checked out.
     pub branch: Option<String>,
     pub agent: SpawningAgent,
+    /// True when this made `path` the agent's `home`: it created the
+    /// worktree to work in. False when the agent stays where it was (the
+    /// worktree is for a sub-agent, or one of several made at once).
+    #[serde(default)]
+    pub moved: bool,
+    /// The agent's `home` just before this. Empty only in a payload from a
+    /// daemon that did not say it.
+    #[serde(default)]
+    pub from: String,
     /// Id of the workspace (`WorkspaceGroup`) the new worktree joined: the one
     /// that holds the agent's home, or for an agent at home in the main
     /// worktree the workspace its first worktree started. Empty when the
@@ -733,8 +754,10 @@ pub struct ChatSession {
     /// daemon's machine.
     pub worktree: String,
     /// The one worktree whose workspace the chat belongs to. It is `worktree`
-    /// at the start. A chat started with `make_worktree` moves, once, to the
-    /// first worktree it creates or is handed. If the home worktree is
+    /// at the start, and becomes a worktree the chat creates to work in or is
+    /// handed. A worktree made for a sub-agent, or one of several made at
+    /// once, does not change it, except that the first worktree of a chat
+    /// started with `make_worktree` always does. If the home worktree is
     /// removed it falls back to `worktree`, or to the repository's main
     /// worktree when that is gone too. Empty only in a file saved before
     /// there was one; the daemon always answers with it set.
@@ -806,6 +829,19 @@ pub struct ChatSession {
     /// show this instead. Absent while the agent is in a mode the app knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_mode: Option<String>,
+    /// The effort level that was asked for, at start or with
+    /// `POST /api/agents/chats/{id}/effort`. Absent: the CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The effort level the agent says it works at, which is how its default
+    /// is known. Absent until it has said so, or when the model has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_in_use: Option<String>,
+    /// The MCP servers of the running agent, as of the start or end of the
+    /// last turn or the last `POST /api/agents/chats/{id}/mcp`. Empty when it
+    /// has none, and once it has ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServer>,
     /// True if the provider can copy a conversation, so that this chat can
     /// be forked: `POST /api/agents/chats/{id}/fork`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -841,6 +877,33 @@ pub struct ForkChat {
     pub before_item: Option<String>,
 }
 
+/// An MCP server of a chat. Its command, URL, headers and environment are
+/// never told: they can hold credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    /// `connected`, `connecting`, `failed`, `needs_sign_in` or `off`; any
+    /// other word is the provider's own.
+    pub status: String,
+    /// Where it is set up, in the provider's word (`project`, `user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// How many tools it has. Absent unless it is connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<u32>,
+    /// Why it failed: one short line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/mcp`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshMcp {
+    /// Name of a server to connect to again first. Omit to only look again.
+    #[serde(default)]
+    pub reconnect: Option<String>,
+}
+
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so
 /// far. Events of this session with a `seq` greater than `session.seq` come
 /// after this snapshot; the others are already in it.
@@ -873,10 +936,21 @@ pub struct StartChat {
     /// A model id from `GET /api/agents/models`. Omit for the CLI's default.
     #[serde(default)]
     pub model: Option<String>,
+    /// One of the model's `effort_levels`. Omit for the CLI's default.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// Pictures of the first message, as in [`SendChatMessage::images`].
     /// With pictures and no `prompt` they are the first message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ChatImageRef>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/effort`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetChatEffort {
+    /// Null or absent: back to the CLI's own default.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 /// Body of `POST /api/agents/chats/{id}/model`.
@@ -1072,13 +1146,16 @@ mod tests {
                     id: "sonnet".into(),
                     name: "Sonnet 5.5".into(),
                     description: Some("Most efficient for simpler tasks".into()),
+                    effort_levels: vec!["low".into(), "high".into()],
                 },
                 AgentModel {
                     id: "ollama/qwen".into(),
                     name: "ollama/qwen".into(),
                     description: None,
+                    effort_levels: Vec::new(),
                 },
             ],
+            default_effort_levels: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&entry).unwrap(),
@@ -1089,7 +1166,8 @@ mod tests {
                 "default_label": "Opus 5.5",
                 "models": [
                     { "id": "sonnet", "name": "Sonnet 5.5",
-                      "description": "Most efficient for simpler tasks" },
+                      "description": "Most efficient for simpler tasks",
+                      "effort_levels": ["low", "high"] },
                     { "id": "ollama/qwen", "name": "ollama/qwen", "description": null },
                 ],
             })
@@ -1124,6 +1202,8 @@ mod tests {
                 provider: "claude".into(),
                 worktree: "/repo".into(),
             },
+            moved: true,
+            from: "/repo-wt/earlier".into(),
             workspace: "ws_1".into(),
         };
         assert_eq!(
@@ -1138,9 +1218,23 @@ mod tests {
                     "provider": "claude",
                     "worktree": "/repo",
                 },
+                "moved": true,
+                "from": "/repo-wt/earlier",
                 "workspace": "ws_1",
             })
         );
+    }
+
+    #[test]
+    fn worktree_spawned_from_an_older_daemon_moved_nobody() {
+        let event: WorktreeSpawned = serde_json::from_str(
+            r#"{ "repo": "/repo", "path": "/repo-wt/fix", "branch": "fix",
+                 "agent": { "kind": "terminal", "id": "s1", "provider": "claude",
+                            "worktree": "/repo" } }"#,
+        )
+        .unwrap();
+        assert!(!event.moved);
+        assert_eq!(event.from, "");
     }
 
     #[test]

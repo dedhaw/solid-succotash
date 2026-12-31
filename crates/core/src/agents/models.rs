@@ -40,6 +40,9 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MODELS: usize = 500;
 const MAX_NAME_CHARS: usize = 200;
 const MAX_DESCRIPTION_CHARS: usize = 500;
+/// Most effort levels kept of one model, and the longest name of one.
+const MAX_EFFORT_LEVELS: usize = 12;
+const MAX_EFFORT_CHARS: usize = 24;
 /// The id of our `initialize` request to Claude Code.
 const INITIALIZE_REQUEST_ID: &str = "models-1";
 
@@ -49,6 +52,8 @@ pub(super) struct Listing {
     pub models: Vec<AgentModel>,
     /// Name of the model the CLI uses when none is asked for, if it says.
     pub default_label: Option<String>,
+    /// The effort levels of that model, if it has any.
+    pub default_effort_levels: Vec<String>,
 }
 
 /// A model asked for in a request: trimmed, with an empty one counting as
@@ -79,6 +84,49 @@ pub(super) fn validate_model(model: Option<String>) -> Result<Option<String>> {
     Ok(Some(model.to_string()))
 }
 
+/// True for a word that can name an effort level.
+pub(super) fn is_effort_level(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= MAX_EFFORT_CHARS
+        && word.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && word
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
+}
+
+/// An effort level asked for in a request: trimmed, in small letters, with an
+/// empty one counting as none. Whether the model has it is checked by
+/// [`check_effort`].
+pub(super) fn validate_effort(effort: Option<String>) -> Result<Option<String>> {
+    let Some(effort) = effort else {
+        return Ok(None);
+    };
+    let effort = effort.trim().to_ascii_lowercase();
+    if effort.is_empty() {
+        return Ok(None);
+    }
+    if !is_effort_level(&effort) {
+        return Err(Error::Invalid("effort is not the name of a level".into()));
+    }
+    Ok(Some(effort))
+}
+
+/// Refuses a level that is not one of `levels`: those of the model in
+/// question, or all the CLI has when the model's own are not known.
+pub(super) fn check_effort(effort: &str, levels: &[String]) -> Result<()> {
+    if levels.iter().any(|level| level == effort) {
+        return Ok(());
+    }
+    Err(Error::Invalid(if levels.is_empty() {
+        "this model has no effort levels to choose from".into()
+    } else {
+        format!(
+            "this model has no effort level \"{effort}\"; it has {}",
+            levels.join(", ")
+        )
+    }))
+}
+
 /// True for an id that can be offered: one a request would accept as it is,
 /// with no blanks or control characters in it.
 pub(super) fn listable_id(id: &str) -> bool {
@@ -106,7 +154,33 @@ fn add(models: &mut Vec<AgentModel>, id: &str, name: Option<&str>, description: 
             .and_then(|name| bounded(name, MAX_NAME_CHARS))
             .unwrap_or_else(|| id.to_string()),
         description: description.and_then(|text| bounded(text, MAX_DESCRIPTION_CHARS)),
+        effort_levels: Vec::new(),
     });
+}
+
+/// The effort levels of one entry of Claude Code's list, in its order.
+fn claude_effort_levels(entry: &Value) -> Vec<String> {
+    if entry["supportsEffort"] != true {
+        return Vec::new();
+    }
+    let mut levels: Vec<String> = Vec::new();
+    for level in entry["supportedEffortLevels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        match level.as_str() {
+            Some(level)
+                if levels.len() < MAX_EFFORT_LEVELS
+                    && is_effort_level(level)
+                    && !levels.iter().any(|known| known == level) =>
+            {
+                levels.push(level.to_string());
+            }
+            _ => {}
+        }
+    }
+    levels
 }
 
 /// One model per line: `id`, or `id<TAB>name`. When any line has a tab, only
@@ -212,6 +286,7 @@ pub(super) fn parse_claude_initialize(line: &str) -> Option<Listing> {
             continue;
         };
         if value == "default" {
+            listing.default_effort_levels = claude_effort_levels(entry);
             continue;
         }
         let name = entry["displayName"].as_str();
@@ -227,6 +302,9 @@ pub(super) fn parse_claude_initialize(line: &str) -> Option<Listing> {
             name,
             entry["description"].as_str(),
         );
+        if let Some(model) = listing.models.iter_mut().find(|model| model.id == value) {
+            model.effort_levels = claude_effort_levels(entry);
+        }
     }
     (!listing.models.is_empty()).then_some(listing)
 }
@@ -276,7 +354,7 @@ pub(super) async fn list(
     };
     Some(Listing {
         models,
-        default_label: None,
+        ..Listing::default()
     })
 }
 
@@ -359,13 +437,16 @@ mod tests {
                     "models": [
                         { "value": "default", "displayName": "Default (recommended)",
                           "description": "Opus 5.5 · For complex work and everyday tasks",
-                          "resolvedModel": "claude-opus-5-5", "supportsEffort": true },
+                          "resolvedModel": "claude-opus-5-5", "supportsEffort": true,
+                          "supportedEffortLevels": ["low", "medium", "max"] },
                         { "value": "opus", "displayName": "Opus 5.5",
                           "description": "For complex work and everyday tasks",
-                          "resolvedModel": "claude-opus-5-5" },
+                          "resolvedModel": "claude-opus-5-5", "supportsEffort": true,
+                          "supportedEffortLevels": ["low", "medium", "max"] },
                         { "value": "sonnet", "displayName": "Sonnet 5.5",
                           "description": "Most efficient for simpler tasks",
-                          "resolvedModel": "claude-sonnet-5-5" },
+                          "resolvedModel": "claude-sonnet-5-5", "supportsEffort": true,
+                          "supportedEffortLevels": ["low", "--yolo", "low", 7, "High", "high"] },
                         { "value": "claude-haiku-4-5-20251001", "displayName": "Haiku 4.5",
                           "resolvedModel": "claude-haiku-4-5-20251001", "overflow": true },
                     ],
@@ -385,21 +466,26 @@ mod tests {
                     id: "opus".into(),
                     name: "Opus 5.5".into(),
                     description: Some("For complex work and everyday tasks".into()),
+                    effort_levels: vec!["low".into(), "medium".into(), "max".into()],
                 },
                 AgentModel {
                     id: "sonnet".into(),
                     name: "Sonnet 5.5".into(),
                     description: Some("Most efficient for simpler tasks".into()),
+                    // Only what can be the name of a level, once.
+                    effort_levels: vec!["low".into(), "high".into()],
                 },
                 AgentModel {
                     id: "claude-haiku-4-5-20251001".into(),
                     name: "Haiku 4.5".into(),
                     description: None,
+                    effort_levels: Vec::new(),
                 },
             ]
         );
         // The default is told as the model it stands for.
         assert_eq!(listing.default_label.as_deref(), Some("Opus 5.5"));
+        assert_eq!(listing.default_effort_levels, ["low", "medium", "max"]);
         // Nothing but the models' own fields is in what is kept.
         let kept = format!("{listing:?}");
         for secret in ["someone@example.com", "Secret Org", "0000-secret", "4242"] {
@@ -496,11 +582,13 @@ mod tests {
                     id: "gpt-6-luna".into(),
                     name: "GPT-6-Luna".into(),
                     description: Some("Fast and affordable model for easier tasks.".into()),
+                    effort_levels: Vec::new(),
                 },
                 AgentModel {
                     id: "gpt-plain".into(),
                     name: "gpt-plain".into(),
                     description: None,
+                    effort_levels: Vec::new(),
                 },
             ]
         );
@@ -522,11 +610,13 @@ mod tests {
                     id: "gemini-4-neon-high".into(),
                     name: "Gemini Neon (High)".into(),
                     description: None,
+                    effort_levels: Vec::new(),
                 },
                 AgentModel {
                     id: "gemini-4-neon-low".into(),
                     name: "Gemini Neon (Low)".into(),
                     description: None,
+                    effort_levels: Vec::new(),
                 },
             ]
         );
@@ -606,6 +696,7 @@ mod tests {
         let listing = Listing {
             models: parse_lines("a\nb\n"),
             default_label: None,
+            ..Listing::default()
         };
         let start = Instant::now();
         let auth = AuthStatus::SignedIn;

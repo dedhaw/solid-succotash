@@ -40,6 +40,7 @@ import { rankPaths } from "../editor/quickOpen";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
 import {
+  effortFor,
   freshKey,
   harnessFor,
   lastMode,
@@ -49,6 +50,7 @@ import {
   noteShown,
   providerName,
   rememberMode,
+  staysIn,
   useAgentData,
   useAgentFeed,
 } from "./agentData";
@@ -66,13 +68,16 @@ import {
   DEFAULT_CHAT_MODE,
   dismissQuestion,
   interruptChat,
+  type McpServer,
   nextChatMode,
   type PermissionDecision,
   type PermissionItem,
   providerSupportsChat,
+  refreshMcp,
   removeChat,
   renameChat,
   sendChatMessage,
+  setChatEffort,
   setChatMode,
   setChatModel,
   startChat,
@@ -103,8 +108,15 @@ import {
   saveEdit,
   useDrafts,
 } from "./drafts";
+
+import { EffortPick } from "./EffortPick";
+import { effortChoices, effortLevels } from "./effort";
+
+import { canRewindTo, copyChat, rewindPoints } from "./fork";
+
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
+import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import {
@@ -120,7 +132,9 @@ import {
 import { Pictures } from "./Pictures";
 import type { AnswerQuestion } from "./Question";
 import { Queued } from "./Queued";
+import { RewindList } from "./RewindList";
 import { ChoiceMenu, SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
+import { showChatBeside } from "./show";
 import { beginStart, startingElsewhere, useStarting } from "./starting";
 import { closeSubagent, mainItems, showSubagent, subagentView, useSubagentView } from "./subagent";
 import { TerminalAgent } from "./TerminalAgent";
@@ -131,6 +145,8 @@ import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
 const MODE_SHORTCUT = "Mod+Shift+M";
+
+const NO_SERVERS: readonly McpServer[] = [];
 
 /** The text bar grows with its text up to this height, then scrolls. */
 const INPUT_MAX_PX = 160;
@@ -227,6 +243,12 @@ export interface AgentChoice {
   last?: string | undefined;
   /** The harness picked for the tab by hand, if any. */
   picked?: string | undefined;
+  /**
+   * The tab's agent has just left this workspace for a worktree it made and
+   * is still on show here (`staysIn`, agentData.ts): the tab keeps it until
+   * the window has followed it or decided not to.
+   */
+  held?: boolean | undefined;
 }
 
 /** The terminal agents that run in a workspace. A draft has none. */
@@ -247,8 +269,9 @@ function runningIn(place: Place, sessions: Session[] | null): Session[] {
 export function agentForTab(
   tab: Pick<Tab, "id" | "ref" | "ws">,
   place: Place,
-  { chats, sessions, taken, fresh, last, picked }: AgentChoice,
+  { chats, sessions, taken, fresh, last, picked, held }: AgentChoice,
 ): string | undefined {
+  if (held && tab.ref !== undefined) return tab.ref;
   const running = runningIn(place, sessions);
   const isChat = tab.ref !== undefined && chats.some((chat) => chat.id === tab.ref);
   if (tab.ref !== undefined && !isChat) {
@@ -273,6 +296,11 @@ export function agentForTab(
  * worktree of its own, but it is not the main workspace: only the chats that
  * were started in it are its chats, and no terminal agent is. The store's
  * `chatsOf` / `agentsOf` say which agents are a workspace's.
+ *
+ * An agent that makes a worktree for itself belongs there from then on, and
+ * its tabs move to that workspace's stage with it (`worktreeSpawned`,
+ * app/workspace/sync.ts). Until they have, the tab keeps the agent (`held`)
+ * instead of letting go of one that is no longer its workspace's.
  */
 function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   const worktree = workspace?.path ?? null;
@@ -291,6 +319,7 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   const dropChat = useAgentData((state) => state.dropChat);
   const setFresh = useAgentData((state) => state.setFresh);
   const updateTab = useWorkspace((state) => state.updateTab);
+  const held = useAgentData((state) => staysIn(tab.ref, workspace, state.staying));
   const [loaded, setLoaded] = useState<ChatTranscript | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `workspaces` says which chat is whose (`chatsOf` reads the drafts)
@@ -306,6 +335,7 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
       fresh,
       last: lastShownIn(tab.id, scope),
       picked,
+      held,
     });
     if (next !== undefined) {
       noteShown(tab.id, scope, next);
@@ -325,15 +355,19 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
     fresh,
     picked,
     others,
+    held,
     starts,
     updateTab,
     setFresh,
   ]);
 
-  /** The terminal agent the tab is bound to, while it runs here. */
+  /** The terminal agent the tab is bound to, while it runs here (or has just left: `held`). */
   const terminal =
     tab.ref !== undefined && workspace
-      ? runningIn(workspace, sessions).find((session) => session.id === tab.ref)
+      ? (held
+          ? (sessions ?? []).filter((session) => session.status === "running")
+          : runningIn(workspace, sessions)
+        ).find((session) => session.id === tab.ref)
       : undefined;
   // A terminal agent's id is no chat's: there is no transcript to ask for.
   const chatId = terminal ? undefined : tab.ref;
@@ -355,9 +389,13 @@ function useTabAgent(tab: Tab, workspace: Workspace | undefined) {
   }, [chatId, dropChat]);
 
   const here = (session: ChatSession) =>
-    workspace !== undefined && chatsOf(workspace, [session]).length > 0;
-  const transcript = loaded && loaded.session.id === chatId && here(loaded.session) ? loaded : null;
-  const listed = chatId ? chats?.find((chat) => chat.id === chatId && here(chat)) : undefined;
+    workspace !== undefined &&
+    ((held && session.id === tab.ref) || chatsOf(workspace, [session]).length > 0);
+  const known = chatId ? chats?.find((chat) => chat.id === chatId) : undefined;
+  const listed = known && here(known) ? known : undefined;
+  // Where the chat belongs, the list says first: it hears of a move before the transcript does.
+  const transcript =
+    loaded && loaded.session.id === chatId && here(known ?? loaded.session) ? loaded : null;
   return {
     transcript,
     /** The session as far as it is known: from the transcript, else from the list. */
@@ -385,7 +423,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const menuOpen = useAgentData((state) => state.menu === tab.id);
   /** The daemon's list of chats has come: which chat the tab shows is settled. */
   const chatsKnown = useAgentData((state) => state.chats !== null);
-  const { toggleMenu, pick, noteModel, setFresh, noteChat } = useAgentData.getState();
+  const pickedEffort = useAgentData((state) => state.pickedEffort);
+  const { toggleMenu, pick, noteModel, pickEffort, noteEffort, setFresh, noteChat } =
+    useAgentData.getState();
 
   const worktree = workspace?.path ?? null;
   /** What the tab shows the chat of: a draft shares its path with the main worktree. */
@@ -455,17 +495,27 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * what its filter starts with. `count` tells one opening from the next.
    */
   const [chatList, setChatList] = useState<{ filter: string; count: number } | null>(null);
+  /** The list of messages to go back to is open over the text bar (`RewindList.tsx`). */
+  const [rewinding, setRewinding] = useState(false);
+  /** A copy of the chat is on its way: a second press does not make another. */
+  const copying = useRef(false);
   // Typing goes on in the text bar after a press on anything else here.
   const focusInput = useCallback(() => input.current?.focus({ preventScroll: true }), []);
 
   // The tab moved on to another workspace: what was typed for the last one stays there.
-  const [layer, setLayer] = useState({ scope, count: 0 });
-  if (layer.scope !== scope) {
-    if (scope !== null && draftBecame(layer.scope) === scope) {
-      // The draft got its worktree: the same workspace and the same chat, under its name.
-      setLayer({ scope, count: layer.count });
+  const agentId = session?.id ?? terminal?.id;
+  const [layer, setLayer] = useState({ scope, count: 0, agent: agentId });
+  if (layer.scope === scope) {
+    if (layer.agent !== agentId) setLayer({ ...layer, agent: agentId });
+  } else {
+    // The draft got its worktree: the same workspace and the same chat, under its name.
+    const named = scope !== null && draftBecame(layer.scope) === scope;
+    // The tab went with its agent into the worktree that agent made: the same agent.
+    const followed = agentId !== undefined && agentId === layer.agent;
+    if (named || followed) {
+      setLayer({ ...layer, scope });
     } else {
-      setLayer({ scope, count: layer.count + 1 });
+      setLayer({ scope, count: layer.count + 1, agent: agentId });
       setPending(null);
       setError(null);
       setAdding(0);
@@ -474,12 +524,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       setSentHere([]);
       setRecall(null);
       setChatList(null);
+      setRewinding(false);
     }
   }
   // Another chat in the same workspace starts at its own end, not where the
   // last one was scrolled to. The first message of an empty chat is no move.
   const [shown, setShown] = useState({ chat: tab.ref, count: 0 });
   if (shown.chat !== tab.ref) {
+    setRewinding(false);
     setShown({ chat: tab.ref, count: shown.count + (shown.chat === undefined ? 0 : 1) });
   }
 
@@ -516,6 +568,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       : modelFor(tab.id, providerId, { models, picked, pickedModel }, !alive);
   /** What the selector says: the model, or the harness when the model is its default. */
   const selected = modelId === null ? name : modelName(models, providerId, modelId);
+
+  // The effort level, kept as the model is. No levels: neither picker nor command.
+  const levels = effortLevels(models, providerId, modelId);
+  const askedEffort = session?.effort ?? null;
+  useLayoutEffect(() => {
+    if (chatId && chatProvider) noteEffort(tab.id, chatProvider, askedEffort);
+  }, [chatId, chatProvider, askedEffort, tab.id, noteEffort]);
+  const effort = effortFor(tab.id, providerId, modelId, { models, pickedEffort });
+  const effortInUse = live && askedEffort === effort ? session?.effort_in_use : undefined;
 
   // What its sub-agents say is shown with each of them, not in the chat.
   const every = transcript?.items;
@@ -610,6 +671,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const stalled = session !== null && (!session.running || session.status === "failed");
   const paused = queue.length > 0 && (held || stalled);
 
+  /**
+   * The chat can be copied, whole (fork) or up to a message (rewind). Not
+   * offered over a sub-agent's view: a copy is of the chat, not of that.
+   */
+  const canFork = session?.can_fork === true && userCount > 0 && !sub;
+  const canRewind = canFork && session.rewindable_from !== undefined && !busy;
+
   // The slash menu: open while a command's name is being typed, until Escape.
   const slashId = useId();
   const slash = chatMode ? slashQuery(text) : null;
@@ -622,9 +690,25 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const argument = chatMode ? choiceQuery(text) : null;
   const choiceWanted = argument !== null && focus && slashClosed !== text;
   const listed = useChatCommands(providerId, worktree, slashWanted || choiceWanted);
+  // The chat's MCP servers. None: neither the list nor its command.
+  const servers = session?.mcp_servers ?? NO_SERVERS;
+  const noServers = !alive || servers.length === 0;
+  /** The chat whose list of servers is open over the text bar. */
+  const [mcpOf, setMcpOf] = useState<string | null>(null);
+  const mcpOpen = mcpOf !== null && mcpOf === session?.id && !noServers;
+  const noEffort = levels.length === 0;
+  const commands = useMemo(
+    () =>
+      slashCommands(listed, [
+        ...(noEffort ? (["effort"] as const) : []),
+        ...(noServers ? (["mcp"] as const) : []),
+        ...(canFork ? [] : (["fork", "rewind"] as const)),
+      ]),
+    [listed, noEffort, canFork, noServers],
+  );
   const matches = useMemo(
-    () => (slashWanted ? matchCommands(slashCommands(listed), slash ?? "") : []),
-    [slashWanted, listed, slash],
+    () => (slashWanted ? matchCommands(commands, slash ?? "") : []),
+    [slashWanted, commands, slash],
   );
   const [slashAt, setSlashAt] = useState({ query: slash, index: 0 });
   // Other letters, other rows: the highlight starts at the best one again.
@@ -637,18 +721,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const argued = useMemo(
     () =>
       choiceWanted && argument
-        ? (slashCommands(listed).find((command) =>
+        ? (commands.find((command) =>
             [command.name, ...command.aliases].some((name) => name.toLowerCase() === argument.name),
           ) ?? null)
         : null,
-    [choiceWanted, argument, listed],
+    [choiceWanted, argument, commands],
   );
   const ofModel = argued?.name === "model";
   const choices = useMemo(() => {
     if (!argued || !argument) return [];
     const all = ofModel
       ? modelChoices(models, providerId, modelId)
-      : hintChoices(argued.argument_hint);
+      : argued.run === "effort"
+        ? effortChoices(levels, effort, effortInUse)
+        : hintChoices(argued.argument_hint);
     // The app's `/mode` starts on the mode in use.
     const marked =
       argued.run === "mode"
@@ -657,7 +743,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           )
         : all;
     return matchChoices(marked, argument.arg);
-  }, [argued, argument, ofModel, models, providerId, modelId, mode]);
+  }, [argued, argument, ofModel, models, providerId, modelId, mode, levels, effort, effortInUse]);
   // A command that needs its argument starts on a row: the model in use, else
   // the first. One that runs without starts on none, and Enter sends what is typed.
   const choiceStart =
@@ -685,10 +771,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     () =>
       named === null
         ? null
-        : (slashCommands(listed).find((command) =>
+        : (commands.find((command) =>
             [command.name, ...command.aliases].some((name) => name.toLowerCase() === named),
           ) ?? null),
-    [named, listed],
+    [named, commands],
   );
 
   // The file picker: open while a file is named with `@` at the caret.
@@ -716,7 +802,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     choosing ||
     mentioned !== undefined ||
     Boolean(hinted?.argument_hint) ||
-    chatList !== null;
+    chatList !== null ||
+    mcpOpen ||
+    rewinding;
   useLayoutEffect(() => {
     const node = bar.current;
     const root = node?.closest(".ag-root");
@@ -821,6 +909,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           ...(hasModes ? { mode } : {}),
           ...(draft ? { make_worktree: true } : {}),
           ...(modelId ? { model: modelId } : {}),
+          ...(effort ? { effort } : {}),
         });
         // Before the tab is bound to it: in a draft only the draft's own chats show.
         if (draft) {
@@ -1021,9 +1110,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     leaveChat();
   };
 
+  /** Opens the list of the chat's MCP servers over the text bar. */
+  const showServers = () => {
+    setChatList(null);
+    setRewinding(false);
+    if (session) setMcpOf(session.id);
+  };
+  const lookAtServers = (reconnect?: string) => {
+    if (!session) return;
+    refreshMcp(session.id, reconnect)
+      .then(noteChat)
+      .catch((cause: unknown) => setError(message(cause)));
+  };
+
   /** Opens the chat history over the text bar, its filter starting with `filter`. */
-  const showHistory = (filter = "") =>
+  const showHistory = (filter = "") => {
+    setMcpOf(null);
     setChatList((open) => ({ filter, count: (open?.count ?? 0) + 1 }));
+  };
 
   /**
    * The history is closed, and typing goes on in the text bar; not after a
@@ -1059,6 +1163,95 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     setFresh(tab.id, worktree, false);
     if (scope) noteShown(tab.id, scope, chat.id);
     updateTab(tab.id, { ref: chat.id });
+  };
+
+  /**
+   * `/fork`: the chat is copied, and the copy opens in a tab of its own
+   * beside this one. Of a chat in the middle of a turn it has what came
+   * before that turn, which goes on here.
+   */
+  const fork = async () => {
+    if (!session || !workspace || copying.current) return;
+    copying.current = true;
+    // The copy is announced before the answer: no other tab takes it meanwhile.
+    const settled = beginStart(tab.id, session, useAgentData.getState().chats ?? []);
+    setError(null);
+    try {
+      const copy = await copyChat(session, workspace);
+      showChatBeside(workspace.id, copy.id, paneId);
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      settled();
+      copying.current = false;
+    }
+  };
+
+  /**
+   * "Rewind to here": this tab goes on in a copy of the chat that ends before
+   * one of its messages, whose text is in the text bar to be changed and
+   * sent. The chat it leaves stays in the history.
+   */
+  const rewindTo = async (id: string) => {
+    const back = items.find((item) => item.id === id);
+    if (!session || !worktree || !workspace || back?.type !== "user" || copying.current) return;
+    copying.current = true;
+    // The copy is announced before the answer: no other tab takes it meanwhile.
+    const settled = beginStart(tab.id, session, useAgentData.getState().chats ?? []);
+    setError(null);
+    try {
+      const copy = await copyChat(session, workspace, id);
+      setRewinding(false);
+      const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab;
+      // The tab moved on meanwhile: the copy is in the history.
+      if (bound?.ref !== session.id) return;
+      setPending(null);
+      setRecall(null);
+      stopLeft();
+      setFresh(tab.id, worktree, false);
+      if (scope) noteShown(tab.id, scope, copy.id);
+      updateTab(tab.id, { ref: copy.id });
+      // What was being typed is not lost: Up brings it back. What is queued
+      // was written for the chat the tab leaves, and waits to be sent on.
+      editDraft(key, saveEdit);
+      const { text: typed, images: had = [] } = draftOf(key);
+      if (typed.trim() !== "") setSentHere((earlier) => [...earlier, typed]);
+      // Words come back with Up, pictures would not: they stay in the bar.
+      const pictures = [...(back.images ?? []), ...had].slice(0, MAX_PICTURES);
+      editDraft(key, (draft) => ({
+        ...draft,
+        text: back.text,
+        images: pictures.length > 0 ? pictures : undefined,
+        held: draft.queue.length > 0,
+      }));
+      setSlashClosed(back.text);
+      caret.current = back.text.length;
+      focusInput();
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      settled();
+      copying.current = false;
+    }
+  };
+
+  /** Why the chat cannot be copied, for a command typed all the same. */
+  const noCopy = (what: "fork" | "rewind") =>
+    !session || userCount === 0
+      ? `There is nothing to ${what} yet.`
+      : session.can_fork !== true
+        ? `${name} cannot copy a conversation.`
+        : null;
+
+  /** `/rewind`: the messages to go back to, over the text bar. */
+  const showRewind = () => {
+    const why =
+      noCopy("rewind") ??
+      (busy ? "The agent is still working. Stop it first (Escape), then rewind." : null);
+    setError(why);
+    if (why !== null) return;
+    setMcpOf(null);
+    setRewinding(true);
   };
 
   /** Gives a chat another title. The daemon's `session` event says so everywhere. */
@@ -1174,6 +1367,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       case "stop":
         if (turn) stopTurn();
         return true;
+      case "fork":
+      case "rewind": {
+        // Over a sub-agent's view: it is the chat that is copied.
+        if (session) closeSubagent(session.id);
+        if (command.run === "rewind") showRewind();
+        else {
+          const why = noCopy("fork");
+          if (why === null) void fork();
+          else setError(why);
+        }
+        return true;
+      }
       case "plan":
       case "mode": {
         const wanted = command.run === "plan" ? "plan" : modeNamed(args);
@@ -1203,6 +1408,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         if (!section || (!model && wanted !== "default")) return false;
         if (busy) setError("The model can be changed when the agent is done.");
         else if ((model?.id ?? null) !== modelId) pickModel(section, model);
+        return true;
+      }
+      case "mcp":
+        // With words after it (`/mcp enable x`), or without servers: the agent's.
+        if (noServers || args !== "") return false;
+        showServers();
+        return true;
+      case "effort": {
+        const wanted = args.toLowerCase();
+        // What is not a level of this model is the agent's to take.
+        if (wanted !== "" && wanted !== "default" && !levels.includes(wanted)) return false;
+        if (levels.length === 0) return false;
+        if (wanted === "") setError(`Name a level: default, ${levels.join(", ")}.`);
+        else changeEffort(wanted === "default" ? null : wanted);
         return true;
       }
       default:
@@ -1376,12 +1595,36 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       run: () => showHistory(),
     },
     {
+      id: "agents.mcp",
+      title: "Show MCP servers",
+      group: "Agents",
+      keywords: ["tools", "connect", "reconnect", "failed", "plugins"],
+      enabled: focused && visible && chatMode && !noServers,
+      run: showServers,
+    },
+    {
       id: "agents.rename",
       title: "Rename chat",
       group: "Agents",
       keywords: ["title", "name"],
       enabled: focused && visible && chatMode && session !== null,
       run: typeRename,
+    },
+    {
+      id: "agents.fork",
+      title: "Fork chat",
+      group: "Agents",
+      keywords: ["copy", "branch", "duplicate", "split"],
+      enabled: focused && visible && canFork,
+      run: () => void fork(),
+    },
+    {
+      id: "agents.rewind",
+      title: "Rewind chat",
+      group: "Agents",
+      keywords: ["back", "undo", "earlier", "message", "edit", "checkpoint"],
+      enabled: focused && visible && canRewind,
+      run: showRewind,
     },
   ]);
 
@@ -1678,6 +1921,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       });
   };
 
+  /** Another effort level (null: the default): for this chat, and the next ones. */
+  const changeEffort = (next: string | null) => {
+    if (next === effort) return;
+    pickEffort(tab.id, providerId, next);
+    if (!session || !live) return;
+    setError(null);
+    setChatEffort(session.id, next)
+      .then(noteChat)
+      .catch((cause: unknown) => {
+        pickEffort(tab.id, session.provider, askedEffort);
+        setError(message(cause));
+      });
+  };
+
   const current = { provider: providerId, model: modelId };
 
   const extra = statusExtra(session);
@@ -1716,6 +1973,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             onQuestion={reply}
             onAgent={session ? (id) => showSubagent(session.id, id) : undefined}
             onRetry={again !== null && !busy ? retry : undefined}
+            onRewind={canRewind ? (id) => void rewindTo(id) : undefined}
+            canRewind={(id) => canRewindTo(session, id)}
             after={
               <Queued
                 queue={queue}
@@ -1874,6 +2133,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 {otherMode ?? chatModeName(mode)}
               </button>
             ) : null}
+            {chatMode ? (
+              <EffortPick
+                levels={levels}
+                current={effort}
+                inUse={effortInUse}
+                onPick={changeEffort}
+                onDone={focusInput}
+              />
+            ) : null}
+            {chatMode && !noServers ? <McpNote servers={servers} onOpen={showServers} /> : null}
             {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {chatMode ? <ContextNote context={session?.context} /> : null}
             {worktree && chatMode ? (
@@ -1920,6 +2189,25 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onRename={rename}
                 onRemove={deleteChat}
                 onClose={closeHistory}
+              />
+            ) : mcpOpen ? (
+              <McpList
+                servers={servers}
+                onRefresh={lookAtServers}
+                onClose={(away) => {
+                  setMcpOf(null);
+                  if (!away) focusInput();
+                }}
+              />
+            ) : rewinding ? (
+              <RewindList
+                id={slashId}
+                messages={rewindPoints(session, items)}
+                onPick={(back) => void rewindTo(back.id)}
+                onClose={(away) => {
+                  setRewinding(false);
+                  if (!away) focusInput();
+                }}
               />
             ) : chosen ? (
               <SlashMenu

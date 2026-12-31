@@ -252,6 +252,26 @@ export interface WorkspaceState extends PaneState {
    */
   syncChats: (chats: ChatSession[]) => void;
   /**
+   * The daemon said an agent's home is another worktree now (`agents`/`moved`,
+   * or `worktree_spawned` with `moved`): the agent is listed there, and no
+   * longer where it was, without waiting for the daemon's lists. Called by
+   * `useWorkspaceSync`.
+   */
+  agentMoved: (kind: "terminal" | "chat", id: string, home: string) => void;
+  /**
+   * Moves an open tab, with its id (so its view is not remounted), from the
+   * stage that holds it into another workspace's stage: last in that stage's
+   * focused pane, or in place of the one untouched agent tab a stage starts
+   * with; a workspace with no stage yet gets one of this tab alone. The stage
+   * it leaves loses an emptied pane, and gets an empty agent tab pinned to its
+   * workspace if it had no other tab. An agent tab pinned to a workspace is
+   * pinned to the new one. What is in front of the selected stage does not
+   * change, unless the tab was it. False when the tab is not open or already
+   * there. `useWorkspaceSync` calls it when an agent moves into a worktree it
+   * made: its tabs go with it.
+   */
+  moveTabToWorkspace: (tabId: string, workspaceId: string) => boolean;
+  /**
    * Feeds in the daemon's record of which agent created which worktree
    * (`GET /api/agents/spawned`). Called by `useWorkspaceSync`.
    */
@@ -538,6 +558,8 @@ const became = new Map<string, string>();
  * was read earlier says. Forgotten when the worktree is no longer listed.
  */
 const born = new Map<string, string>();
+/** Where the draft of each of those chats stood (the main worktree), by chat id. */
+const bornBase = new Map<string, string>();
 /**
  * The first worktree the daemon announced as made by a chat of a draft
  * (`worktree_spawned`), by chat id, until the draft has become it.
@@ -600,19 +622,26 @@ export interface AgentPlace {
   id?: string;
   /** Where it was started. */
   worktree: string;
-  /** The worktree it belongs to, from a daemon that says so (chats). */
+  /** The worktree it belongs to, from a daemon that says so. */
   home?: string;
   /** The worktrees it created. They do not make it belong there. */
   spawned?: string[];
 }
 
 /**
- * The one worktree an agent belongs to: for a chat begun in a draft of this
- * window, the worktree that draft became; else what the daemon says (`home`);
- * else the worktree it started in.
+ * The one worktree an agent belongs to: what the daemon says (`home`), else
+ * the worktree it started in. A chat begun in a draft of this window belongs
+ * to the worktree that draft became, whatever a daemon or a list that has not
+ * heard of it says, until the daemon names another worktree: it moved on.
  */
 export function homeOf(agent: AgentPlace): string {
-  return (agent.id !== undefined ? born.get(agent.id) : undefined) ?? agent.home ?? agent.worktree;
+  const said = agent.home || agent.worktree;
+  const own = agent.id !== undefined ? born.get(agent.id) : undefined;
+  if (own === undefined || agent.id === undefined) return said;
+  // The daemon names a third worktree: the agent has moved on from the one its draft became.
+  const base = bornBase.get(agent.id);
+  const movedOn = base !== undefined && !samePath(said, base) && !samePath(said, own);
+  return movedOn ? said : own;
 }
 
 /**
@@ -668,7 +697,9 @@ export function homeOfAgent(agent: {
   const list: AgentPlace[] = agent.kind === "chat" ? chats : sessions;
   const known = list.find((candidate) => candidate.id === agent.id);
   if (known) return homeOf(known);
-  return (agent.kind === "chat" ? born.get(agent.id) : undefined) ?? agent.worktree;
+  return agent.kind === "chat"
+    ? homeOf({ id: agent.id, worktree: agent.worktree })
+    : agent.worktree;
 }
 
 function madeBy(agent: { spawned?: string[] }, path: string): boolean {
@@ -1308,6 +1339,47 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       resolveDrafts();
       refreshWorkspaces();
     },
+    agentMoved: (kind, id, home) => {
+      const move = <T extends AgentPlace>(list: T[]): T[] =>
+        list.some((agent) => agent.id === id && !samePath(agent.home || agent.worktree, home))
+          ? list.map((agent) => (agent.id === id ? { ...agent, home } : agent))
+          : list;
+      if (kind === "chat") chats = move(chats);
+      else sessions = move(sessions);
+      resolveDrafts();
+      refreshWorkspaces();
+    },
+    moveTabToWorkspace: (tabId, workspaceId) => {
+      const state = get();
+      const hit = findTabAnywhere(state, (tab) => tab.id === tabId);
+      if (!hit || hit.ws === null || hit.ws === workspaceId) return false;
+      const tab: Tab = typeof hit.tab.ws === "string" ? { ...hit.tab, ws: workspaceId } : hit.tab;
+      const shown = hit.ws === state.workspaceId;
+      const source = shown ? paneStateOf(state) : state.parked[hit.ws];
+      if (!source) return false;
+      // Out of its stage as if closed, but not remembered as closed: it lives on.
+      const left = closeTab(source, hit.pane.id, tabId, hit.ws);
+      let next: Stages = shown
+        ? { ...stagesPart(state), ...left }
+        : { ...stagesPart(state), parked: { ...state.parked, [hit.ws]: left } };
+      const target =
+        workspaceId === next.workspaceId ? paneStateOf(next) : next.parked[workspaceId];
+      const untouched = target && tabsOf(target).length === 1 && tabsOf(target).every(emptyAgent);
+      if (target && untouched) {
+        // A stage that only holds what every stage starts with: the tab takes its place.
+        const stage = stageOfTabs([tab]);
+        if (stage) {
+          next =
+            workspaceId === next.workspaceId
+              ? { ...next, ...stage }
+              : { ...next, parked: { ...next.parked, [workspaceId]: stage } };
+        }
+      } else {
+        next = putTabs(next, workspaceId, [tab]);
+      }
+      set(next);
+      return true;
+    },
     syncOpeners: (spawned) => {
       openers = spawned;
       refreshWorkspaces();
@@ -1556,6 +1628,7 @@ function settleDraft(draft: Draft, path: string): boolean {
   became.set(draft.id, id);
   for (const chat of draft.chats) {
     born.set(chat, id);
+    bornBase.set(chat, draft.base);
     announced.delete(chat);
   }
   const draftId = draft.id;
@@ -2054,6 +2127,7 @@ export function forgetDaemon(): void {
   stashed.clear();
   phantom = null;
   born.clear();
+  bornBase.clear();
   announced.clear();
   listKnown = false;
   openSet();
@@ -2079,6 +2153,7 @@ export function resetWorkspace(): void {
   stageKeys.clear();
   phantom = null;
   born.clear();
+  bornBase.clear();
   announced.clear();
   listKnown = false;
   openList = [];

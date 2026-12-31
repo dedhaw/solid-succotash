@@ -42,6 +42,28 @@
 //!   full name in `response.model`, or `error` for a model it does not know
 //!   (checked by sending both, without a turn).
 //!
+//! - A `control_request` with subtype `apply_flag_settings` and `settings:
+//!   { "effortLevel": "low" }` changes the effort of the running process from
+//!   its next request to the model on; `null` goes back to the default, also
+//!   from a level given with `--effort`. Nothing is written to a settings
+//!   file. The answer is `success` also for a level that does not exist,
+//!   which is then ignored: a level has to be checked before it is sent. A
+//!   `get_settings` request is answered with, among much else,
+//!   `applied.effort`: the level in use, null for a model without levels.
+//!   `--effort` with a level the model lacks takes the nearest it has.
+//!   (Checked with a stand-in API that noted each request's
+//!   `output_config.effort`. `--resume` does not bring the level back.)
+//!
+//! - `init` names the MCP servers (`mcp_servers`: `name`, `status`). A
+//!   `control_request` with subtype `mcp_status` is answered with
+//!   `mcpServers`, each with `status` (`connected`, `pending` while it
+//!   connects, `failed`, `needs-auth`, `disabled`), `error`, `scope`, `tools`
+//!   and its whole `config`, credentials included: see [`super::mcp`].
+//!   `mcp_reconnect` with `serverName` answers once the server is connected,
+//!   or with an `error` when it is not (after 30 seconds at the latest).
+//!   `mcp_toggle` is not used: it saves the choice in `~/.claude.json` for
+//!   every later chat in the directory. (All seen with servers made for it.)
+//!
 //! - A tool's result is a `user` line with a `tool_result` block and, for
 //!   the agent's own calls, a `tool_use_result` beside it: `stdout` and
 //!   `stderr` for `Bash`, `structuredPatch` for `Edit`, `type: "create"` and
@@ -104,7 +126,8 @@ use workspace_protocol::agents::{
     RateLimit, ToolKind, ToolStatus,
 };
 
-use super::{ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
+use super::super::models::is_effort_level;
+use super::{mcp, ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
@@ -226,8 +249,23 @@ impl ChatAdapter for ClaudeAdapter {
         true
     }
 
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &["low", "medium", "high", "xhigh", "max"]
+    }
+
+    fn effort_args(&self, effort: &str) -> Vec<String> {
+        vec!["--effort".to_string(), effort.to_string()]
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         Box::new(ClaudeCodec::new(worktree))
+    }
+
+    /// `--resume <id>` finds the conversation from any worktree of the
+    /// repository (Claude Code 2.1.352, tried by hand), unlike `--continue`,
+    /// which looks in the directory it is started in only.
+    fn resumes_anywhere(&self) -> bool {
+        true
     }
 }
 
@@ -294,6 +332,14 @@ pub struct ClaudeCodec {
     /// The mode the CLI last named, when it is one the app does not offer.
     other_mode: Option<String>,
     context_requests: u64,
+    effort_requests: u64,
+    /// Which level is in use has been asked for.
+    effort_asked: bool,
+    mcp_requests: u64,
+    /// The last `init` line named MCP servers.
+    has_mcp: bool,
+    /// The level of each change of effort not yet answered, by request id.
+    effort_changes: HashMap<String, Option<String>>,
     /// The session's total cost as of the last `result` line.
     last_total_cost: Option<f64>,
 }
@@ -329,6 +375,11 @@ impl ClaudeCodec {
             compacting: false,
             other_mode: None,
             context_requests: 0,
+            effort_requests: 0,
+            effort_asked: false,
+            mcp_requests: 0,
+            has_mcp: false,
+            effort_changes: HashMap::new(),
             last_total_cost: None,
         }
     }
@@ -428,6 +479,43 @@ impl ClaudeCodec {
                     percent: percent as u32,
                 }));
             }
+            // Asked for after each turn; the level of a chat nobody has
+            // changed is asked for once, after its first.
+            if !self.effort_asked {
+                updates.push(self.ask_effort());
+            }
+            return;
+        }
+        if request_id.starts_with("mcp-status-") {
+            if let Some(servers) = mcp::servers(&response["response"]) {
+                self.has_mcp = !servers.is_empty();
+                updates.push(Update::Mcp(servers));
+            }
+            return;
+        }
+        if request_id.starts_with("mcp-reconnect-") {
+            // Whether it worked is in the list.
+            updates.push(Update::Send(self.mcp_status()));
+            return;
+        }
+        if request_id.starts_with("effort-in-use-") {
+            // Only this one word is read: the rest is the user's settings.
+            if !refused {
+                updates.push(Update::EffortInUse(
+                    response["response"]["applied"]["effort"]
+                        .as_str()
+                        .filter(|level| is_effort_level(level))
+                        .map(str::to_string),
+                ));
+            }
+            return;
+        }
+        if let Some(effort) = self.effort_changes.remove(request_id) {
+            updates.push(Update::EffortChange {
+                effort,
+                accepted: !refused,
+            });
+            updates.push(self.ask_effort());
             return;
         }
         if request_id.starts_with("mode-") && refused {
@@ -442,10 +530,39 @@ impl ClaudeCodec {
                 model,
                 accepted: !refused,
             });
+            if !refused {
+                // Another model can have another default.
+                updates.push(self.ask_effort());
+            }
             if let (false, Some(now)) = (refused, response["response"]["model"].as_str()) {
                 updates.push(Update::Model(now.to_string()));
             }
         }
+    }
+
+    /// The request for the state of the MCP servers.
+    fn mcp_status(&mut self) -> String {
+        self.mcp_requests += 1;
+        json!({
+            "type": "control_request",
+            "request_id": format!("mcp-status-{}", self.mcp_requests),
+            "request": { "subtype": "mcp_status" },
+        })
+        .to_string()
+    }
+
+    /// Asks which effort level is in use now.
+    fn ask_effort(&mut self) -> Update {
+        self.effort_requests += 1;
+        self.effort_asked = true;
+        Update::Send(
+            json!({
+                "type": "control_request",
+                "request_id": format!("effort-in-use-{}", self.effort_requests),
+                "request": { "subtype": "get_settings" },
+            })
+            .to_string(),
+        )
     }
 
     fn new_text_key(&mut self) -> String {
@@ -743,6 +860,9 @@ impl ClaudeCodec {
                         updates.push(Update::MakesWorktree {
                             key: id.to_string(),
                             names,
+                            // A sub-agent given a worktree of its own, or
+                            // one a sub-agent makes for itself.
+                            for_subagent: parent.is_some() || name == "Agent" || name == "Task",
                         });
                     }
                     if name == "Agent" || name == "Task" {
@@ -926,6 +1046,14 @@ impl ClaudeCodec {
                     updates.push(Update::Model(model.to_string()));
                 }
                 self.note_mode(message, updates);
+                if let Some(servers) = message["mcp_servers"].as_array() {
+                    if !servers.is_empty() {
+                        updates.push(Update::Send(self.mcp_status()));
+                    } else if self.has_mcp {
+                        updates.push(Update::Mcp(Vec::new()));
+                    }
+                    self.has_mcp = !servers.is_empty();
+                }
             }
             Some("status") => {
                 self.note_mode(message, updates);
@@ -1222,6 +1350,9 @@ impl ClaudeCodec {
             })
             .to_string(),
         ));
+        if self.has_mcp {
+            updates.push(Update::Send(self.mcp_status()));
+        }
     }
 
     /// The account's usage limits from a `rate_limit_event` line. Only the
@@ -1304,7 +1435,7 @@ fn block_text(content: &Value) -> Option<String> {
 
 /// A name from the CLI as it may be shown in a sentence: letters, digits,
 /// `_` and `-` only, and not long.
-fn plain_name(name: &str) -> String {
+pub(super) fn plain_name(name: &str) -> String {
     name.chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
         .take(MAX_FOREIGN_NAME_CHARS)
@@ -1527,6 +1658,39 @@ impl ChatCodec for ClaudeCodec {
                 "type": "control_request",
                 "request_id": request_id,
                 "request": request,
+            })
+            .to_string(),
+        )
+    }
+
+    fn mcp(&mut self, reconnect: Option<&str>) -> Option<String> {
+        let Some(server) = reconnect else {
+            return Some(self.mcp_status());
+        };
+        self.mcp_requests += 1;
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": format!("mcp-reconnect-{}", self.mcp_requests),
+                "request": { "subtype": "mcp_reconnect", "serverName": server },
+            })
+            .to_string(),
+        )
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>) -> Option<String> {
+        self.effort_requests += 1;
+        let request_id = format!("effort-{}", self.effort_requests);
+        self.effort_changes
+            .insert(request_id.clone(), effort.map(str::to_string));
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": {
+                    "subtype": "apply_flag_settings",
+                    "settings": { "effortLevel": effort },
+                },
             })
             .to_string(),
         )
@@ -3504,6 +3668,43 @@ mod tests {
         assert!(!init.contains(&Update::TurnStart), "{init:?}");
     }
 
+    /// A worktree is for a sub-agent to work in when a sub-agent is given
+    /// one of its own, and when a sub-agent makes one itself.
+    #[test]
+    fn a_worktree_call_says_whether_it_is_for_a_sub_agent() {
+        let mut codec = codec();
+        let mut for_subagent = |parent: Value, name: &str, input: Value| {
+            let updates = decode(
+                &mut codec,
+                json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "content": [
+                    { "type": "tool_use", "id": uuid::Uuid::new_v4().to_string(),
+                      "name": name, "input": input }] } }),
+            );
+            match &updates[0] {
+                Update::MakesWorktree { for_subagent, .. } => *for_subagent,
+                other => panic!("{other:?}"),
+            }
+        };
+        let add = json!({ "command": "git worktree add ../fix -b fix" });
+        assert!(!for_subagent(Value::Null, "Bash", add.clone()));
+        assert!(!for_subagent(
+            Value::Null,
+            "EnterWorktree",
+            json!({ "name": "fix" })
+        ));
+        assert!(for_subagent(
+            Value::Null,
+            "Agent",
+            json!({ "isolation": "worktree" })
+        ));
+        assert!(for_subagent(
+            Value::Null,
+            "Task",
+            json!({ "isolation": "worktree" })
+        ));
+        assert!(for_subagent(json!("a1"), "Bash", add));
+    }
+
     #[test]
     fn calls_that_create_a_worktree_say_so() {
         let mut codec = codec();
@@ -4200,8 +4401,73 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_effort_goes_to_the_running_process_and_only_the_level_is_read_back() {
+        let mut codec = codec();
+        let line = codec.set_effort(Some("low")).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            request["request"],
+            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "low" } })
+        );
+        let answer = |id: &Value, subtype: &str, response: Value| {
+            json!({ "type": "control_response",
+            "response": { "subtype": subtype, "request_id": id, "response": response } })
+        };
+        let updates = decode(
+            &mut codec,
+            answer(&request["request_id"], "success", Value::Null),
+        );
+        let [Update::EffortChange {
+            effort,
+            accepted: true,
+        }, Update::Send(asked)] = &updates[..]
+        else {
+            panic!("expected the change and a question, got {updates:?}");
+        };
+        assert_eq!(effort.as_deref(), Some("low"));
+        let asked: Value = serde_json::from_str(asked).unwrap();
+        assert_eq!(asked["request"], json!({ "subtype": "get_settings" }));
+        for (applied, level) in [
+            (json!({ "effort": "low", "model": "m" }), Some("low")),
+            (json!({ "effort": null }), None),
+            (json!({ "effort": "not a level" }), None),
+            (Value::Null, None),
+        ] {
+            let settings = json!({ "applied": applied,
+                "effective": { "env": { "TOKEN": "must never be kept" } } });
+            assert_eq!(
+                decode(
+                    &mut codec,
+                    answer(&asked["request_id"], "success", settings)
+                ),
+                vec![Update::EffortInUse(level.map(str::to_string))]
+            );
+        }
+
+        // Null, not a missing field: back to the default.
+        let line = codec.set_effort(None).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            request["request"]["settings"],
+            json!({ "effortLevel": null })
+        );
+        let updates = decode(
+            &mut codec,
+            answer(&request["request_id"], "error", Value::Null),
+        );
+        assert!(matches!(
+            updates[0],
+            Update::EffortChange {
+                effort: None,
+                accepted: false
+            }
+        ));
+    }
+
+    #[test]
     fn the_context_and_the_limits_are_read_and_nothing_else_of_those_lines() {
         let mut codec = codec();
+        codec.effort_asked = true;
         let asked = decode(
             &mut codec,
             json!({ "type": "result", "subtype": "success", "is_error": false }),

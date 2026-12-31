@@ -45,6 +45,21 @@ describe("agents running in a worktree", () => {
     expect(agentsIn(running.agents, "/code/app")).toBe(0);
   });
 
+  it("counts a terminal agent in its home too, and only there", async () => {
+    routes["/api/agents/sessions"] = [
+      {
+        id: "s1",
+        worktree: "/code/app",
+        home: "/code/app-login/",
+        terminal_id: "t1",
+        status: "running",
+      },
+    ];
+    const running = await activity();
+    expect(agentsIn(running.agents, "/code/app-login")).toBe(1);
+    expect(agentsIn(running.agents, "/code/app")).toBe(0);
+  });
+
   it("counts chats and terminal agents together, and survives a daemon without chats", async () => {
     routes["/api/agents/sessions"] = [
       { id: "s1", worktree: "/code/app", terminal_id: "t1", status: "running" },
