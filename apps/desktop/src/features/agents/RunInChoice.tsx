@@ -36,8 +36,8 @@ export function RunInChoice() {
       ))}
       <p className="chats-muted">
         A chat has this app’s messages, approvals and alerts, and asks before it starts a command or
-        changes a file. A terminal shows the agent’s own screen, with its own commands and settings. This
-        counts for new agents on this device.
+        changes a file. A terminal shows the agent’s own screen, with its own commands and settings.
+        This counts for new agents on this device.
       </p>
     </section>
   );
