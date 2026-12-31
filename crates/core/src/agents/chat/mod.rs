@@ -347,6 +347,15 @@ pub trait ChatAdapter: Send + Sync {
     fn default_mode(&self) -> Option<ChatMode> {
         None
     }
+    /// The modes a chat can be in, if it has any.
+    fn modes(&self) -> &'static [ChatMode] {
+        &[
+            ChatMode::Auto,
+            ChatMode::Ask,
+            ChatMode::AcceptEdits,
+            ChatMode::Plan,
+        ]
+    }
     /// Arguments added after [`ChatAdapter::args`] to start in `mode`.
     fn mode_args(&self, _mode: ChatMode) -> Vec<String> {
         Vec::new()
@@ -389,6 +398,16 @@ pub struct Beginning {
     /// What was asked for. `None`: the provider's default.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// `None`: the provider has no modes.
+    pub mode: Option<ChatMode>,
+}
+
+/// The mode a chat starts in. One that the provider does not have is its
+/// usual one.
+fn starting_mode(adapter: &dyn ChatAdapter, asked: Option<ChatMode>) -> Option<ChatMode> {
+    let usual = adapter.default_mode()?;
+    let has = |mode: &ChatMode| adapter.modes().contains(mode);
+    Some(asked.filter(has).unwrap_or(usual))
 }
 
 /// Translates between one running agent's lines and ours. Must not panic on
@@ -680,9 +699,7 @@ impl Launcher {
             place,
             why: _,
         } = prepared;
-        let mode = adapter
-            .default_mode()
-            .map(|default| saved_mode.unwrap_or(default));
+        let mode = starting_mode(adapter.as_ref(), saved_mode);
         let on_command_line = !adapter.told_in_conversation();
         let args = provider
             .args
@@ -1051,6 +1068,13 @@ impl Service {
             .is_some_and(|adapter| adapter.default_mode().is_some())
     }
 
+    /// The modes that chats with this provider can be in.
+    pub fn modes(&self, provider_id: &str, builtin: bool) -> Vec<ChatMode> {
+        self.adapter(provider_id, builtin)
+            .filter(|adapter| adapter.default_mode().is_some())
+            .map_or(Vec::new(), |adapter| adapter.modes().to_vec())
+    }
+
     fn entry(&self, id: &str) -> Result<Arc<Entry>> {
         self.sessions
             .lock()
@@ -1128,9 +1152,7 @@ impl Service {
             &provider.name,
         )?;
         let program = locate_installed(self.launcher.runner.as_ref(), &provider)?;
-        let mode = adapter
-            .default_mode()
-            .map(|default| request.mode.unwrap_or(default));
+        let mode = starting_mode(adapter.as_ref(), request.mode);
         let mode_args = mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default();
         let Agent {
             child,
@@ -1430,6 +1452,13 @@ impl Service {
         let entry = self.entry(id)?;
         let mut state = entry.state.lock().unwrap();
         state.active_ms = now_ms();
+        let adapter = self.adapter(&state.session.provider, true);
+        if adapter.is_some_and(|adapter| !adapter.modes().contains(&mode)) {
+            return Err(Error::Invalid(format!(
+                "{} does not have this mode",
+                state.provider_name
+            )));
+        }
         if !state.session.running || state.falling_asleep {
             // Nothing is started: the mode is kept for when a message is.
             let prepared = self.ended_but_resumable(&mut state)?;
@@ -2505,6 +2534,7 @@ impl State {
             session: self.provider_session.clone().filter(|_| self.used),
             model: self.session.requested_model.clone(),
             effort: self.session.effort.clone(),
+            mode: self.session.mode,
         });
         for line in self.codec.hello() {
             self.write(line);

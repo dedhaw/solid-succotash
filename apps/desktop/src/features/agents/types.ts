@@ -1,5 +1,7 @@
 /** Mirror of `crates/protocol/src/agents.rs`. */
 
+import type { ChatMode } from "./chat";
+
 export type AuthStatus = "signed_in" | "signed_out" | "unknown";
 
 export interface Provider {
@@ -20,6 +22,8 @@ export interface Provider {
   images?: boolean;
   /** False: its chats have no mode. Missing: an older daemon, where every chat has one. */
   modes?: boolean;
+  /** The modes its chats can be in. Missing: an older daemon, where those with one have all. */
+  chat_modes?: ChatMode[];
 }
 
 /** What an agent in a terminal says it is doing. Nothing here is guessed from its screen. */

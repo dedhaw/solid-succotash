@@ -185,6 +185,7 @@ async fn providers_lists_install_and_sign_in_state() {
             "chat": true,
             "images": true,
             "modes": true,
+            "chat_modes": ["auto", "ask", "accept_edits", "plan"],
         })
     );
     assert_eq!(providers[1]["auth"], "signed_out");

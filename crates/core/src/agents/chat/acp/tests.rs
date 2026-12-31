@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agents::chat::ToolCall;
-use workspace_protocol::agents::{PermissionDetail, ToolKind, ToolStatus};
+use workspace_protocol::agents::{ChatMode, PermissionDetail, ToolKind, ToolStatus};
 
 const SID: &str = "51463171";
 
@@ -216,6 +216,44 @@ fn nothing_is_sent_if_the_persons_settings_have_it_never_ask() {
         json!({ "protocolVersion": 1 }),
     ));
     assert!(lines(&updates).is_empty() && ended(&updates).is_some());
+}
+
+#[test]
+fn it_is_in_the_mode_of_the_chat_before_a_message() {
+    for (mode, id) in [
+        (ChatMode::AcceptEdits, "accept-edits"),
+        (ChatMode::Plan, "plan"),
+    ] {
+        let mut codec = codec();
+        codec.begin(Beginning {
+            mode: Some(mode),
+            ..Default::default()
+        });
+        codec.hello();
+        codec.user_message("Go");
+        codec.decode(&reply(1, json!({ "protocolVersion": 1 })));
+        let line = &lines(&codec.decode(&reply(2, opened("default"))))[0];
+        assert_eq!(line["method"], "session/set_mode");
+        assert_eq!(line["params"]["modeId"], id);
+        let prompt = &lines(&codec.decode(&reply(3, json!({}))))[0];
+        assert_eq!(prompt["method"], "session/prompt");
+    }
+}
+
+#[test]
+fn the_mode_can_be_changed_during_a_turn_and_twice() {
+    let (mut codec, _) = working();
+    let first = sent(&codec.set_mode(ChatMode::AcceptEdits).unwrap());
+    assert_eq!(first["params"]["modeId"], "accept-edits");
+    // Before agy has answered that one.
+    assert_eq!(codec.set_mode(ChatMode::Ask).as_deref(), Some(""));
+    // agy says what it was told: that is not where the chat is any more.
+    assert!(codec.decode(&moved_to("accept-edits")).is_empty());
+    let last = lines(&codec.decode(&reply(first["id"].as_u64().unwrap(), json!({})))).remove(0);
+    assert_eq!(last["params"]["modeId"], "default");
+    let updates = codec.decode(&reply(last["id"].as_u64().unwrap(), json!({})));
+    assert!(lines(&updates).is_empty());
+    assert!(codec.in_mode);
 }
 
 /// agy says that it is in another mode now.

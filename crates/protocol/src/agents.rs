@@ -49,6 +49,11 @@ pub struct Provider {
     /// than this field, where every chat has one.
     #[serde(default)]
     pub modes: bool,
+    /// The modes that a chat with this provider can be in, in the order the
+    /// app goes through them. Empty without `modes`. Missing on a daemon older
+    /// than this field, where a chat with `modes` has every one.
+    #[serde(default)]
+    pub chat_modes: Vec<ChatMode>,
 }
 
 /// One model a provider's CLI offers.

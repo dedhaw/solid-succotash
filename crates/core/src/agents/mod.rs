@@ -362,6 +362,7 @@ impl Service {
             chat: self.chat.supports(&definition.id, definition.builtin),
             images: self.chat.takes_images(&definition.id, definition.builtin),
             modes: self.chat.has_modes(&definition.id, definition.builtin),
+            chat_modes: self.chat.modes(&definition.id, definition.builtin),
             id: definition.id,
             name: definition.name,
         }
