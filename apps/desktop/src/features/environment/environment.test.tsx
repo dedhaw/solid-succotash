@@ -929,6 +929,16 @@ describe("helpers", () => {
     expect(agentRows(moved as typeof state, { path: "/code/app" }).map((row) => row.key)).toEqual([
       "term:s1",
     ]);
+    // So is a terminal agent that made a worktree for itself.
+    const both = {
+      ...moved,
+      sessions: state.sessions.map((session) => ({ ...session, home: "/code/app-cart" })),
+    } as typeof state;
+    expect(agentRows(both, { path: "/code/app-cart" }).map((row) => row.key)).toEqual([
+      "chat:c1",
+      "term:s1",
+    ]);
+    expect(agentRows(both, { path: "/code/app" })).toEqual([]);
   });
 
   it("picks an icon by the file's extension", () => {

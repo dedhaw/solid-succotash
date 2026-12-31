@@ -19,7 +19,18 @@
 import { CHAT_MODES, type ChatCommand, type ChatMode } from "./chat";
 
 /** What a command of the app does. The view switches on it. */
-export type AppRun = "clear" | "model" | "mode" | "plan" | "rename" | "resume" | "stop";
+export type AppRun =
+  | "clear"
+  | "model"
+  | "effort"
+  | "mcp"
+  | "mode"
+  | "plan"
+  | "rename"
+  | "resume"
+  | "stop"
+  | "fork"
+  | "rewind";
 
 export interface SlashCommand extends ChatCommand {
   /** The app runs it; it is not sent to the agent. */
@@ -51,6 +62,22 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     aliases: [],
     app: true,
     run: "model",
+  },
+  {
+    name: "effort",
+    description: "Change how hard the agent thinks",
+    argument_hint: "<level>",
+    aliases: [],
+    app: true,
+    run: "effort",
+  },
+  {
+    name: "mcp",
+    description: "Show this chat's MCP servers",
+    argument_hint: null,
+    aliases: [],
+    app: true,
+    run: "mcp",
   },
   {
     name: "mode",
@@ -92,12 +119,37 @@ export const APP_COMMANDS: readonly SlashCommand[] = [
     app: true,
     run: "stop",
   },
+  {
+    name: "fork",
+    description: "Copy this chat into a new tab, to go on from here two ways",
+    argument_hint: null,
+    aliases: ["branch"],
+    app: true,
+    run: "fork",
+  },
+  {
+    name: "rewind",
+    description: "Go back to an earlier message and say something else",
+    argument_hint: null,
+    aliases: ["checkpoint"],
+    app: true,
+    run: "rewind",
+  },
 ];
 
-/** The app's commands, then the provider's that the app does not have. */
-export function slashCommands(listed: readonly ChatCommand[]): SlashCommand[] {
-  const own = new Set(APP_COMMANDS.map((command) => command.name));
-  return [...APP_COMMANDS, ...listed.filter((command) => !own.has(command.name))];
+/**
+ * The app's commands, then the provider's that the app does not have.
+ * `without`: commands of the app that have nothing to act on in this chat
+ * (`effort` for a model without levels, `fork` for a chat that cannot be
+ * copied); the provider's own is listed then.
+ */
+export function slashCommands(
+  listed: readonly ChatCommand[],
+  without: readonly AppRun[] = [],
+): SlashCommand[] {
+  const apps = APP_COMMANDS.filter((command) => !command.run || !without.includes(command.run));
+  const own = new Set(apps.map((command) => command.name));
+  return [...apps, ...listed.filter((command) => !own.has(command.name))];
 }
 
 /**

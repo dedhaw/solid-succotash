@@ -12,8 +12,9 @@ use axum::{
 };
 use workspace_protocol::agents::{
     AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCommand, ChatCommandsQuery, ChatItem,
-    ChatSession, ChatTranscript, ForkChat, LoginStarted, Provider, ProviderModels, RenameChat,
-    SendChatMessage, Session, SetChatMode, SetChatModel, SpawnedWorktree, StartChat, StartSession,
+    ChatSession, ChatTranscript, ForkChat, LoginStarted, Provider, ProviderModels, RefreshMcp,
+    RenameChat, SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel,
+    SpawnedWorktree, StartChat, StartSession,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -36,6 +37,8 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/mode", post(set_chat_mode))
         .route("/chats/{id}/worktrees", post(adopt_worktree))
         .route("/chats/{id}/model", post(set_chat_model))
+        .route("/chats/{id}/effort", post(set_chat_effort))
+        .route("/chats/{id}/mcp", post(refresh_mcp))
         .route("/chats/{id}/title", post(rename_chat))
         .route("/chats/{id}/fork", post(fork_chat))
         .route(
@@ -173,7 +176,26 @@ async fn set_chat_model(
     Path(id): Path<String>,
     body: Result<Json<SetChatModel>, JsonRejection>,
 ) -> ApiResult<Json<ChatSession>> {
-    Ok(Json(core.agents.chat.set_model(&id, json(body)?.model)?))
+    let model = json(body)?.model;
+    Ok(Json(core.agents.set_chat_model(&id, model).await?))
+}
+
+async fn refresh_mcp(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<RefreshMcp>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    let reconnect = json(body)?.reconnect;
+    Ok(Json(core.agents.chat.mcp(&id, reconnect.as_deref())?))
+}
+
+async fn set_chat_effort(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<SetChatEffort>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    let effort = json(body)?.effort;
+    Ok(Json(core.agents.set_chat_effort(&id, effort).await?))
 }
 
 async fn rename_chat(

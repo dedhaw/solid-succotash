@@ -134,6 +134,73 @@ describe("where an agent belongs", () => {
     expect(row("/code/app-cart")?.opener).toBe("claude");
   });
 
+  it("counts a terminal agent in the worktree it made for itself, and only there", () => {
+    store().syncDaemon(
+      [WITH_CART, SITE],
+      [{ ...terminal("/code/app", ["/code/app-cart"]), home: "/code/app-cart/" }],
+    );
+    expect(statuses()).toMatchObject({ "/code/app": "idle", "/code/app-cart": "working" });
+    expect(row("/code/app-cart")).toMatchObject({ harness: "claude", opener: "claude" });
+    expect(row("/code/app")?.harness).toBeNull();
+    expect(homeOfAgent({ kind: "terminal", id: "s1", worktree: "/code/app" })).toBe(
+      "/code/app-cart/",
+    );
+  });
+
+  it("an empty home says nothing: the worktree it started in", () => {
+    expect(homeOf({ worktree: "/code/app", home: "" })).toBe("/code/app");
+  });
+
+  it("moves an agent the moment the daemon says so, and back the same way", () => {
+    store().syncDaemon([WITH_CART, SITE], [terminal("/code/app")]);
+    store().syncChats([chatSession({ id: "c1", worktree: "/code/app-login", status: "working" })]);
+    expect(statuses()).toMatchObject({ "/code/app": "working", "/code/app-login": "working" });
+
+    store().agentMoved("terminal", "s1", "/code/app-cart");
+    expect(statuses()).toEqual({
+      "/code/app": "idle",
+      "/code/app-login": "working",
+      "/code/app-cart": "working",
+    });
+    store().agentMoved("chat", "c1", "/code/app-cart/");
+    expect(statuses()).toMatchObject({ "/code/app-login": "idle", "/code/app-cart": "working" });
+    // An agent the lists do not hold: nothing to move.
+    store().agentMoved("terminal", "s9", "/code/app-login");
+    expect(statuses()).toMatchObject({ "/code/app-login": "idle" });
+
+    store().agentMoved("terminal", "s1", "/code/app");
+    store().agentMoved("chat", "c1", "/code/app-login");
+    expect(statuses()).toEqual({
+      "/code/app": "working",
+      "/code/app-login": "working",
+      "/code/app-cart": "idle",
+    });
+  });
+
+  it("moves a tab to another workspace's stage, keeping its id", () => {
+    store().openTab("term");
+    const [agent, term] = tabs();
+    const id = agent?.id ?? "";
+    expect(store().moveTabToWorkspace(id, "/code/app-login")).toBe(true);
+    // Main keeps its terminal; the agent tab is login's, and its view is the same one.
+    expect(tabs().map((tab) => tab.id)).toEqual([term?.id]);
+    const login = store().parked["/code/app-login"];
+    expect(login?.panes.flatMap((pane) => pane.tabs).map((tab) => tab.id)).toEqual([id]);
+    expect(tabHome(store(), id)).toBe("/code/app-login");
+    // Already there, or not open: nothing to do.
+    expect(store().moveTabToWorkspace(id, "/code/app-login")).toBe(false);
+    expect(store().moveTabToWorkspace("t-none", "/code/app")).toBe(false);
+    // Into the selected stage, from a parked one: behind what is in front.
+    expect(store().moveTabToWorkspace(id, "/code/app")).toBe(true);
+    expect(tabs().map((tab) => tab.id)).toEqual([term?.id, id]);
+    expect(store().panes[0]?.active).toBe(term?.id);
+    // Login was left with nothing: it has what a stage starts with, an empty agent tab.
+    const after = store().parked["/code/app-login"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ kind: "agent", ws: "/code/app-login" });
+    expect(after[0]?.ref).toBeUndefined();
+  });
+
   it("does not count an agent of another repository", () => {
     store().syncChats([chatSession({ id: "c9", worktree: "/code/site", status: "working" })]);
     expect(statuses()).toEqual({ "/code/app": "idle", "/code/app-login": "idle" });
@@ -188,6 +255,29 @@ describe("the agents of a workspace (chatsOf, agentsOf)", () => {
     expect(draftWorktreeOfChat("c-draft")).toBe("/code/app-cart");
     expect(homeOfAgent({ kind: "chat", id: "c-draft", worktree: "/code/app" })).toBe(
       "/code/app-cart",
+    );
+  });
+
+  it("a chat that began in a draft moves on when the daemon names another worktree", () => {
+    const DOCS = worktree("/code/app-docs", "docs");
+    store().syncDaemon([app(MAIN, LOGIN, CART, DOCS), SITE], []);
+    store().newDraft();
+    store().noteDraftChat("draft:1", "c1");
+    expect(store().resolveDraft("draft:1", "/code/app-cart")).toBe(true);
+    const chat = (home?: string) => ({
+      id: "c1",
+      worktree: "/code/app",
+      ...(home ? { home } : {}),
+    });
+    // A list that has not heard of the draft's worktree does not take the chat back to main.
+    expect(homeOf(chat())).toBe("/code/app-cart");
+    expect(homeOf(chat("/code/app"))).toBe("/code/app-cart");
+    expect(homeOf(chat("/code/app-cart/"))).toBe("/code/app-cart");
+    // The agent made another worktree for itself: it lives there now.
+    expect(homeOf(chat("/code/app-docs"))).toBe("/code/app-docs");
+    expect(homeOfAgent({ kind: "chat", id: "c1", worktree: "/code/app" })).toBe("/code/app-cart");
+    expect(homeOfAgent({ kind: "chat", id: "c1", worktree: "/code/app-docs" })).toBe(
+      "/code/app-docs",
     );
   });
 

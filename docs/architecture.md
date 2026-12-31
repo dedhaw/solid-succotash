@@ -32,6 +32,28 @@ port). Nothing is sent before that: `main.tsx` waits for `daemonReady()`
 before rendering, and `api()`, `pingDaemon()` and the event stream wait for it
 too.
 
+## Logs
+
+The daemon and the desktop app log with `tracing`
+(`workspace_daemon::logging`, `crates/daemon/src/logging.rs`): to stderr, and
+to `<data dir>/logs/workspace.log`. The data dir is `--data-dir` (or
+`WORKSPACE_DATA_DIR`, else the platform data dir's `workspace/`) for
+`workspaced`, and the app's data dir for the desktop app
+(`~/Library/Application Support/app.workspace.desktop` on macOS). The desktop
+app only knows that directory once Tauri is set up, so its first few lines
+are on stderr only; the file is opened before the embedded daemon starts.
+
+- Default level: `info` for the workspace crates, `warn` for dependencies.
+  `RUST_LOG` replaces it (e.g. `RUST_LOG=debug`, or
+  `RUST_LOG=warn,workspace_core::agents=debug`), for stderr and the file
+  alike.
+- When the file is over 5 MiB at startup it becomes `workspace.log.1`
+  (replacing the one before) and a new file starts. One old file is kept.
+- A file that cannot be opened is a `warn` on stderr; the app runs on.
+- Logs carry ids, provider ids and paths. What a user or an agent wrote
+  (prompts, tool inputs and commands, transcript text, CLI output lines) is
+  never logged.
+
 ## A feature is one slot in each layer
 
 | Layer | File | Contract |

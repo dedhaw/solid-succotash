@@ -6,7 +6,8 @@ import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { chatForTab } from "./AgentView";
 import { resetAgentData, useAgentData } from "./agentData";
 import type { ChatSession } from "./chat";
-import { newAgentTab, showAgentTab } from "./show";
+import { draftKey, draftOf, editDraft, resetDrafts } from "./drafts";
+import { agentInFront, agentTabs, newAgentTab, showAgentTab, takeAgentTabsAlong } from "./show";
 import type { Session } from "./types";
 
 const worktree = (path: string, branch: string, main = false): Worktree => ({
@@ -52,6 +53,7 @@ beforeEach(() => {
   useShell.setState({ activeWorktree: null, welcomeDismissed: false });
   resetWorkspace();
   resetAgentData();
+  resetDrafts();
   store().syncDaemon([APP], []);
   store().openRepo("r1");
   // The chat's home is fix/cart, which is selected.
@@ -223,6 +225,108 @@ describe("a new agent tab", () => {
     const now = store().panes.find((pane) => pane.id === left?.id);
     expect(now?.tabs.map((tab) => tab.kind)).toEqual(["agent", "agent"]);
     expect(store().focusedPane).toBe(left?.id);
+  });
+});
+
+describe("the tabs that show an agent", () => {
+  it("are the ones bound to it, and in front when one is its pane's visible tab", () => {
+    expect(agentTabs("c1")).toEqual([]);
+    expect(agentInFront("c1")).toBe(false);
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+    expect(agentTabs("c1").map(({ tab }) => tab.id)).toEqual([first?.id]);
+    expect(agentInFront("c1")).toBe(true);
+    // An agent without an id is nobody's.
+    expect(agentTabs("")).toEqual([]);
+
+    store().openTab("term");
+    expect(agentInFront("c1")).toBe(false);
+    // In front in another pane than the focused one is still on screen.
+    store().splitPane(store().panes[0]?.id ?? "", "right", tabs()[1]?.id ?? "");
+    expect(store().panes).toHaveLength(2);
+    expect(agentInFront("c1")).toBe(true);
+  });
+
+  it("in another workspace's stage are looked for there", () => {
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+    store().selectWorkspace("/code/app");
+    expect(agentTabs("c1")).toEqual([]);
+    expect(agentTabs("c1", "/code/app-cart").map(({ tab }) => tab.id)).toEqual([first?.id]);
+  });
+});
+
+describe("an agent's tabs going with it to another workspace", () => {
+  it("move to the new stage with their id, ref and typed text; the old stage gets an empty agent tab", () => {
+    store().selectWorkspace("/code/app");
+    const [first] = tabs();
+    const id = first?.id ?? "";
+    store().updateTab(id, { ref: "c1" });
+    editDraft(draftKey(id, "/code/app"), (draft) => ({
+      ...draft,
+      text: "and the totals",
+      queue: [{ id: 1, text: "then the tax" }],
+    }));
+
+    expect(takeAgentTabsAlong("c1", "/code/app", "/code/app-cart")).toEqual([id]);
+
+    // Main is left with one empty agent tab, pinned to it: not the chat that left.
+    const left = tabs();
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatchObject({ kind: "agent", ws: "/code/app" });
+    expect(left[0]?.ref).toBeUndefined();
+    expect(left[0]?.id).not.toBe(id);
+    // fix/cart had nothing open: its stage is this tab alone, in front.
+    const cart = store().parked["/code/app-cart"];
+    expect(cart?.panes.flatMap((pane) => pane.tabs).map((tab) => tab.id)).toEqual([id]);
+    expect(cart?.panes[0]?.active).toBe(id);
+    expect(cart?.panes[0]?.tabs[0]?.ref).toBe("c1");
+    expect(draftOf(draftKey(id, "/code/app-cart")).text).toBe("and the totals");
+    expect(draftOf(draftKey(id, "/code/app-cart")).queue.map((entry) => entry.text)).toEqual([
+      "then the tax",
+    ]);
+    expect(draftOf(draftKey(id, "/code/app")).text).toBe("");
+    // The selection did not change.
+    expect(store().workspaceId).toBe("/code/app");
+  });
+
+  it("join a stage that has tabs, and a tab pinned to the old workspace is pinned to the new one", () => {
+    // fix/cart is selected with a terminal open beside its agent tab.
+    store().openTab("term");
+    store().selectWorkspace("/code/app");
+    const [first] = tabs();
+    store().updateTab(first?.id ?? "", { ref: "c1" });
+    newAgentTab();
+    const pinned = tabs()[1]?.id ?? "";
+    store().updateTab(pinned, { ref: "c1" });
+
+    const moved = takeAgentTabsAlong("c1", "/code/app", "/code/app-cart");
+    expect(moved).toEqual([first?.id, pinned]);
+    const cart = store().parked["/code/app-cart"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(cart.map((tab) => tab.kind)).toEqual(["agent", "term", "agent", "agent"]);
+    expect(cart.find((tab) => tab.id === pinned)?.ws).toBe("/code/app-cart");
+    // Only tabs of this agent move.
+    expect(takeAgentTabsAlong("c2", "/code/app", "/code/app-cart")).toEqual([]);
+  });
+
+  it("replace the untouched agent tab of a stage that has nothing else", () => {
+    // fix/cart was shown once: its stage is one empty agent tab.
+    store().updateTab(tabs()[0]?.id ?? "", { ref: undefined });
+    store().selectWorkspace("/code/app");
+    store().updateTab(tabs()[0]?.id ?? "", { ref: "c1" });
+    const id = tabs()[0]?.id ?? "";
+    takeAgentTabsAlong("c1", "/code/app", "/code/app-cart");
+    const cart = store().parked["/code/app-cart"]?.panes.flatMap((pane) => pane.tabs) ?? [];
+    expect(cart.map((tab) => tab.id)).toEqual([id]);
+  });
+
+  it("keep a terminal agent's tab bound to its session", () => {
+    store().selectWorkspace("/code/app");
+    const id = tabs()[0]?.id ?? "";
+    store().updateTab(id, { ref: "s1" });
+    takeAgentTabsAlong("s1", "/code/app", "/code/app-cart");
+    store().selectWorkspace("/code/app-cart");
+    expect(focusedTab(store())).toMatchObject({ id, kind: "agent", ref: "s1" });
   });
 });
 

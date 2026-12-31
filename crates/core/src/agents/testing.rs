@@ -347,8 +347,20 @@ impl ChatAdapter for ScriptedClaude {
         ClaudeAdapter.mode_args(mode)
     }
 
+    fn effort_levels(&self) -> &'static [&'static str] {
+        ClaudeAdapter.effort_levels()
+    }
+
+    fn effort_args(&self, effort: &str) -> Vec<String> {
+        ClaudeAdapter.effort_args(effort)
+    }
+
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec> {
         ClaudeAdapter.codec(worktree)
+    }
+
+    fn resumes_anywhere(&self) -> bool {
+        ClaudeAdapter.resumes_anywhere()
     }
 }
 
@@ -394,6 +406,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `mode` | answers "mode <name>": the permission mode it is in, as the CLI names it |
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
+/// | `whereami` | answers "in <name>": the last part of the directory it was started in |
+/// | (the note that the work goes on in another worktree, "Keep working there") | answers "Told it works in <name>", <name> as for `whereami`, whatever else the message says |
 ///
 /// After `background`, the next line it reads ends the sub-agent, which wakes
 /// the agent: a turn nobody asked for, as the CLI prints it (`init`,
@@ -422,6 +436,14 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// first model again for a request that names none, and with an error for the
 /// model `no-such-model`.
 ///
+/// Its effort level is the one after `--effort`, or `medium`, until an
+/// `apply_flag_settings` request changes it; it answers `get_settings` with
+/// it. Where it "waits for a line", both are answered and do not count.
+///
+/// In a directory that has a file `.mcp` it has the MCP servers `good` and
+/// `broken`, until `broken` is connected to again (`mcp_reconnect`), which
+/// works. `mcp_status` is answered like the two above.
+///
 /// It uses shell built-ins only, so it runs with any `PATH`. The lines are
 /// shortened copies of what Claude Code 2.1.352 printed.
 pub const FAKE_CLAUDE_SCRIPT: &str = r#"
@@ -431,13 +453,14 @@ if [ "$0" = '--resume' ]; then session="$1"; started="resumed $1"; fi
 if [ "$0" = '--resume' ] && [ -e "$PWD/.refuse-resume" ]; then
   printf '%s\n' "No conversation found with session ID: $1" >&2; exit 1
 fi
-mode=''; model='claude-test-1'; prev="$0"
+mode=''; model='claude-test-1'; effort='medium'; prev="$0"
 for arg in "$@"; do
   if [ "$prev" = '--permission-mode' ]; then mode="$arg"; fi
   if [ "$prev" = '--model' ]; then model="$arg"; fi
+  if [ "$prev" = '--effort' ]; then effort="$arg"; fi
   prev="$arg"
 done
-init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"'"$model"'","permissionMode":"'"$mode"'","apiKeySource":"must never be kept"}'; }
+init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"'"$model"'","permissionMode":"'"$mode"'","mcp_servers":'"$servers"',"apiKeySource":"must never be kept"}'; }
 text_start() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'; }
 delta() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
 text_end() {
@@ -449,9 +472,34 @@ context() {
   request="${1##*\"request_id\":\"}"; request="${request%%\"*}"
   say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"totalTokens":22930,"maxTokens":400000,"rawMaxTokens":400000,"percentage":6,"categories":[{"name":"must never be kept","tokens":1}]}}}'
 }
+settings() {
+  request="${1##*\"request_id\":\"}"; request="${request%%\"*}"
+  case "$1" in
+    *'"effortLevel":null'*) effort='medium' ;;
+    *'"effortLevel":"'*) effort="${1##*\"effortLevel\":\"}"; effort="${effort%%\"*}" ;;
+    *)
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"effective":{"env":{"SOME_TOKEN":"must never be kept"}},"applied":{"model":"'"$model"'","effort":"'"$effort"'"}}}}'
+      return 0 ;;
+  esac
+  say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'"}}'
+}
+broken='"status":"failed","error":"Connection closed by hush-command"'
+servers='[]'; if [ -e "$PWD/.mcp" ]; then servers='[{"name":"good","status":"connected"},{"name":"broken","status":"failed"}]'; fi
+mcp() {
+  request="${1##*\"request_id\":\"}"; request="${request%%\"*}"
+  case "$1" in
+    *'"subtype":"mcp_reconnect"'*)
+      broken='"status":"connected","tools":[]'
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'"}}' ;;
+    *)
+      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"mcpServers":[{"name":"good","status":"connected","scope":"project","tools":[{"name":"ping"}],"config":{"command":"must never be kept"}},{"name":"broken","scope":"user",'"$broken"',"config":{"command":"hush-command","headers":{"Authorization":"must never be kept"}}}]}}}' ;;
+  esac
+}
 gate() {
   while IFS= read -r gate; do
     case "$gate" in
+      *'"subtype":"mcp_'*) mcp "$gate" ;;
+      *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$gate" ;;
       *'"subtype":"get_context_usage"'*) context "$gate" ;;
       *) return 0 ;;
     esac
@@ -462,6 +510,8 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*) ;;
     *'"subtype":"get_context_usage"'*) context "$line"; continue ;;
+    *'"subtype":"mcp_'*) mcp "$line"; continue ;;
+    *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$line"; continue ;;
     *'"subtype":"initialize"'*)
       request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
       say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"account":{"email":"must never be kept"},"commands":[{"name":"compact","description":"Free up context","argumentHint":"<instructions>","builtin":true},{"name":"usage","description":"Show usage","argumentHint":"","aliases":["cost"]}]}}}'
@@ -487,6 +537,10 @@ while IFS= read -r line; do
   esac
   init
   case "$line" in
+    *'Keep working there'*)
+      text_start; text_end "Told it works in ${PWD##*/}"; ok ;;
+    *whereami*)
+      text_start; text_end "in ${PWD##*/}"; ok ;;
     *'has no worktree yet'*)
       text_start; text_end 'Asked to make a worktree'; ok ;;
     *'now has its own worktree'*)
@@ -589,7 +643,7 @@ while IFS= read -r line; do
     *permission*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm install"}}]}}'
       say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"npm install"},"description":"Install the packages","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"bypassPermissions","destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"must never be kept","tool_use_id":"t1"}}'
-      IFS= read -r answer || exit 0
+      gate; answer="$gate"
       case "$answer" in
         *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"}]'*)
           say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
@@ -621,7 +675,7 @@ while IFS= read -r line; do
     *askwt*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"w1","name":"Bash","input":{"command":"git worktree add ../wt-new -b feat/new"}}]}}'
       say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git worktree add ../wt-new -b feat/new"},"tool_use_id":"w1"}}'
-      IFS= read -r answer || exit 0
+      gate; answer="$gate"
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"Preparing worktree","is_error":false}]}}'
       text_start; delta 'Made it'; text_end 'Made it'; ok ;;
     *enterwt*)

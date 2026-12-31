@@ -34,11 +34,16 @@ fn daemon_info(app: tauri::AppHandle) -> Result<DaemonInfo, String> {
 }
 
 /// Prints `tracing` output (the embedded daemon's, and this crate's) in the
-/// terminal that launched the app. Same filter and defaults as `workspaced`:
+/// terminal that launched the app, and on desktop also into
+/// `<app data dir>/logs/workspace.log` once that directory is known (see
+/// `workspace_daemon::logging`). Same filter and defaults as `workspaced`:
 /// set `RUST_LOG` to change it.
 fn init_logging() {
+    #[cfg(desktop)]
+    workspace_daemon::logging::init();
     // `try_init`: a second call (tests, or an embedder that set its own
     // subscriber) must not panic.
+    #[cfg(mobile)]
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -212,6 +217,9 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 let data_dir = app.path().app_data_dir()?;
+                // Before the daemon starts, so that what it does at startup
+                // (resuming agents, linking worktrees) is in the file too.
+                workspace_daemon::logging::open_file(&data_dir);
                 let (info, core) = start_embedded_daemon(data_dir).inspect_err(|error| {
                     // Tauri turns a failed setup into a panic; say why first.
                     tracing::error!("Workspace cannot start: {error}");

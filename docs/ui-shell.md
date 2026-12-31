@@ -84,7 +84,7 @@ stylesheet with its component, `mobile.css` last.
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
 | `openRepos` | `string[]` | Paths of the repositories that are *open* in this window, most recently used first: `repo` and the ones a switch away, each with its tabs and its last workspace. See "Open repositories" below. Remembered. |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
-| `workspaces` | `Workspace[]` | The workspaces of `repo`, main's first: each a **group of one or more of its worktrees** as the daemon keeps them (`RepoWorktrees.workspaces`; on an older daemon one per worktree, see "Which worktrees are workspaces" below). `id` (the daemon's group id, `main:<repo id>` or `ws_…`; on an older daemon, and for a shown worktree no group holds, the worktree's path), `name` (what to call it: the name it was given, else its first worktree's branch), `worktrees` (`WorkspaceWorktree[]`: `{ path, branch, main, status, harness, since, opener }` per shown worktree, in the order they joined, the first being the one it was made with), `path` (its **current** worktree: where new tabs open, and `useShell().activeWorktree` while it is selected; the first worktree until another is made current), `branch` (the current worktree's), `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`: the most pressing of its worktrees', needs > working > done > idle, each worktree keeping its own in `worktrees`), `main` (it holds the main worktree, which is always a workspace of its own), `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, each in the **one** workspace it belongs to (see "Which workspace an agent belongs to" below): a worktree an agent created does not list that agent. `opener?` is the provider id of the agent that created its first worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. After the worktrees come the **drafts** (`draft: { chats }`), workspaces that have no worktree yet: see "Workspaces without a worktree" below. |
+| `workspaces` | `Workspace[]` | The workspaces of `repo`, main's first: each a **group of one or more of its worktrees** as the daemon keeps them (`RepoWorktrees.workspaces`; on an older daemon one per worktree, see "Which worktrees are workspaces" below). `id` (the daemon's group id, `main:<repo id>` or `ws_…`; on an older daemon, and for a shown worktree no group holds, the worktree's path), `name` (what to call it: the name it was given, else its first worktree's branch), `worktrees` (`WorkspaceWorktree[]`: `{ path, branch, main, status, harness, since, opener }` per shown worktree, in the order they joined, the first being the one it was made with), `path` (its **current** worktree: where new tabs open, and `useShell().activeWorktree` while it is selected; the first worktree until another is made current), `branch` (the current worktree's), `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`: the most pressing of its worktrees', needs > working > done > idle, each worktree keeping its own in `worktrees`), `main` (it holds the main worktree, which is always a workspace of its own), `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"). Agents started in a terminal and chat sessions both count, each in the **one** workspace it belongs to (see "Which workspace an agent belongs to" below): the worktree an agent made for itself lists it and the one it left no longer does; a worktree it only created (a sub-agent's, one of several) does not. `opener?` is the provider id of the agent that created its first worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. After the worktrees come the **drafts** (`draft: { chats }`), workspaces that have no worktree yet: see "Workspaces without a worktree" below. |
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `parked` | `Record<string, PaneState>` | The stages (`layout`, `tree`, `panes`, `focusedPane`) of the open repository's other workspaces, by workspace id. **Each workspace has its own stage, shared by all its worktrees**; the four fields below are the selected workspace's. See "A stage per workspace". |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
@@ -125,6 +125,8 @@ stylesheet with its component, `mobile.css` last.
 | `setTrayOpen(open \| null)` | Opens the Environment tray or pushes it away; `null` hands it back to the window's size. The top bar's Environment button and the command go through `useTray().toggle`. |
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared, or until its worktree goes away. Nothing uses it now: `needs` comes from the chat sessions (below). |
 | `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. |
+| `agentMoved(kind, id, home)` | Called by `useWorkspaceSync` when the daemon says an agent's home is another worktree now (`agents`/`moved`, or `worktree_spawned` with `moved`): the rows say so at once, before the lists are answered. Features do not call it. |
+| `moveTabToWorkspace(tabId, workspaceId)` | Moves an open tab, same id (its view is not remounted), from whichever stage holds it into that workspace's stage: last in its focused pane, or in place of the one untouched agent tab a stage starts with; a workspace with no stage yet gets one of this tab alone. The stage it leaves loses an emptied pane, and gets an empty agent tab pinned to its workspace if no tab is left. An agent tab pinned to a workspace is pinned to the new one. The selection does not change. False when the tab is not open or already there. `useWorkspaceSync` calls it to take an agent's tabs along: see "When an agent creates a worktree". |
 | `syncOpeners(spawned)` | Called by `useWorkspaceSync` with `GET /api/agents/spawned`: which agent created which worktree, as the daemon remembers it. Features do not call it. |
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it (a feature that read the list itself hands it over with `offerWorktrees(list)` from `sync.ts`). `fresh: false` marks a list that may be older than what the window knows (asked for before the active worktree was selected, or read elsewhere): it cannot say a worktree is gone. A fresh list also lets go of what pointed at a worktree that is gone: tabs pinned to it (`ws` and `ref` cleared: they follow the selection, empty) and its status override. |
 
@@ -219,6 +221,11 @@ other workspaces' stages wait in `parked`.
   `tabHome(state, tab.id)` for the id), not the selected workspace: a parked
   view keeps rendering while another workspace is selected, and must not
   follow the selection.
+- **To move a tab to another workspace** call `moveTabToWorkspace(tabId,
+  workspaceId)`: it keeps its id, so its view, its agent and what was typed
+  in it (`moveDraft`, features/agents/drafts.ts, for the text keyed by
+  workspace) stay. An agent's tabs go with it this way when it moves into a
+  worktree it made.
 - **To show a tab that may be parked** call `showTab(tabId)`;
   `findTabAnywhere` finds one by what it shows. `openTab`'s "jump to the
   open tab" looks at the selected workspace's stage only.
@@ -257,11 +264,22 @@ through these, all in `store.ts`, so the rule has one place:
 
 | Helper | Says |
 |---|---|
-| `homeOf(agent)` | The worktree an agent belongs to. `agent` is a `ChatSession` or a terminal `Session` (`AgentPlace`: `{ id?, worktree, home?, spawned? }`). For a chat begun in a draft of this window: the worktree that draft became. Else the daemon's `home` (chats; the worktree it started in, or for a chat started with `make_worktree` the first worktree credited or handed to it). Else `worktree` (terminal agents, and an older daemon). |
+| `homeOf(agent)` | The worktree an agent belongs to. `agent` is a `ChatSession` or a terminal `Session` (`AgentPlace`: `{ id?, worktree, home?, spawned? }`). The daemon's `home`: the worktree it started in, then the worktree it made for itself or was handed, and back when that one is removed. Missing or empty (an older daemon): `worktree`. A chat begun in a draft of this window belongs to the worktree that draft became, whatever a list that has not heard of it says, until the daemon names a third worktree (the agent moved on). |
 | `worksIn(agent, path)` | `samePath(homeOf(agent), path)`. The worktrees an agent *created* (`spawned`) do not list it: they only say who opened them (`Workspace.opener`). |
 | `chatsOf(workspace, chats)` | The chats of a workspace (pass the `Workspace`, not a path: a draft stands on the main worktree's path). A draft: the chats started in it, no others. Otherwise the chats whose home is any of its `worktrees` (a bare `{ path }`: that one worktree), without those a live draft of this window holds. |
 | `agentsOf(workspace, { chats, sessions })` | `{ chats, sessions }` of a workspace: `chatsOf`, and the terminal sessions whose home is any of its worktrees. A draft has no terminal sessions. |
 | `homeOfAgent({ kind, id, worktree })` | The home of the agent an event names, from the lists the store holds, else the event's `worktree`. |
+
+**An agent that makes a worktree for itself moves there.** The daemon says so
+in the agent's `home` (docs/features/agents.md): from then on the agent is
+listed in the new workspace and nowhere else: not in the one it left, in the
+sidebar, the Agents tab, the bell, the Worktrees page's count, the agent
+tab's `/resume` history (`ChatHistory`, which lists `chatsOf`) or an agent
+tab. Its tabs move with it to the new workspace's stage (see "When an agent
+creates a worktree"). An agent that is fanning out (a worktree for a sub-agent, several in a
+burst) stays where it was, and the worktrees only say who opened them. If the
+worktree it moved into is removed, its home is where it was before, and the
+lists follow.
 
 So a chat started in a draft is the draft's alone while it is a draft (the
 main workspace does not list it, though the agent runs on the main worktree's
@@ -345,7 +363,9 @@ rule above when the thing removed is on screen, and otherwise only forget it.
 
 `app/workspace/sync.ts`: `useWorkspaceSync()` (mounted by the shell: loads
 `/api/worktrees`, `/api/agents/sessions` and `/api/agents/spawned`, refetches
-on the `worktrees`, `agents` and `connection` events), `refreshWorktrees()`
+on the `worktrees`, `agents` and `connection` events, and hands
+`agents`/`moved` and `worktree_spawned` on as described under "When an agent
+creates a worktree"), `refreshWorktrees()`
 (resolves once the store holds an answer at least as new as the call: a
 request that a later one overtook waits for that one), `offerWorktrees(list)`
 (for a feature that read `/api/worktrees` itself, the Worktrees page: the list
@@ -365,27 +385,61 @@ is on screen or the daemon refused it; the shell draws the stage loader,
 ### When an agent creates a worktree
 
 `useWorkspaceSync` handles `agents`/`worktree_spawned` in each workspace
-window, by that window's own selection:
+window, by that window's own selection. The payload is `{ repo, path, branch,
+agent: { kind, id, provider, worktree }, moved, from }`: `moved` says this
+made `path` the agent's home, `from` is its home just before. An older daemon
+sends neither: nothing moved.
 
-- The new workspace's row appears, marked as opened by that agent. The agent
-  itself stays listed in its home only (above): making a worktree does not
-  move it there, unless the daemon says the new worktree is its home (a chat
-  that was asked to make its own).
-- **The selected workspace is not the agent's home**: nothing
-  moves. A toast says "<Harness> opened <branch>" with a **Show** button,
-  which selects the new workspace (opening its repository if another one is
-  on screen) and brings that agent's tab to the front there
-  (`showAgentTab`, features/agents/show.ts).
-- **The selected workspace is the agent's home** (the user is watching that
-  agent; for a chat whose home just became the new worktree, that is the
-  workspace it was started in; a selected draft never counts, its own chats
-  are handled as below): the window waits `SPAWN_SETTLE_MS` (1.2 s), then
-  selects the new workspace with the agent's tab in front, and the toast has
-  no button. If the same agent creates another worktree within that time (a
-  swarm), or the user selects another workspace meanwhile, nothing moves and
-  each worktree gets its toast with Show.
+- The new workspace's row appears, marked as opened by that agent.
+- **The agent moved there** (`moved`): it is listed in the new workspace at
+  once and no longer in `from`, without waiting for the lists (`agentMoved`
+  on both stores; `agents`/`moved` does the same for a terminal agent, whose
+  list of sessions comes later than the event, and an answer that was asked
+  for before the move is dropped).
+- **Its tabs go with it**, whether or not the window follows: after
+  `SPAWN_SETTLE_MS` (1.2 s, longer than the daemon's 1 s burst window), once
+  the list holds the new workspace, every tab of `from`'s stage bound to the
+  agent (`tab.ref`) moves into the new workspace's stage
+  (`takeAgentTabsAlong`, features/agents/show.ts, through
+  `moveTabToWorkspace`). The tab keeps its id, so its chat or terminal, what
+  was typed in it and its queue stay; a tab pinned to `from` is pinned to the
+  new workspace. `from`'s stage no longer shows the agent: if nothing is left
+  in it, it gets an empty agent tab. So the agent and its tab are only ever in
+  one workspace, and after a reload the saved stages put the tab there again.
+- **The window follows only if the person is focused on that agent**: when
+  the event came, the selected workspace was `from` *and* a tab bound to the
+  agent was the visible tab of some pane (`agentInFront`,
+  features/agents/show.ts), and at the end of the wait both still hold (the
+  same workspace selected, no other tab brought to the front). Then it
+  selects the new workspace with the agent's tab in front, and the toast
+  "<Harness> opened <branch>" has no button.
+- **Otherwise** (another workspace selected, another tab in front, the person
+  switched during the wait): the selection stays, as the person may be typing
+  there. The tab still moves, and the toast has a **Show** button, which
+  selects the new workspace (opening its repository if another one is on
+  screen) and brings the agent's tab to the front there (`showAgentTab`).
+- **Several worktrees within the wait** (a swarm, which the daemon answers by
+  taking the agent back home), or the agent's home is no longer the new
+  worktree by then: nothing moves, and each worktree gets its toast with Show.
+- **The agent did not move** (`moved` false, or an older daemon): nothing
+  moves, the toast has Show at once, and Show selects the workspace only: no
+  tab there is bound to an agent that is not there.
 
-A pop-out never picks a workspace: it follows the first window.
+A pop-out never picks a workspace nor moves a tab: it follows the first
+window.
+
+The toast names the harness as the sidebar does: a provider of the user's own
+by its name from `GET /api/agents/providers`, not by its id.
+
+**The tab keeps its agent until it has moved.** An agent tab lets go of an
+agent that is not its workspace's, and the lists say the agent moved before
+the wait is over. So when an agent's home changes, whichever of the list and
+the event says so first, the agent stays on show in the workspace it left
+(`staying` in `useAgentData`, read with `staysIn`) for the tab bound to it
+there, also while that stage is parked because the person switched away. The
+hold ends when the tabs have moved or the window decided they do not
+(`release`), and after `STAY_MS` (6 s) at the latest. A moved tab is bound to
+the agent again in any case.
 
 ### Workspaces without a worktree (drafts)
 
@@ -428,7 +482,7 @@ draft is this window's own and is not saved: it is gone after a reload.
   and the toast has **Show**. Only the first worktree of that chat is the
   draft's, in the order they were announced; later ones follow "When an agent
   creates a worktree" above, and the chat's home is then the workspace the
-  draft became.
+  draft became, until the daemon says it moved into another one.
 - **The user names it** (Enter in the row's field, or leaving the field;
   spaces become dashes): `nameDraft` (features/sidebar/actions.ts) creates the
   worktree for that branch with `createWorktree`, as "New workspace" does, and

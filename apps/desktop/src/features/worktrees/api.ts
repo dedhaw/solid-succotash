@@ -122,6 +122,8 @@ export interface RepoPulls {
 /** The part of an agent session (`GET /api/agents/sessions`) this feature reads. */
 interface AgentSession {
   worktree?: string | null;
+  /** The one worktree the agent belongs in. Missing on an older daemon: where it started. */
+  home?: string | null;
   status?: string;
   terminal_id?: string | null;
 }
@@ -146,8 +148,8 @@ interface Terminal {
 /** What is running in the worktrees, as far as the daemon can say. */
 export interface Activity {
   /**
-   * Running agents by worktree: terminal agents by the one they were started
-   * in, chats by their home (the worktree made for their work, if one was).
+   * Running agents by worktree: each by its home (the worktree it made for
+   * its work, if it did, else the one it was started in).
    */
   agents: Record<string, number>;
   /** Working directories of running terminals that are not an agent's own. */
@@ -249,7 +251,7 @@ export async function activity(signal?: AbortSignal): Promise<Activity> {
   const owned = new Set<string>();
   for (const session of sessions) {
     if (session?.status !== "running" || typeof session.worktree !== "string") continue;
-    count(session.worktree);
+    count(session.home || session.worktree);
     if (typeof session.terminal_id === "string") owned.add(session.terminal_id);
   }
   // A chat whose agent is alive, working or waiting for the next message.

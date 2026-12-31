@@ -420,9 +420,9 @@ export interface ChatSession {
   /** Paths of the worktrees this agent created. */
   spawned?: string[];
   /**
-   * The worktree the chat belongs to: `worktree` at the start; for a chat
-   * started with `make_worktree`, the first worktree credited or handed to it.
-   * Missing on an older daemon: `worktree` then.
+   * The worktree the chat belongs to: `worktree` at the start, then the
+   * worktree its agent made for itself or was handed. Back to where it was
+   * when that one is removed. Missing on an older daemon: `worktree` then.
    */
   home?: string;
   /** Started with `make_worktree` and has no worktree of its own yet. Missing on an older daemon. */
@@ -454,6 +454,31 @@ export interface ChatSession {
    * show this instead. Missing while the agent is in a mode the app knows.
    */
   other_mode?: string;
+  /** The effort level that was asked for. Missing: the CLI's own default. */
+  effort?: string;
+  /** The effort level the agent says it works at. Missing until it has said so. */
+  effort_in_use?: string;
+  /** The provider can copy a conversation: `forkChat` works. Missing on an older daemon. */
+  can_fork?: boolean;
+  /**
+   * The first `user` item the chat can be rewound to; every later one can be
+   * too. Missing when there is none: nothing was said yet, or only things an
+   * older daemon did not keep enough of.
+   */
+  rewindable_from?: string;
+  /** The chat this one is a copy of. */
+  forked_from?: ChatForkedFrom;
+  /** The MCP servers of the running agent. Missing: it has none, or has ended. */
+  mcp_servers?: McpServer[];
+}
+
+/** Where a chat was copied from. The source may be gone since. */
+export interface ChatForkedFrom {
+  id: string;
+  /** The source's title when the copy was made. */
+  title: string;
+  /** The copy ends before one of the source's messages. */
+  rewound: boolean;
 }
 
 export interface ChatTranscript {
@@ -480,6 +505,8 @@ export interface StartChat {
   model?: string;
   /** Pictures of the first message; with none of its words, they are the message. */
   images?: ChatImageRef[];
+  /** One of the model's `effort_levels`. Omit for the CLI's own default. */
+  effort?: string;
 }
 
 /** Payload of the `item` event: an item was added or replaced. */
@@ -608,9 +635,57 @@ export function setChatModel(id: string, model: string | null): Promise<ChatSess
   return api<ChatSession>(`${chatPath(id)}/model`, { method: "POST", body: { model } });
 }
 
+/**
+ * Changes how hard the agent of a chat thinks, from its next step on; null
+ * goes back to the CLI's own default. Works in the middle of a turn, and in
+ * an ended chat as `setChatModel` does. Rejects (`invalid`) for a level the
+ * chat's model does not have.
+ */
+export function setChatEffort(id: string, effort: string | null): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/effort`, { method: "POST", body: { effort } });
+}
+
+/** An MCP server of a chat: how it is, and nothing of how it is set up. */
+export interface McpServer {
+  name: string;
+  /**
+   * `connected`, `connecting`, `failed`, `needs_sign_in` or `off`; any other
+   * word is the provider's own.
+   */
+  status: string;
+  /** Where it is set up, in the provider's word (`project`, `user`). */
+  scope?: string;
+  /** Missing unless it is connected. */
+  tools?: number;
+  /** Why it failed. */
+  error?: string;
+}
+
+/**
+ * Has the running agent look at its MCP servers again, after connecting to
+ * `reconnect` again if one is named. What it finds comes as a `session` event.
+ */
+export function refreshMcp(id: string, reconnect?: string): Promise<ChatSession> {
+  const body = reconnect === undefined ? {} : { reconnect };
+  return api<ChatSession>(`${chatPath(id)}/mcp`, { method: "POST", body });
+}
+
 /** Gives the chat another title: one line, at most 120 characters, not empty. */
 export function renameChat(id: string, title: string): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/title`, { method: "POST", body: { title } });
+}
+
+/**
+ * Makes a new chat that is a copy of this one: the whole of it, or with
+ * `beforeItem` (a `user` item) what came before that message. This one stays
+ * as it is, and so do the files of the worktree. The copy's agent starts with
+ * its first message.
+ */
+export function forkChat(id: string, beforeItem?: string): Promise<ChatSession> {
+  return api<ChatSession>(`${chatPath(id)}/fork`, {
+    method: "POST",
+    body: beforeItem === undefined ? {} : { before_item: beforeItem },
+  });
 }
 
 /** Ends the agent's process. The session and its transcript stay listed. */

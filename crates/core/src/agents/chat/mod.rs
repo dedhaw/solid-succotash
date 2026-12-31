@@ -21,6 +21,7 @@
 pub mod claude;
 mod fork;
 mod images;
+mod mcp;
 mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,12 +36,12 @@ use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatImageRef,
     ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatRemoved, ChatSession,
-    ChatStatus, ChatTranscript, ContextUsage, DiffHunk, NoticeLevel, PendingPermission,
+    ChatStatus, ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
     PendingQuestion, PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion,
     QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
 
-use super::models::validate_model;
+use super::models::{check_effort, validate_effort, validate_model};
 use super::{
     find_definition, locate_installed, now_ms, real_if_there, same_place, takes_model,
     validate_title, validate_worktree, CommandRunner, ProviderDef,
@@ -111,6 +112,15 @@ pub enum Update {
         model: Option<String>,
         accepted: bool,
     },
+    /// The same for a change of effort.
+    EffortChange {
+        effort: Option<String>,
+        accepted: bool,
+    },
+    /// The effort level the agent says it works at. `None`: its model has none.
+    EffortInUse(Option<String>),
+    /// The agent's MCP servers and how they are.
+    Mcp(Vec<McpServer>),
     /// The mode the agent says it is in now.
     Mode(ChatMode),
     /// The provider's own id for this conversation: what
@@ -158,6 +168,10 @@ pub enum Update {
         /// The text in which the new worktree's name is to be found, if the
         /// call says it: the command, or the name given to the tool.
         names: Option<String>,
+        /// The worktree is for a sub-agent to work in, not for the agent
+        /// itself: a sub-agent given a worktree of its own, or a call a
+        /// sub-agent made.
+        for_subagent: bool,
     },
     /// A tool call or a sub-agent ended.
     ToolEnd {
@@ -298,8 +312,24 @@ pub trait ChatAdapter: Send + Sync {
     fn takes_images(&self) -> bool {
         false
     }
+    /// The effort levels the CLI has, for a model whose own are not known.
+    /// Empty: this provider has no such thing.
+    fn effort_levels(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Arguments added after [`ChatAdapter::args`] to start at a level.
+    fn effort_args(&self, _effort: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// A translator for one session in `worktree`.
     fn codec(&self, worktree: &Path) -> Box<dyn ChatCodec>;
+    /// [`ChatAdapter::resume_args`] find the conversation by its id from any
+    /// worktree of the repository, not only from the directory it was
+    /// started in. Then a chat whose home is another worktree is carried on
+    /// there. False: always where it was started.
+    fn resumes_anywhere(&self) -> bool {
+        false
+    }
 }
 
 /// Translates between one running agent's lines and ours. Must not panic on
@@ -330,6 +360,16 @@ pub trait ChatCodec: Send {
     /// The line that changes the model of the running agent (`None`: back to
     /// its default), if the provider can change it while it runs.
     fn set_model(&mut self, _model: Option<&str>) -> Option<String> {
+        None
+    }
+    /// The line that changes the effort level of the running agent (`None`:
+    /// back to its default), if the provider can change it while it runs.
+    fn set_effort(&mut self, _effort: Option<&str>) -> Option<String> {
+        None
+    }
+    /// The line that asks how the agent's MCP servers are, or that has it
+    /// connect to one of them again and then say so.
+    fn mcp(&mut self, _reconnect: Option<&str>) -> Option<String> {
         None
     }
     /// The line that answers a permission request. `None` if the request is
@@ -477,19 +517,29 @@ struct Prepared {
     adapter: Arc<dyn ChatAdapter>,
     program: String,
     resume_args: Vec<String>,
+    /// Where the agent is started: the chat's home when the provider finds
+    /// the conversation from there and the home is a directory, else the
+    /// worktree the chat was started in.
+    place: String,
+    /// Why `place`, for the log.
+    why: &'static str,
 }
 
 impl Launcher {
-    /// Checks that a chat's agent can be started again in `worktree` on the
-    /// conversation the provider calls `provider_session`, and gathers what
-    /// that takes. The error is the reason, as the end of a sentence.
-    /// `asked`: something was said in the chat, so there is a conversation
-    /// to pick up. `start`: the chat is a copy that has no conversation of
-    /// its own yet, and this is where it begins.
+    /// Checks that a chat's agent can be started again on the conversation
+    /// the provider calls `provider_session`, and gathers what that takes. It
+    /// is started in `home` (the chat's home, when another worktree than
+    /// `worktree`) if the provider finds the conversation from there
+    /// ([`ChatAdapter::resumes_anywhere`]) and `home` is a directory, else in
+    /// `worktree`, where it was started. The error is the reason, as the end
+    /// of a sentence. `asked`: something was said in the chat, so there is a
+    /// conversation to pick up. `start`: the chat is a copy that has no
+    /// conversation of its own yet, and this is where it begins.
     fn prepare(
         &self,
         provider_id: &str,
         worktree: &str,
+        home: &str,
         provider_session: Option<&str>,
         asked: bool,
         start: Option<&Point>,
@@ -501,11 +551,14 @@ impl Launcher {
             .ok_or_else(|| format!("{} cannot run as a chat any more", provider.name))?;
         let program =
             locate_installed(self.runner.as_ref(), &provider).map_err(|error| reason(&error))?;
-        let is_directory = Path::new(worktree).is_absolute()
-            && std::fs::metadata(worktree).is_ok_and(|metadata| metadata.is_dir());
-        if !is_directory {
+        let is_directory = |path: &str| {
+            Path::new(path).is_absolute()
+                && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        };
+        let (place, why) = resume_choice(adapter.as_ref(), worktree, home, provider_session);
+        if !is_directory(place) {
             return Err(format!(
-                "worktree \"{worktree}\" is not a directory on this machine"
+                "worktree \"{place}\" is not a directory on this machine"
             ));
         }
         let copied = start.and_then(|start| Some((start.session.as_deref()?, start)));
@@ -533,6 +586,8 @@ impl Launcher {
             adapter,
             program,
             resume_args,
+            place: place.to_string(),
+            why,
         })
     }
 
@@ -542,15 +597,17 @@ impl Launcher {
     fn launch(
         &self,
         prepared: &Prepared,
-        worktree: &str,
         saved_mode: Option<ChatMode>,
         saved_model: Option<&str>,
+        saved_effort: Option<&str>,
     ) -> std::result::Result<(Agent, Option<ChatMode>), String> {
         let Prepared {
             provider,
             adapter,
             program,
             resume_args,
+            place,
+            why: _,
         } = prepared;
         let mode = adapter
             .default_mode()
@@ -563,8 +620,13 @@ impl Launcher {
             .chain(resume_args.iter().cloned())
             .chain(mode.map(|mode| adapter.mode_args(mode)).unwrap_or_default())
             // The model that was asked for, as when it was first started.
-            .chain(provider.model_args(saved_model));
-        self.spawn(&provider.name, program, args, worktree)
+            .chain(provider.model_args(saved_model))
+            .chain(
+                saved_effort
+                    .map(|effort| adapter.effort_args(effort))
+                    .unwrap_or_default(),
+            );
+        self.spawn(&provider.name, program, args, place)
             .map(|agent| (agent, mode))
             .map_err(|error| reason(&error))
     }
@@ -580,6 +642,7 @@ impl Launcher {
         self.prepare(
             &state.session.provider,
             &state.session.worktree,
+            &state.session.home,
             session,
             true,
             start,
@@ -601,6 +664,9 @@ struct Resume {
     mid_turn: bool,
     /// Something had been said in it before the daemon stopped.
     asked: bool,
+    /// The note `restore` left to tell the agent it works in its home, if it
+    /// did: taken back if it is started elsewhere after all.
+    told: Option<String>,
 }
 
 /// The chat sessions, as the agents service sees them when it works out which
@@ -613,10 +679,23 @@ pub(super) struct RunningChat {
     pub id: String,
     pub provider: String,
     pub worktree: String,
+    /// Where it belongs now (for the log).
+    pub home: String,
     /// It is in the middle of a turn.
     pub working: bool,
     /// What says it made the worktree asked about, if anything does.
     pub evidence: Option<WorktreeEvidence>,
+}
+
+/// A chat at the moment a worktree is put down to it: what decides whether
+/// the worktree becomes its home.
+pub(super) struct Gaining<'a> {
+    /// Its home so far.
+    pub home: &'a str,
+    /// It was started with `make_worktree` and this is its first worktree.
+    pub awaited: bool,
+    /// The call that made the worktree made it for a sub-agent.
+    pub for_subagent: bool,
 }
 
 /// What says a chat made a new worktree, strongest first.
@@ -639,6 +718,9 @@ struct WorktreeCall {
     key: String,
     /// Where the worktree's name is to be found, if the call says it.
     names: Option<String>,
+    /// Its worktree is for a sub-agent to work in: the chat does not move
+    /// there.
+    for_subagent: bool,
     /// Still under way: waiting for permission, or running. Then it counts
     /// however long ago it began.
     running: bool,
@@ -678,6 +760,11 @@ struct State {
     /// The model last asked for that the agent did not refuse: what
     /// `requested_model` goes back to when it refuses another.
     settled_model: Option<String>,
+    /// The same for `effort`.
+    settled_effort: Option<String>,
+    /// A model that was asked for and lacks the effort level the chat is at:
+    /// once the agent takes it, the effort goes back to the default.
+    effort_ends_with: Option<Option<String>>,
     /// The agent's latest calls that create worktrees, oldest first.
     worktree_calls: Vec<WorktreeCall>,
     /// Something the app has to tell the agent: it goes with the next user
@@ -850,7 +937,8 @@ impl Service {
     }
 
     /// Starts a provider as a chat in a worktree, with a first message if
-    /// `prompt` is given.
+    /// `prompt` is given. An `effort` is only checked to be one the CLI has:
+    /// [`crate::agents::Service::start_chat`] knows the model's own.
     pub async fn start(&self, request: StartChat) -> Result<ChatSession> {
         let provider = find_definition(&self.launcher.agents_dir, request.provider.trim())?;
         let worktree = validate_worktree(&request.worktree).await?;
@@ -867,6 +955,14 @@ impl Service {
             )));
         };
         takes_model(&provider, model.as_deref())?;
+        let effort = validate_effort(request.effort)?;
+        if let Some(effort) = &effort {
+            takes_effort(&provider.name, adapter.as_ref(), effort, None)?;
+        }
+        let effort_args = effort
+            .as_deref()
+            .map(|effort| adapter.effort_args(effort))
+            .unwrap_or_default();
         if !request.images.is_empty() && !adapter.takes_images() {
             return Err(no_images(&provider.name));
         }
@@ -896,7 +992,8 @@ impl Service {
                 .cloned()
                 .chain(adapter.args())
                 .chain(mode_args)
-                .chain(provider.model_args(model.as_deref())),
+                .chain(provider.model_args(model.as_deref()))
+                .chain(effort_args),
             &worktree,
         )?;
 
@@ -934,9 +1031,12 @@ impl Service {
                     context: None,
                     limits: Vec::new(),
                     other_mode: None,
+                    effort: effort.clone(),
+                    effort_in_use: None,
                     can_fork: can_fork(adapter.as_ref()),
                     rewindable_from: None,
                     forked_from: None,
+                    mcp_servers: Vec::new(),
                 },
                 published: None,
                 items: Vec::new(),
@@ -948,6 +1048,8 @@ impl Service {
                 commands: self.commands.clone(),
                 provider_session: None,
                 settled_model: model,
+                settled_effort: effort,
+                effort_ends_with: None,
                 worktree_calls: Vec::new(),
                 note: request.make_worktree.then(make_worktree_note),
                 quiet: false,
@@ -1079,8 +1181,8 @@ impl Service {
 
     /// The worktree at `path` (as the file system names it) was created for
     /// this chat's work by someone else. The chat lists it among its
-    /// worktrees from now on, and an agent that is alive is told, with its
-    /// next message, to work there. Also says whether anything changed: the
+    /// worktrees from now on, it is the chat's home, and an agent that is
+    /// alive is told, with its next message, to work there. Also says whether anything changed: the
     /// worktree the chat started in, or one it already has, changes nothing.
     /// [`crate::agents::Service::adopt_worktree`] is the way in: it sees the
     /// other agents too.
@@ -1095,7 +1197,15 @@ impl Service {
                 .iter()
                 .any(|made| same_place(made, real));
         if !has {
-            state.gain(path);
+            tracing::info!(
+                kind = "Chat",
+                agent = %id,
+                from = %state.session.home,
+                home = %path,
+                "worktree handed to the chat; it is its home from now on"
+            );
+            // The agent is told to work there: that is where it belongs.
+            state.gain(path, path.to_string());
             // A chat that has ended is told if it is continued.
             state.note = Some(adopted_note(path, &state.session.worktree));
             state.publish_session();
@@ -1166,15 +1276,35 @@ impl Service {
     /// chat that has ended and is resumable the model is only kept: the agent
     /// is started with it by the next message.
     pub fn set_model(&self, id: &str, model: Option<String>) -> Result<ChatSession> {
+        self.set_model_with(id, model, None)
+    }
+
+    /// [`Service::set_model`] with `levels`, the new model's effort levels, if they are known. When the
+    /// level the chat is at is not one of them, the effort goes back to the
+    /// default together with the change, and the transcript says so.
+    pub(super) fn set_model_with(
+        &self,
+        id: &str,
+        model: Option<String>,
+        levels: Option<&[String]>,
+    ) -> Result<ChatSession> {
         let entry = self.entry(id)?;
         let model = validate_model(model)?;
         let mut state = entry.state.lock().unwrap();
+        let effort_ends = match (&state.session.effort, levels) {
+            (Some(effort), Some(levels)) => !levels.contains(effort),
+            _ => false,
+        };
         if !state.session.running {
             // Nothing is started: the model is kept for when a message is.
             let prepared = self.ended_but_resumable(&mut state)?;
             takes_model(&prepared.provider, model.as_deref())?;
             state.settled_model = model.clone();
             state.session.requested_model = model;
+            state.session.effort_in_use = None;
+            if effort_ends {
+                state.end_effort();
+            }
             state.publish_session();
             return Ok(state.session.clone());
         }
@@ -1188,7 +1318,85 @@ impl Service {
             )));
         };
         state.write(line);
+        state.effort_ends_with = effort_ends.then(|| model.clone());
         state.session.requested_model = model;
+        state.publish_session();
+        Ok(state.session.clone())
+    }
+
+    /// Asks a running agent how its MCP servers are, after connecting to
+    /// `reconnect` again if one is named. The answer comes as a `session`
+    /// event.
+    pub fn mcp(&self, id: &str, reconnect: Option<&str>) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let mut state = entry.state.lock().unwrap();
+        if !state.session.running || state.stdin.is_none() {
+            return Err(Error::Invalid(
+                "the agent is not running: it has no MCP servers now".into(),
+            ));
+        }
+        if let Some(name) = reconnect {
+            let servers = &mut state.session.mcp_servers;
+            let Some(server) = servers.iter_mut().find(|server| server.name == name) else {
+                return Err(Error::Invalid(format!(
+                    "this chat has no MCP server \"{name}\""
+                )));
+            };
+            server.status = "connecting".into();
+            server.error = None;
+            server.tools = None;
+        }
+        let Some(line) = state.codec.mcp(reconnect) else {
+            return Err(Error::Invalid(format!(
+                "{} does not tell about its MCP servers",
+                state.provider_name
+            )));
+        };
+        state.write(line);
+        state.publish_session();
+        Ok(state.session.clone())
+    }
+
+    /// Changes how hard the agent of a chat thinks, from its next request to
+    /// the model on. `None` goes back to the CLI's own default. Otherwise the
+    /// level must be one of `levels`, those of the chat's model, or, when
+    /// they are not known, one the CLI has. In a chat that has ended and is
+    /// resumable it is only kept, like the model.
+    pub fn set_effort(
+        &self,
+        id: &str,
+        effort: Option<String>,
+        levels: Option<&[String]>,
+    ) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let effort = validate_effort(effort)?;
+        let mut state = entry.state.lock().unwrap();
+        // Also checked for a chat that runs: its agent takes any word.
+        if let Some(effort) = &effort {
+            if let Some(adapter) = self.adapter(&state.session.provider, true) {
+                takes_effort(&state.provider_name, adapter.as_ref(), effort, levels)?;
+            }
+        }
+        if !state.session.running {
+            let prepared = self.ended_but_resumable(&mut state)?;
+            if prepared.adapter.effort_levels().is_empty() {
+                return Err(no_effort(&state.provider_name));
+            }
+            state.settled_effort = effort.clone();
+            state.session.effort = effort;
+            state.session.effort_in_use = None;
+            state.publish_session();
+            return Ok(state.session.clone());
+        }
+        if state.stdin.is_none() {
+            return Err(ended_for_good(None));
+        }
+        let Some(line) = state.codec.set_effort(effort.as_deref()) else {
+            return Err(no_effort(&state.provider_name));
+        };
+        state.write(line);
+        state.effort_ends_with = None;
+        state.session.effort = effort;
         state.publish_session();
         Ok(state.session.clone())
     }
@@ -1398,6 +1606,7 @@ impl Chats {
                     id: state.session.id.clone(),
                     provider: state.session.provider.clone(),
                     worktree: state.session.worktree.clone(),
+                    home: state.session.home.clone(),
                     working: state.turn_active,
                     evidence: worktree_evidence(&state.worktree_calls, now, path, branch)
                         .map(|(evidence, _)| evidence),
@@ -1431,19 +1640,40 @@ impl Chats {
     /// Records that chat `id` created the worktree at `path` on `branch` and
     /// announces the changed session. The call that made it is used up: it
     /// says nothing about the next worktree, unless it names that one too.
-    pub(super) fn add_spawned(&self, id: &str, path: &str, branch: Option<&str>) {
-        if let Some(entry) = self.entries().iter().find(|entry| entry.id == id) {
+    ///
+    /// `settle` is told how the chat stands and answers with its home from
+    /// now on. Returns the home before and after, or `None` for a chat that
+    /// is no longer there.
+    pub(super) fn add_spawned(
+        &self,
+        id: &str,
+        path: &str,
+        branch: Option<&str>,
+        settle: impl FnOnce(Gaining) -> String,
+    ) -> Option<(String, String)> {
+        let entries = self.entries();
+        let entry = entries.iter().find(|entry| entry.id == id)?;
+        {
             let mut state = entry.state.lock().unwrap();
             let now = now_ms();
+            let mut for_subagent = false;
             if let Some((_, call)) = worktree_evidence(&state.worktree_calls, now, path, branch) {
                 state.worktree_calls[call].used = true;
+                for_subagent = state.worktree_calls[call].for_subagent;
             }
             state.worktree_calls.retain(|call| {
                 let spent = call.used && call.names.is_none();
                 !spent && (call.running || now.saturating_sub(call.at_ms) <= SPAWN_WINDOW_MS)
             });
-            state.gain(path);
+            let from = state.session.home.clone();
+            let home = settle(Gaining {
+                home: &from,
+                awaited: state.session.awaiting_worktree,
+                for_subagent,
+            });
+            state.gain(path, home.clone());
             state.publish_session();
+            Some((from, home))
         }
     }
 
@@ -1470,10 +1700,19 @@ impl Chats {
             session.spawned = kept;
             dropped.extend(gone);
             if !is_listed(&session.home) {
+                let gone = std::mem::take(&mut session.home);
                 session.home = match is_listed(&session.worktree) {
                     true => session.worktree.clone(),
                     false => repo.to_string(),
                 };
+                tracing::info!(
+                    kind = "Chat",
+                    agent = %session.id,
+                    gone = %gone,
+                    home = %session.home,
+                    "agent's home is no longer a worktree of {repo}; it is at home in {} again",
+                    session.home
+                );
             }
             state.publish_session();
         }
@@ -1516,6 +1755,13 @@ impl Chats {
                     && Path::new(&session.worktree).is_dir())
                 .then(|| session.worktree.clone());
                 if let Some(home) = started_in.or_else(|| repo.map(str::to_string)) {
+                    tracing::info!(
+                        kind = "Chat",
+                        agent = %session.id,
+                        removed = %real.display(),
+                        home = %home,
+                        "agent's home was removed; it is at home in {home} again"
+                    );
                     session.home = home;
                 }
             }
@@ -1546,6 +1792,68 @@ fn adopted_note(path: &str, from: &str) -> String {
     format!(
         "{NOTE_PREFIX} This work now has its own worktree: {path}. It is already created. Do the \
          rest of the work there, not in {from}, and do not create another worktree for it."
+    )
+}
+
+/// Where a chat's agent is started again on its conversation: its `home`,
+/// when that is another worktree than `worktree` (where the conversation
+/// began), still a directory, and the provider finds the conversation by its
+/// id from there ([`ChatAdapter::resumes_anywhere`]); else `worktree`.
+fn resume_place<'a>(
+    adapter: &dyn ChatAdapter,
+    worktree: &'a str,
+    home: &'a str,
+    provider_session: Option<&str>,
+) -> &'a str {
+    resume_choice(adapter, worktree, home, provider_session).0
+}
+
+/// [`resume_place`], and why, for the log.
+fn resume_choice<'a>(
+    adapter: &dyn ChatAdapter,
+    worktree: &'a str,
+    home: &'a str,
+    provider_session: Option<&str>,
+) -> (&'a str, &'static str) {
+    let moved = !home.is_empty() && !same_place(home, Path::new(worktree));
+    let there = Path::new(home).is_absolute()
+        && std::fs::metadata(home).is_ok_and(|metadata| metadata.is_dir());
+    match () {
+        _ if !moved => (worktree, "it never moved"),
+        _ if !there => (worktree, "its home is not a directory"),
+        _ if provider_session.is_none() => (worktree, "no provider conversation id yet"),
+        _ if !adapter.resumes_anywhere() => (
+            worktree,
+            "the provider cannot resume it from another directory",
+        ),
+        _ => (home, "its work moved there"),
+    }
+}
+
+/// Logs where the agent of chat `id` was started again, when its work had
+/// moved out of the worktree it began in.
+fn log_resume_place(id: &str, worktree: &str, home: &str, place: &str, why: &str) {
+    if !home.is_empty() && !same_place(home, Path::new(worktree)) {
+        tracing::info!(
+            kind = "Chat",
+            agent = %id,
+            worktree = %worktree,
+            home = %home,
+            place = %place,
+            why,
+            "moved chat resumed in {place}"
+        );
+    }
+}
+
+/// Told to the agent with its next message when it was started again in
+/// `home`, the worktree its work moved into, not in `from`, where the
+/// conversation began: it does not wander back.
+fn resumed_in_home_note(home: &str, from: &str) -> String {
+    format!(
+        "{NOTE_PREFIX} This conversation goes on in {home}: the worktree this work moved into, \
+         where you now run. Keep working there, not in {from}, and do not create another \
+         worktree for it."
     )
 }
 
@@ -1679,6 +1987,23 @@ impl Entry {
 }
 
 impl State {
+    /// The agent was started again by `prepared`: in its home, when that is
+    /// another worktree than the one it began in, and then it is told so with
+    /// the next thing said to it (a note it already has to tell says the
+    /// same: it stays), and its lines are read as from there.
+    fn started_in(&mut self, prepared: &Prepared) {
+        if same_place(&prepared.place, Path::new(&self.session.worktree)) {
+            return;
+        }
+        self.codec = prepared.adapter.codec(Path::new(&prepared.place));
+        if self.note.is_none() {
+            self.note = Some(resumed_in_home_note(
+                &prepared.place,
+                &self.session.worktree,
+            ));
+        }
+    }
+
     fn status(&self) -> ChatStatus {
         if !self.session.pending.is_empty() || !self.session.questions.is_empty() {
             ChatStatus::Needs
@@ -1765,14 +2090,12 @@ impl State {
     }
 
     /// The chat has the worktree at `path` from now on: it made it, or was
-    /// handed it. The first one is the home of a chat that was started in a
-    /// workspace without a worktree.
-    fn gain(&mut self, path: &str) {
+    /// handed it. `home` is where it belongs from now on. A chat that was
+    /// started in a workspace without a worktree has one now.
+    fn gain(&mut self, path: &str, home: String) {
         self.session.spawned.push(path.to_string());
-        if self.session.awaiting_worktree {
-            self.session.awaiting_worktree = false;
-            self.session.home = path.to_string();
-        }
+        self.session.awaiting_worktree = false;
+        self.session.home = home;
     }
 
     /// The calls that create worktrees have ended, except sub-agents that
@@ -1900,13 +2223,35 @@ impl State {
         }
     }
 
+    /// The chat's model does not have the effort level it was at.
+    fn end_effort(&mut self) {
+        self.effort_ends_with = None;
+        self.settled_effort = None;
+        if let Some(effort) = self.session.effort.take() {
+            self.push(ChatItemBody::Notice {
+                text: format!(
+                    "This model has no effort level \"{effort}\": it works at its default."
+                ),
+                level: NoticeLevel::Info,
+            });
+        }
+    }
+
     fn apply(&mut self, update: Update) {
         match update {
             Update::Model(model) => self.session.model = Some(model),
             Update::ModelChange {
                 model,
                 accepted: true,
-            } => self.settled_model = model,
+            } => {
+                if self.effort_ends_with.as_ref() == Some(&model) {
+                    if let Some(line) = self.codec.set_effort(None) {
+                        self.write(line);
+                    }
+                    self.end_effort();
+                }
+                self.settled_model = model;
+            }
             Update::ModelChange {
                 model,
                 accepted: false,
@@ -1914,8 +2259,23 @@ impl State {
                 // Unless another one has been asked for since.
                 if self.session.requested_model == model {
                     self.session.requested_model = self.settled_model.clone();
+                    self.effort_ends_with = None;
                 }
             }
+            Update::EffortChange {
+                effort,
+                accepted: true,
+            } => self.settled_effort = effort,
+            Update::EffortChange {
+                effort,
+                accepted: false,
+            } => {
+                if self.session.effort == effort {
+                    self.session.effort = self.settled_effort.clone();
+                }
+            }
+            Update::Mcp(servers) => self.session.mcp_servers = servers,
+            Update::EffortInUse(effort) => self.session.effort_in_use = effort,
             Update::Commands(commands) => {
                 self.commands
                     .set(&self.session.provider, &self.session.worktree, commands);
@@ -2165,7 +2525,11 @@ impl State {
                     subagent,
                 });
             }
-            Update::MakesWorktree { key, names } => {
+            Update::MakesWorktree {
+                key,
+                names,
+                for_subagent,
+            } => {
                 if self.worktree_calls.iter().all(|call| call.key != key) {
                     if self.worktree_calls.len() >= MAX_WORKTREE_CALLS {
                         self.worktree_calls.remove(0);
@@ -2173,6 +2537,7 @@ impl State {
                     self.worktree_calls.push(WorktreeCall {
                         key,
                         names,
+                        for_subagent,
                         running: true,
                         at_ms: now_ms(),
                         used: false,
@@ -2545,6 +2910,7 @@ impl State {
     fn finish(&mut self, exit_code: Option<i32>, launcher: &Launcher) {
         self.stdin = None;
         self.session.running = false;
+        self.session.mcp_servers.clear();
         // Ended by the user, what was running was stopped; else it failed.
         self.settle(
             if self.stopping {
@@ -2644,16 +3010,38 @@ fn restore(
     let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
     let was = (saved.session.status, saved.session.resumable);
     // User-defined providers cannot chat, so a saved chat's is built in.
-    let codec = match launcher.adapter(&saved.session.provider, true) {
-        Some(adapter) => adapter.codec(Path::new(&saved.session.worktree)),
+    let adapter = launcher.adapter(&saved.session.provider, true);
+    // Where its agent is started again, if it is: its home, if the work moved
+    // there and the provider can pick the conversation up from there.
+    let place = match &adapter {
+        Some(adapter) if alive => resume_place(
+            adapter.as_ref(),
+            &saved.session.worktree,
+            &saved.session.home,
+            saved.provider_session.as_deref(),
+        )
+        .to_string(),
+        _ => saved.session.worktree.clone(),
+    };
+    let codec = match &adapter {
+        Some(adapter) => adapter.codec(Path::new(&place)),
         None => Box::new(NoCodec),
     };
+    // Told with the first thing said to it, which may be sent before it is up.
+    let told = (saved.note.is_none() && !same_place(&place, Path::new(&saved.session.worktree)))
+        .then(|| resumed_in_home_note(&place, &saved.session.worktree));
+    if told.is_some() {
+        saved.note = told.clone();
+    }
     // Whatever the file says, numbers go on after the items that are there.
     let first_item = saved.first_item.max(1);
     let next_item = saved.next_item.max(first_item + saved.items.len() as u64);
     let id = saved.session.id.clone();
     let asked = next_item > 1;
     let settled_model = saved.session.requested_model.clone();
+    let settled_effort = saved.session.effort.clone();
+    // They were of a process that is gone.
+    saved.session.mcp_servers.clear();
     let mut lineage = saved.lineage;
     if !asked && lineage.start.is_none() {
         // Nothing was said in it: whatever saved it, this is where it is.
@@ -2676,6 +3064,8 @@ fn restore(
         commands: commands.clone(),
         provider_session: saved.provider_session,
         settled_model,
+        settled_effort,
+        effort_ends_with: None,
         worktree_calls: Vec::new(),
         // Also for a chat that has ended: it is told when it is continued.
         note: saved.note,
@@ -2739,6 +3129,7 @@ fn restore(
         pending_lines,
         mid_turn,
         asked,
+        told,
     });
     (entry, resume)
 }
@@ -2757,6 +3148,13 @@ fn tidy_session(session: &mut ChatSession) {
     // Back where it started, if that is still there. If neither is, the
     // repository is not known here: it stays as it is.
     if !Path::new(&session.home).is_dir() && Path::new(&session.worktree).is_dir() {
+        tracing::info!(
+            kind = "Chat",
+            agent = %session.id,
+            gone = %session.home,
+            home = %session.worktree,
+            "saved chat's home is gone; it is at home where it started again"
+        );
         session.home = session.worktree.clone();
     }
 }
@@ -2769,15 +3167,27 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         pending_lines,
         mid_turn,
         asked,
+        told,
     } = resume;
-    let (provider_id, worktree, provider_session, saved_mode, saved_model, start) = {
+    let (
+        provider_id,
+        worktree,
+        home,
+        provider_session,
+        saved_mode,
+        saved_model,
+        saved_effort,
+        start,
+    ) = {
         let state = entry.state.lock().unwrap();
         (
             state.session.provider.clone(),
             state.session.worktree.clone(),
+            state.session.home.clone(),
             state.provider_session.clone(),
             state.session.mode,
             state.session.requested_model.clone(),
+            state.session.effort.clone(),
             state.lineage.start.clone(),
         )
     };
@@ -2795,17 +3205,34 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
         .prepare(
             &provider_id,
             &worktree,
+            &home,
             provider_session.as_deref(),
             asked,
             start.as_ref(),
         )
         .and_then(|prepared| {
-            launcher.launch(&prepared, &worktree, saved_mode, saved_model.as_deref())
+            launcher
+                .launch(
+                    &prepared,
+                    saved_mode,
+                    saved_model.as_deref(),
+                    saved_effort.as_deref(),
+                )
+                .map(|(agent, mode)| (agent, mode, prepared))
         });
     let agent = match started {
-        Ok((agent, mode)) => {
+        Ok((agent, mode, prepared)) => {
+            log_resume_place(&entry.id, &worktree, &home, &prepared.place, prepared.why);
             let mut state = entry.state.lock().unwrap();
             state.unproven = provider_session.is_some() || start.is_some();
+            // `restore` told it where it works, and reads its lines as from
+            // there. Its home went meanwhile: it is where it began after all.
+            if told.is_some() && same_place(&prepared.place, Path::new(&worktree)) {
+                if state.note == told {
+                    state.note = None;
+                }
+                state.codec = prepared.adapter.codec(Path::new(&prepared.place));
+            }
             if state.session.mode != mode {
                 state.session.mode = mode;
                 state.publish_session();
@@ -2851,25 +3278,33 @@ fn revive(
         launcher
             .launch(
                 &prepared,
-                &state.session.worktree,
                 state.session.mode,
                 model.as_deref(),
+                state.session.effort.as_deref(),
             )
-            .map(|(agent, mode)| (agent, mode, prepared.adapter))
+            .map(|(agent, mode)| (agent, mode, prepared))
             .map_err(Some)
     });
-    let (agent, mode, adapter) = match started {
+    let (agent, mode, prepared) = match started {
         Ok(started) => started,
         Err(why) => {
             state.not_resumable();
             return Err(ended_for_good(why));
         }
     };
+    log_resume_place(
+        &entry.id,
+        &state.session.worktree,
+        &state.session.home,
+        &prepared.place,
+        prepared.why,
+    );
     let (lines, pending_lines) = mpsc::unbounded_channel::<String>();
     state.stdin = Some(lines);
     // The new process knows nothing of the old one's keys and requests.
-    state.codec = adapter.codec(Path::new(&state.session.worktree));
+    state.codec = prepared.adapter.codec(Path::new(&prepared.place));
     state.keys.clear();
+    state.started_in(&prepared);
     state.stop = Arc::new(Notify::new());
     state.stopping = false;
     state.interrupting = false;
@@ -2900,6 +3335,33 @@ fn ended_for_good(why: Option<String>) -> Error {
         }
         None => "this chat has ended; start a new one".to_string(),
     })
+}
+
+/// Checks an effort level against the model's own (`levels`) or, when those
+/// are not known, against all the provider has.
+fn takes_effort(
+    provider_name: &str,
+    adapter: &dyn ChatAdapter,
+    effort: &str,
+    levels: Option<&[String]>,
+) -> Result<()> {
+    let every = adapter.effort_levels();
+    if every.is_empty() {
+        return Err(no_effort(provider_name));
+    }
+    match levels {
+        Some(levels) => check_effort(effort, levels),
+        None => {
+            let every: Vec<String> = every.iter().map(|level| level.to_string()).collect();
+            check_effort(effort, &every)
+        }
+    }
+}
+
+fn no_effort(provider_name: &str) -> Error {
+    Error::Invalid(format!(
+        "{provider_name} has no effort levels to choose from"
+    ))
 }
 
 /// An error as the end of a sentence: without its final full stop.
