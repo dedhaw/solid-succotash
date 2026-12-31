@@ -702,17 +702,18 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   end when the CLI says so.
 - `POST /interrupt` answers `204`. The turn's end arrives afterwards as events:
   a `result` item with `interrupted: true` and status `idle`. When no turn is
-  running it does nothing, with two exceptions, and no `result` item comes for
-  either. A chat that is `still_working` (Codex, below): its sub-agents are
-  ended, and the status stays. Another chat where a sub-agent in the background
-  waits for the person: what runs there is stopped, and the status is `idle` at
-  once.
+  running it does nothing, unless a sub-agent in the background waits for the
+  person: then it stops what runs there, the status is `idle` at once, and no
+  `result` item comes.
 - `GET /permissions/{request_id}` answers with the request's `detail`, of the
   same `type`, without the limits that keep it small in the transcript. A
   client must not offer to allow a request whose `detail` is `truncated`
   before the person has seen all of this. `404 not_found` when the daemon no
   longer has it (the request is not pending), `400 invalid` when it is over
   1 MiB: such a request can only be denied.
+- In a chat that is `still_working` (Codex, below), `POST /interrupt` ends the
+  sub-agents that go on, also one that waits for the person. No `result` item
+  comes, and the status is again what the turn made it.
 - `POST /permissions/{request_id}`: `decision` is `"allow"` or `"deny"`;
   `message` (optional, with `deny`) is told to the agent as the reason.
   Answers `404 not_found` when the request is not pending: already answered
