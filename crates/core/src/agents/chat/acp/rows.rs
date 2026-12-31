@@ -34,7 +34,7 @@ impl AcpCodec {
         updates
     }
 
-    fn call_begins(&mut self, id: &str, tool: &Value) -> Vec<Update> {
+    pub(super) fn call_begins(&mut self, id: &str, tool: &Value) -> Vec<Update> {
         let mut updates = Vec::new();
         let parent = id.split_once(':').map(|(subagent, _)| subagent.to_string());
         if let Some(key) = &parent {
@@ -76,12 +76,14 @@ impl AcpCodec {
         updates
     }
 
-    fn call_ends(&mut self, id: &str, tool: &Value) -> Vec<Update> {
+    pub(super) fn call_ends(&mut self, id: &str, tool: &Value) -> Vec<Update> {
         let Some(kind) = self.calls.remove(id) else {
             return Vec::new();
         };
         let code = tool["rawOutput"]["exit_code"].as_i64().unwrap_or(0);
-        let status = if self.interrupted && tool["status"] == "failed" {
+        let status = if self.denied.remove(id) {
+            ToolStatus::Denied
+        } else if self.interrupted && tool["status"] == "failed" {
             ToolStatus::Stopped
         } else if tool["status"] == "failed" || code != 0 {
             ToolStatus::Failed
@@ -100,6 +102,8 @@ impl AcpCodec {
         {
             let files = matches!(kind, ToolKind::Edit | ToolKind::Write | ToolKind::Read);
             match status {
+                // What it says then is for the model.
+                ToolStatus::Denied => {}
                 ToolStatus::Done if files => {
                     if let Some((hunks, more, fewer)) = changed(tool) {
                         let (hunks, cut) = bounded_hunks(hunks.iter().map(borrowed), false);
@@ -115,7 +119,7 @@ impl AcpCodec {
     }
 
     /// The row of a call.
-    fn row(&self, tool: &Value) -> ToolCall {
+    pub(super) fn row(&self, tool: &Value) -> ToolCall {
         let name = tool["name"].as_str();
         let title = tool["title"].as_str().map(bounded_target);
         let file = tool["locations"][0]["path"].as_str();
@@ -153,7 +157,7 @@ impl AcpCodec {
     }
 
     /// A path as seen from the worktree.
-    fn relative(&self, path: &str) -> String {
+    pub(super) fn relative(&self, path: &str) -> String {
         let inside = self
             .roots
             .iter()
@@ -167,7 +171,7 @@ fn command_of(input: &Value) -> Option<&str> {
     input["CommandLine"].as_str()
 }
 
-fn borrowed((old, new, lines): &line_diff::Hunk) -> (u32, u32, Vec<&str>) {
+pub(super) fn borrowed((old, new, lines): &line_diff::Hunk) -> (u32, u32, Vec<&str>) {
     (*old, *new, lines.iter().map(String::as_str).collect())
 }
 

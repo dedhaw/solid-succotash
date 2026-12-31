@@ -77,8 +77,9 @@ What agy does differently, and the owner accepted:
 - `crates/core/src/agents/chat/acp/tests.rs`:
   `a_message_waits_until_the_conversation_asks_first`,
   `nothing_is_sent_if_it_cannot_be_made_to_ask`,
-  `it_is_made_to_ask_again_when_that_has_changed`, and
-  `every_request_is_refused_for_now` until requests are put to the person.
+  `it_is_made_to_ask_again_when_that_has_changed`,
+  `what_is_not_known_is_shown_as_it_came`, `what_cannot_be_read_is_refused` and
+  `a_request_that_is_too_long_ends_the_turn`.
 - Review only for which agents are registered in `builtin_adapters`.
 
 ## Alternatives considered
