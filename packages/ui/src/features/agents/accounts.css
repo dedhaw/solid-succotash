@@ -185,3 +185,67 @@
   border-radius: var(--radius-s);
   background: var(--bg);
 }
+
+/* A provider's models, under its row: the ticked ones are in the model menu. */
+.accounts-models {
+  flex-basis: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.accounts-models-toggle {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: calc(-1 * var(--space-2));
+  padding: 0 var(--space-2);
+}
+
+.accounts-models-toggle svg {
+  transition: transform 120ms ease;
+}
+
+.accounts-models-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.accounts-models-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.accounts-models-list label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 3px 0;
+}
+
+.accounts-models-list input {
+  margin: 0;
+  align-self: center;
+  accent-color: var(--accent);
+}
+
+.accounts-models-name {
+  flex: none;
+}
+
+.accounts-models-list .accounts-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .accounts-models-toggle svg {
+    transition: none;
+  }
+}

@@ -4,7 +4,11 @@
  * Every flow is the provider's own command (`claude auth login`, `codex
  * login`, ...) running in a daemon terminal that is shown here, under the
  * provider's row. Workspace never sees a credential.
+ *
+ * A provider that lists models also has them here, each with a tick: the
+ * ticked ones are those the model menu shows.
  */
+import { ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShell } from "../../app/store";
 import { type DaemonTarget, getDaemon, onDaemonChange } from "../../lib/daemon";
@@ -13,8 +17,16 @@ import { isLoopbackUrl } from "../network/address";
 import { hostLabel } from "../network/machines";
 import { TerminalEmbed } from "../terminal/TerminalEmbed";
 import { AgentLogo } from "./AgentLogo";
-import { fetchProviders, removeTerminal, startLogin, startLogout } from "./api";
-import type { Provider } from "./types";
+import { useAgentData } from "./agentData";
+import {
+  fetchModels,
+  fetchProviders,
+  removeTerminal,
+  showModel,
+  startLogin,
+  startLogout,
+} from "./api";
+import type { Provider, ProviderModels } from "./types";
 import "../terminal/terminal.css";
 import "./accounts.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
@@ -85,6 +97,10 @@ export function AccountsPanel() {
   const online = useShell((state) => state.daemonStatus === "online");
   const target = useDaemonTarget();
   const [providers, setProviders] = useState<Provider[] | null>(null);
+  /** The models of each usable provider. Empty until known, and on a daemon without them. */
+  const [models, setModels] = useState<ProviderModels[]>([]);
+  /** The provider whose models are on show. */
+  const [listed, setListed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -111,9 +127,14 @@ export function AccountsPanel() {
   const loadProviders = useCallback(async () => {
     setChecking(true);
     try {
-      const next = await fetchProviders();
+      // The models are an extra: without them the panel is as it was.
+      const [next, nextModels] = await Promise.all([
+        fetchProviders(),
+        fetchModels().catch(() => [] as ProviderModels[]),
+      ]);
       if (!mounted.current) return;
       setProviders(next);
+      setModels(nextModels);
       setError(null);
     } catch (cause) {
       if (mounted.current) setError(message(cause));
@@ -199,6 +220,34 @@ export function AccountsPanel() {
     }
   }
 
+  /** Puts a model in the model menu, or takes it out. */
+  async function show(section: ProviderModels, modelId: string, shown: boolean) {
+    const mark = (to: boolean) =>
+      setModels((all) =>
+        all.map((one) =>
+          one.provider === section.provider
+            ? {
+                ...one,
+                models: one.models.map((model) =>
+                  model.id === modelId ? { ...model, shown: to } : model,
+                ),
+              }
+            : one,
+        ),
+      );
+    setActionError(null);
+    mark(shown);
+    try {
+      await showModel(section.provider, modelId, shown);
+      // The menus of the agent tabs read the list from here.
+      void useAgentData.getState().loadModels();
+    } catch (cause) {
+      if (!mounted.current) return;
+      mark(!shown);
+      setActionError(`Couldn't change the models of ${section.name}: ${message(cause)}`);
+    }
+  }
+
   /** Cancel while it runs, Close once it has ended: both remove the terminal. */
   async function close(current: Flow) {
     setFlow(null);
@@ -275,6 +324,11 @@ export function AccountsPanel() {
           <ul className="accounts-list">
             {providers.map((provider) => {
               const shown = flow?.providerId === provider.id ? flow : null;
+              const section = models.find(
+                (one) => one.provider === provider.id && one.models.length > 0,
+              );
+              const inMenu = section?.models.filter((model) => model.shown !== false).length;
+              const open = listed === provider.id;
               return (
                 <li
                   key={provider.id}
@@ -330,6 +384,47 @@ export function AccountsPanel() {
                       </button>
                     ) : null}
                   </div>
+                  {section ? (
+                    <div className="accounts-models">
+                      <button
+                        type="button"
+                        className="accounts-button accounts-button-quiet accounts-models-toggle"
+                        aria-expanded={open}
+                        aria-label={`Models of ${provider.name}`}
+                        onClick={() => setListed(open ? null : provider.id)}
+                      >
+                        <ChevronRight size={12} aria-hidden="true" />
+                        Models
+                        <span className="accounts-meta">
+                          {inMenu} of {section.models.length} in the model menu
+                        </span>
+                      </button>
+                      {open ? (
+                        <ul
+                          className="accounts-models-list"
+                          aria-label={`Models of ${provider.name} in the model menu`}
+                        >
+                          {section.models.map((model) => (
+                            <li key={model.id}>
+                              <label title={model.description ?? undefined}>
+                                <input
+                                  type="checkbox"
+                                  checked={model.shown !== false}
+                                  onChange={(event) =>
+                                    show(section, model.id, event.currentTarget.checked)
+                                  }
+                                />
+                                <span className="accounts-models-name">{model.name}</span>
+                                {model.name !== model.id ? (
+                                  <span className="accounts-meta">{model.id}</span>
+                                ) : null}
+                              </label>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {shown ? (
                     // biome-ignore lint/a11y/useSemanticElements: a fieldset would restyle the row
                     <div className="accounts-flow" role="group" aria-label={flowTitle(shown)}>

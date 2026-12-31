@@ -88,6 +88,19 @@ export interface AgentModel {
   effort_levels?: string[];
   /** The CLI says that it takes no pictures. Missing: it does, or nobody knows. */
   text_only?: boolean;
+  /**
+   * False: the model menu leaves it out, until it is added under Settings >
+   * Accounts. Missing: it is in the menu (and an older daemon shows them all).
+   */
+  shown?: boolean;
+}
+
+/**
+ * The models of a section that the model menu and `/model` list: those the
+ * daemon marks as shown, and the one in use (`current`) whatever it says.
+ */
+export function menuModels(section: ProviderModels, current: string | null): AgentModel[] {
+  return section.models.filter((model) => model.shown !== false || model.id === current);
 }
 
 /**
