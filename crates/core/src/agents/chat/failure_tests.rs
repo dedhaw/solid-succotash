@@ -22,7 +22,7 @@ const ANSWERS: &str =
 /// A provider that is a shell script and can do nothing but talk, except for
 /// what is switched on here.
 #[derive(Clone, Copy)]
-struct Plain {
+pub(super) struct Plain {
     script: &'static str,
     /// It can pick up an earlier conversation.
     resumes: bool,
@@ -105,21 +105,21 @@ fn resuming(script: &'static str) -> Plain {
     }
 }
 
-fn like_claude(script: &'static str) -> Plain {
+pub(super) fn like_claude(script: &'static str) -> Plain {
     Plain {
         claude: true,
         ..resuming(script)
     }
 }
 
-struct Bench {
-    chat: Service,
+pub(super) struct Bench {
+    pub(super) chat: Service,
     events: tokio::sync::broadcast::Receiver<Event>,
     tmp: Arc<tempfile::TempDir>,
 }
 
 impl Bench {
-    fn new(adapter: Plain) -> Self {
+    pub(super) fn new(adapter: Plain) -> Self {
         Self::at(Arc::new(tempfile::tempdir().unwrap()), Some(adapter))
     }
 
@@ -148,12 +148,12 @@ impl Bench {
     }
 
     /// The daemon after a restart, with this adapter.
-    fn restarted(&self, adapter: Option<Plain>) -> Self {
+    pub(super) fn restarted(&self, adapter: Option<Plain>) -> Self {
         Self::at(self.tmp.clone(), adapter)
     }
 
     /// A directory `name`, as the file system names it.
-    fn dir(&self, name: &str) -> PathBuf {
+    pub(super) fn dir(&self, name: &str) -> PathBuf {
         let path = self.tmp.path().canonicalize().unwrap().join(name);
         std::fs::create_dir_all(&path).unwrap();
         path
@@ -173,12 +173,12 @@ impl Bench {
         self.chat.start(request).await
     }
 
-    async fn start(&self, prompt: Option<&str>) -> String {
+    pub(super) async fn start(&self, prompt: Option<&str>) -> String {
         self.try_start(prompt, false).await.unwrap().id
     }
 
     /// What the chat makes of `updates`, as if its agent had said them.
-    fn tell(&self, id: &str, updates: impl IntoIterator<Item = Update>) {
+    pub(super) fn tell(&self, id: &str, updates: impl IntoIterator<Item = Update>) {
         let entry = self.chat.entry(id).unwrap();
         let mut state = entry.state.lock().unwrap();
         for update in updates {
@@ -191,17 +191,21 @@ impl Bench {
         look(self.chat.entry(id).unwrap().state.lock().unwrap())
     }
 
-    fn transcript(&self, id: &str) -> ChatTranscript {
+    pub(super) fn transcript(&self, id: &str) -> ChatTranscript {
         self.chat.transcript(id).unwrap()
     }
 
-    fn session(&self, id: &str) -> ChatSession {
+    pub(super) fn session(&self, id: &str) -> ChatSession {
         self.transcript(id).session
     }
 
     /// Polls until the chat looks like `wanted`. The limit only stops a test
     /// that will never get there.
-    async fn until(&self, id: &str, wanted: impl Fn(&ChatTranscript) -> bool) -> ChatTranscript {
+    pub(super) async fn until(
+        &self,
+        id: &str,
+        wanted: impl Fn(&ChatTranscript) -> bool,
+    ) -> ChatTranscript {
         for _ in 0..12_000 {
             let transcript = self.transcript(id);
             if wanted(&transcript) {
@@ -217,7 +221,7 @@ impl Bench {
             .await
     }
 
-    async fn until_done(&self, id: &str) -> ChatTranscript {
+    pub(super) async fn until_done(&self, id: &str) -> ChatTranscript {
         self.until(id, |it| it.session.status == ChatStatus::Done)
             .await
     }
@@ -233,11 +237,11 @@ impl Bench {
         kinds
     }
 
-    fn chats_dir(&self) -> PathBuf {
+    pub(super) fn chats_dir(&self) -> PathBuf {
         self.tmp.path().join("data/agents/chats")
     }
 
-    fn saved(&self, id: &str) -> serde_json::Value {
+    pub(super) fn saved(&self, id: &str) -> serde_json::Value {
         let file = self.chats_dir().join(format!("{id}.json"));
         serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
     }

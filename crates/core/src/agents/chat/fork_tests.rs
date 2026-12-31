@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use workspace_protocol::agents::{
-    ChatItemBody, ChatMode, ChatSession, ChatStatus, ChatTranscript, StartChat, ToolStatus,
+    ChatItemBody, ChatMode, ChatSession, ChatStatus, ChatTranscript, LimitStop, StartChat,
+    ToolStatus,
 };
 
 use super::claude::ClaudeAdapter;
@@ -244,6 +245,12 @@ impl Harness {
             Err(Error::Invalid(why)) | Err(Error::NotFound(why)) => why,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// When the chat goes on by itself after a usage limit.
+    fn continues_at(&self, id: &str) -> Option<u64> {
+        let session = self.agents.chat.transcript(id).unwrap().session;
+        session.limit_stop?.continues_at_ms
     }
 
     /// The arguments of each start of the CLI so far.
@@ -767,4 +774,30 @@ fn a_copys_title_is_marked_once_and_fits() {
     let long = title(&"é".repeat(120), false, &[]);
     assert_eq!(long.chars().count(), 120);
     assert!(long.ends_with("… (copy)"));
+}
+
+#[tokio::test]
+async fn a_copy_does_not_wait_for_a_limit_and_a_rewind_ends_the_wait() {
+    let h = Harness::new();
+    let source = h.two_words().await;
+    let resets = super::now_ms() + 60 * 60 * 1000;
+    {
+        let entry = h.agents.chat.entry(&source).unwrap();
+        let mut state = entry.state.lock().unwrap();
+        state.session.continue_at_reset = true;
+        state.session.limit_stop = Some(LimitStop {
+            resets_at_ms: Some(resets),
+            continues_at_ms: Some(resets),
+        });
+    }
+    let fork = h.fork(&source, None);
+    assert_eq!((fork.limit_stop, fork.continue_at_reset), (None, false));
+    assert_eq!(h.continues_at(&source), Some(resets));
+    // One that was refused changes nothing.
+    h.refusal(&source, Some("i999"));
+    assert_eq!(h.continues_at(&source), Some(resets));
+
+    let back = h.fork(&source, Some(&h.message(&source, "ROCKET")));
+    assert_eq!((back.limit_stop, back.continue_at_reset), (None, false));
+    assert_eq!(h.continues_at(&source), None);
 }

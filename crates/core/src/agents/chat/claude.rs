@@ -310,6 +310,14 @@ pub struct ClaudeCodec {
     closed_text: Option<String>,
     /// Tool-use ids that are sub-agents.
     subagents: HashSet<String>,
+    /// What the last `rate_limit_event` said of the request it came with: a
+    /// limit refused it, and when that one resets. `None`: none did.
+    refused_by_limit: Option<Option<u64>>,
+    /// The agent's last words in this turn are the CLI's, that a limit was
+    /// reached.
+    limit_hit: bool,
+    /// A limit ended the last turn, and when it resets was not said yet.
+    owes_reset: bool,
     /// Input of each unanswered permission request: allowing one echoes it.
     permission_inputs: HashMap<String, Value>,
     /// The ways to "always allow" each unanswered request, by the id we gave
@@ -372,6 +380,9 @@ impl ClaudeCodec {
             open_text: None,
             closed_text: None,
             subagents: HashSet::new(),
+            refused_by_limit: None,
+            limit_hit: false,
+            owes_reset: false,
             permission_inputs: HashMap::new(),
             permission_suggestions: HashMap::new(),
             open_tools: HashMap::new(),
@@ -835,6 +846,11 @@ impl ClaudeCodec {
 
     fn on_assistant(&mut self, message: &Value, updates: &mut Vec<Update>) {
         let parent = message["parent_tool_use_id"].as_str().map(str::to_string);
+        if parent.is_none() {
+            // Also what the CLI calls a server that is busy: then no limit
+            // refused the request, and the line about limits does not say so.
+            self.limit_hit = message["error"] == "rate_limit";
+        }
         let Some(blocks) = message["message"]["content"].as_array() else {
             return;
         };
@@ -1377,6 +1393,14 @@ impl ClaudeCodec {
             output_tokens: message["usage"]["output_tokens"].as_u64(),
             num_turns: count(&message["num_turns"]),
         });
+        let limit_hit = std::mem::take(&mut self.limit_hit) && !ok;
+        let reset = self.refused_by_limit.flatten();
+        self.owes_reset = limit_hit && reset.is_none();
+        if limit_hit {
+            updates.push(Update::LimitReached {
+                resets_at_ms: reset,
+            });
+        }
         // How full the context is now. The CLI's own count: the window a
         // `result` line names for a model is not always the one in use.
         self.context_requests += 1;
@@ -1434,6 +1458,21 @@ impl ClaudeCodec {
         }
         if !limits.is_empty() {
             updates.push(Update::Limits(limits));
+        }
+        // The line's own status and time are of the limit that decided over
+        // the request; the windows are all there are. Where only paying more
+        // helps, no time is of use.
+        self.refused_by_limit = (info["status"] == "rejected").then(|| {
+            info["resetsAt"]
+                .as_u64()
+                .filter(|_| info["errorCode"] != "credits_required")
+                .map(|seconds| seconds.saturating_mul(1000))
+        });
+        if let (true, Some(Some(resets_at_ms))) = (self.owes_reset, self.refused_by_limit) {
+            self.owes_reset = false;
+            updates.push(Update::LimitReached {
+                resets_at_ms: Some(resets_at_ms),
+            });
         }
     }
 }

@@ -14,8 +14,8 @@ use workspace_protocol::agents::{
     AdoptWorktree, AnswerPermission, AnswerQuestion, ChatCleanup, ChatCleanupQuery, ChatCommand,
     ChatCommandsQuery, ChatItem, ChatSession, ChatSettings, ChatSettingsPatch, ChatTranscript,
     ForkChat, LoginStarted, OpenChats, Provider, ProviderModels, RefreshMcp, RenameChat, RunShell,
-    SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel, SpawnedWorktree, StartChat,
-    StartSession,
+    SendChatMessage, Session, SetChatEffort, SetChatMode, SetChatModel, SetContinueAtReset,
+    SpawnedWorktree, StartChat, StartSession,
 };
 
 use workspace_core::agents::now_ms;
@@ -49,6 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{id}/model", post(set_chat_model))
         .route("/chats/{id}/effort", post(set_chat_effort))
         .route("/chats/{id}/mcp", post(refresh_mcp))
+        .route("/chats/{id}/continue-at-reset", post(continue_at_reset))
         .route("/chats/{id}/title", post(rename_chat))
         .route("/chats/{id}/fork", post(fork_chat))
         .route(
@@ -316,6 +317,20 @@ async fn run_shell(
 ) -> ApiResult<(StatusCode, Json<ChatItem>)> {
     let item = core.agents.chat.run_shell(&id, &json(body)?.command)?;
     Ok((StatusCode::CREATED, Json(item)))
+}
+
+/// Whether the chat goes on by itself when a usage limit has reset.
+async fn continue_at_reset(
+    State(core): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Json<SetContinueAtReset>, JsonRejection>,
+) -> ApiResult<Json<ChatSession>> {
+    let on = json(body)?.on;
+    Ok(Json(core.agents.chat.set_continue_at_reset(
+        &id,
+        on,
+        now_ms(),
+    )?))
 }
 
 async fn stop_shell(

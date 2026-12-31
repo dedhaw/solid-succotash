@@ -652,6 +652,23 @@ pub struct RateLimit {
     pub status: String,
 }
 
+/// A chat whose last turn one of the account's usage limits refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitStop {
+    /// When that limit starts over, as the provider said. Milliseconds since
+    /// the Unix epoch. Null when it did not say: the chat then cannot go on
+    /// by itself.
+    pub resets_at_ms: Option<u64>,
+    /// When the daemon sends the agent a message to go on. Null: it does not.
+    pub continues_at_ms: Option<u64>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/continue-at-reset`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetContinueAtReset {
+    pub on: bool,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -858,6 +875,14 @@ pub struct ChatSession {
     /// entry a window. Empty until it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<RateLimit>,
+    /// The last turn was refused by one of them. Absent once a message was
+    /// sent, or the agent has done a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_stop: Option<LimitStop>,
+    /// A person switched on that this chat goes on by itself when a usage
+    /// limit that stopped it has reset. Absent: it does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_at_reset: bool,
     /// The mode the agent says it is in, in the provider's own word, when
     /// it is one this app does not offer (`bypassPermissions`). `mode` then
     /// still holds the last mode the app knows, which is no longer true:

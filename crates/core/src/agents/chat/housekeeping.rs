@@ -61,8 +61,8 @@ struct Windows {
 /// What looks after the chats while nobody does.
 pub(super) struct Housekeeper {
     sessions: Arc<StdMutex<Vec<Arc<Entry>>>>,
-    launcher: Arc<Launcher>,
-    store: Arc<Store>,
+    pub(super) launcher: Arc<Launcher>,
+    pub(super) store: Arc<Store>,
     events: EventBus,
     images: images::Folder,
     windows: StdMutex<Windows>,
@@ -101,7 +101,7 @@ impl Housekeeper {
         }
     }
 
-    fn entries(&self) -> Vec<Arc<Entry>> {
+    pub(super) fn entries(&self) -> Vec<Arc<Entry>> {
         self.sessions.lock().unwrap().clone()
     }
 
@@ -221,6 +221,7 @@ pub(super) async fn keep_house(keeper: Weak<Housekeeper>) {
         let (pause, changed) = match keeper.upgrade() {
             Some(keeper) => {
                 keeper.put_idle_to_sleep(now_ms());
+                keeper.continue_after_limits(now_ms());
                 keeper.delete_unused(now_ms());
                 (keeper.pause(), keeper.changed.clone())
             }
@@ -303,6 +304,7 @@ impl State {
             && !self.turn_active
             && !self.command_runs()
             && !self.removed
+            && !self.waits_for_reset()
             && self.session.pending.is_empty()
             && self.session.questions.is_empty()
             && now.saturating_sub(self.last_use_ms()) >= u64::from(days) * DAY_MS

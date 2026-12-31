@@ -479,6 +479,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `POST /chats/{id}/mode` | `{ mode }` | Changes the agent's mode | The `ChatSession` |
 | `POST /chats/{id}/model` | `{ model }` (a string, or null) | Changes the agent's model | The `ChatSession` |
 | `POST /chats/{id}/effort` | `{ effort }` (a string, or null) | Changes how hard the agent thinks | The `ChatSession` |
+| `POST /chats/{id}/continue-at-reset` | `{ on }` | Whether the chat goes on by itself when a usage limit that stopped it has reset (see [Going on after a usage limit](#going-on-after-a-usage-limit)) | The `ChatSession` |
 | `POST /chats/{id}/mcp` | `{ reconnect? }` (a server's name) | Has the running agent look at its MCP servers again, after connecting to one of them again | The `ChatSession` |
 | `POST /chats/{id}/title` | `{ title }` | Renames the chat | The `ChatSession` |
 | `POST /chats/{id}/fork` | `{ before_item? }` | Makes a new chat that is a copy of this one, or of what came before one of the person's messages | `201` and the new `ChatSession` |
@@ -621,7 +622,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   background, that sub-agent, its calls and its text stay `running`; they
   end when the CLI says so.
 - `POST /interrupt` does nothing, and still answers `204`, when no turn is
-  running. The turn's end arrives afterwards as events: a `result` item with
+  running, except that a chat that waits for a usage limit to reset no longer
+  does. The turn's end arrives afterwards as events: a `result` item with
   `interrupted: true` and status `idle`.
 - `POST /permissions/{request_id}`: `decision` is `"allow"` or `"deny"`;
   `message` (optional, with `deny`) is told to the agent as the reason.
@@ -1022,6 +1024,40 @@ not end one.
 Claude Code keeps its own record of each conversation in the user's
 `~/.claude`. The daemon never touches that.
 
+### Going on after a usage limit
+
+When one of the account's usage limits refuses a turn, the turn fails and the
+session has `limit_stop`: `resets_at_ms`, when that limit starts over, if the
+provider said so. In a chat for which a person switched it on
+(`POST /chats/{id}/continue-at-reset` with `{ "on": true }`; the session's
+`continue_at_reset`), the daemon then sends the agent a message by itself a
+minute after that: "The usage limit has reset. Continue from where you left
+off." `limit_stop.continues_at_ms` says when. The message is a `user` item like
+any other. The rules, and why, are in
+[ADR-015](../adr/015-a-chat-goes-on-after-a-limit-only-as-told.md);
+the code is `core/src/agents/chat/limit.rs`.
+
+- It is off in a new chat and in a copy. Switched on while a limit holds, it
+  counts for that limit too. Switched off, the chat waits no longer.
+- Without a time from the provider, or with one that has passed, both times are
+  null and nothing is sent.
+- The agent goes on with the model, effort and mode the chat has. One that was
+  put to sleep meanwhile is started again, as by any message. While a
+  permission request or a question waits, nothing is sent.
+- Writing to the chat takes `limit_stop` away. `POST /interrupt` and
+  `POST /stop` end the wait only, and so does a rewind, whose copy the person
+  goes on in.
+- After three messages of this kind the chat says that it stops doing so, until
+  a person writes to it or switches it on again.
+- The wait is saved with the chat, as a time of day and not as a countdown: it
+  goes on after a restart. The clock is looked at every 30 seconds or sooner. A
+  computer that slept through the reset sends the message when it wakes, unless
+  that is more than 12 hours late: then the chat says so and nothing is sent.
+- That the wait is over is written to disk before the message goes out, so a
+  restart does not send it twice. If it cannot be written, nothing is sent and
+  it is tried again.
+- A chat that waits is not deleted as unused.
+
 ### After a restart
 
 Every chat is written to `<data dir>/agents/chats/<id>.json`: the session, the
@@ -1107,6 +1143,8 @@ chat was last saved:
       activity?,       // ChatActivity: thinking or compacting, right now
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
+      limit_stop?,     // LimitStop: a usage limit refused the last turn
+      continue_at_reset?, // true: it goes on by itself when such a limit has reset
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
       effort?,         // the effort level asked for; absent for the CLI's default
       effort_in_use?,  // the level the agent says it works at
@@ -1129,6 +1167,8 @@ chat was last saved:
     RateLimit         { window, utilization, resets_at_ms, status }
       window: the provider's name, e.g. "five_hour", "seven_day"; utilization: 0 to 1, or null;
       status: the provider's word, e.g. "allowed", "allowed_warning", "rejected"
+    LimitStop         { resets_at_ms, continues_at_ms }
+      resets_at_ms: null if the provider did not say; continues_at_ms: null if it does not go on by itself
     ChatForkedFrom    { id, title, rewound }
       title: the source's when the copy was made; rewound: it ends before one of its messages
     SubagentSummary   { item_id, name, description, status }
@@ -1580,7 +1620,12 @@ What a Claude Code chat does and does not do:
     in the same run) is not the one in use, so it is not read.
   - A `rate_limit_event` line has `rate_limit_info.unifiedWindows`, an
     object by window (`seven_day`) with `utilization` (0 to 1), `resetsAt`
-    (seconds) and `status`. Those become `limits`. Nothing else of that
+    (seconds) and `status`. Those become `limits`. The line's own `status`,
+    `resetsAt` and `errorCode` are of the limit that decided over the
+    request. A turn was stopped by a limit when its `result` is an error and
+    the agent's last `assistant` line has `error: "rate_limit"`; it resets at
+    that `resetsAt` if that `status` is `rejected`. Not with
+    `credits_required`: then only buying more helps. Nothing else of that
     line, of the context answer or of a `get_usage` answer is read or kept:
     they describe the account.
 - **A mode the app does not have**: a `permissionMode` that is none of
