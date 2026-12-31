@@ -106,6 +106,17 @@ pub struct FileStat {
     pub modified_ms: u64,
 }
 
+/// `POST /api/fs/add` query. The body is the file's bytes, whatever they are.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddQuery {
+    pub root: String,
+    /// Where the file goes, its name included. The folder must exist.
+    pub path: String,
+    /// Without it, a name that is taken is refused with an `exists` error.
+    #[serde(default)]
+    pub replace: bool,
+}
+
 /// `POST /api/fs/drop` response: where a dropped or pasted file was kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dropped {

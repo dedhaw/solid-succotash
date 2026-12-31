@@ -1,6 +1,7 @@
 import { act, render } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useOptionKey } from "./optionKey";
 import { keyOverride, Xterm, type XtermHandle } from "./Xterm";
 
 /**
@@ -21,6 +22,7 @@ const fake = vi.hoisted(() => ({
   /** The newest terminal, for what xterm itself would do with it. */
   term: null as null | {
     options: {
+      macOptionIsMeta?: boolean;
       theme?: { background?: string };
       fontFamily?: string;
       linkHandler?: { activate: (event: unknown, url: string) => void };
@@ -434,6 +436,7 @@ describe("Xterm", () => {
     it("sends nothing while a word is being picked in an input method", () => {
       const sent = typed();
       expect(press("keydown", { shiftKey: true, isComposing: true }).passed).toBe(false);
+      expect(press("keydown", { shiftKey: true, keyCode: 229 }).passed).toBe(false);
       expect(sent()).toEqual([]);
     });
 
@@ -453,6 +456,18 @@ describe("Xterm", () => {
       altKey: !!held.alt,
       ctrlKey: !!held.ctrl,
       metaKey: !!held.meta,
+    });
+
+    it("lets Option type characters unless it is set to be Meta, also while it is open", () => {
+      render(<Xterm label="t" onInput={vi.fn()} onResize={vi.fn()} />);
+      expect(fake.term?.options.macOptionIsMeta).toBe(false);
+      act(() => useOptionKey.getState().setMeta(true));
+      expect(fake.term?.options.macOptionIsMeta).toBe(true);
+      expect(localStorage.getItem("terminal.optionIsMeta")).toBe("true");
+      // Turned off in another window.
+      localStorage.setItem("terminal.optionIsMeta", "false");
+      window.dispatchEvent(new StorageEvent("storage", { key: "terminal.optionIsMeta" }));
+      expect(fake.term?.options.macOptionIsMeta).toBe(false);
     });
 
     it("moves through a line with Command and Option on a Mac", () => {

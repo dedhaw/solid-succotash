@@ -1,5 +1,7 @@
 //! Tests of the daemon's shared surface: health, authentication, events.
 
+use std::time::Duration;
+
 use std::sync::Arc;
 
 use axum::{
@@ -252,6 +254,86 @@ async fn a_client_that_fell_behind_is_told_that_it_missed_events() {
     server.abort();
 }
 
+/// Silence is how a client tells a dead connection from a quiet daemon.
+#[tokio::test]
+async fn a_client_hears_from_a_daemon_on_which_nothing_happens() {
+    let (core, _tmp) = core();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(workspace_daemon::serve(
+        core,
+        listener,
+        Some("secret".into()),
+    ));
+    let url = format!("ws://{addr}/api/events?token=secret");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    // At once, so the client knows what to expect, and then again.
+    for _ in 0..2 {
+        let beat = next_frame(&mut socket).await;
+        assert_eq!((&*beat.topic, &*beat.kind), ("heartbeat", "beat"));
+    }
+    server.abort();
+}
+
+/// The runtime's thread that waits for the network runs the request that woke
+/// it. If that one blocks, another thread has to take over.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_that_blocks_for_ever_does_not_stop_the_others() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn ask(socket: &mut tokio::net::TcpStream, path: &str) {
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n\r\n");
+        socket.write_all(request.as_bytes()).await.unwrap();
+    }
+
+    let (core, tmp) = core();
+    // Reading a pipe nobody writes to never ends. Any file the daemon reads
+    // while it answers would do.
+    let agents = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let pipe = agents.join("providers.toml");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    // A runtime of its own, so that this test does not wake its threads.
+    let daemon = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    daemon.spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        workspace_daemon::serve(core, listener, Some("secret".into())).await
+    });
+
+    // On a connection that is already open and idle, as a browser's are: the
+    // request then wakes one thread only.
+    let mut stuck = tokio::net::TcpStream::connect(addr).await.unwrap();
+    ask(&mut stuck, "/health").await;
+    let mut answer = [0; 12];
+    stuck.read_exact(&mut answer).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ask(&mut stuck, "/api/agents/providers").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let health = async {
+        let mut other = tokio::net::TcpStream::connect(addr).await.unwrap();
+        ask(&mut other, "/health").await;
+        other.read_exact(&mut answer).await.unwrap();
+        answer
+    };
+    let answered = tokio::time::timeout(Duration::from_secs(10), health).await;
+    // Let the stuck read end, so that nothing outlives the test.
+    drop(std::fs::OpenOptions::new().write(true).open(&pipe));
+    daemon.shutdown_background();
+    assert_eq!(&answered.expect("/health within 10s"), b"HTTP/1.1 200");
+}
+
 /// Every route under `/api`, with every method it takes.
 const ROUTES: &[(&str, &[&str])] = &[
     ("/api/events", &["GET"]),
@@ -261,6 +343,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/worktrees/hide", &["POST"]),
     ("/api/worktrees/repos", &["GET", "POST"]),
     ("/api/worktrees/repos/x", &["DELETE"]),
+    ("/api/worktrees/repos/x/setup", &["GET", "PATCH"]),
     ("/api/terminal", &["GET", "POST"]),
     ("/api/terminal/x", &["DELETE"]),
     ("/api/terminal/x/kill", &["POST"]),

@@ -1,16 +1,18 @@
 /** The command palette, and the window-wide listener that runs shortcuts. */
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { AnimatePresence, MotionConfig, motion } from "motion/react";
+import { AnimatePresence, MotionConfig, motion, useIsPresent } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCover, useCovers, useKeyboardReturn } from "../covers";
 import {
   formatShortcut,
+  isComposing,
   leftToTerminal,
   leftToText,
   matchesShortcut,
   shortcutsOf,
 } from "./shortcuts";
 import { COMMANDS_PREFIX, execute, listCommands, useCommandStore } from "./store";
-import type { PaletteItem, PaletteMode } from "./types";
+import type { Command, PaletteItem, PaletteMode } from "./types";
 import "./palette.css";
 
 /**
@@ -88,13 +90,22 @@ export function modeFor(text: string, modes: PaletteMode[]): { mode: PaletteMode
   return { mode, query: text.slice(mode.prefix.length) };
 }
 
+/** False for a command that would act on something a cover hides. */
+function inReach(command: Command): boolean {
+  return useCovers.getState().covers.every(({ kind }) => {
+    if (kind === "dialog") return false;
+    if (kind === "settings" || kind === "palette") return command.over?.includes(kind) ?? false;
+    return true;
+  });
+}
+
 /** Runs the command whose shortcut was pressed, wherever the focus is. */
 export function useShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.defaultPrevented || isComposing(event) || event.repeat) return;
       if (!event.metaKey && !event.ctrlKey) return;
-      const command = listCommands().find((candidate) =>
+      const pressed = listCommands().filter((candidate) =>
         shortcutsOf(candidate).some(
           (shortcut) =>
             matchesShortcut(event, shortcut) &&
@@ -102,10 +113,12 @@ export function useShortcuts(): void {
             !leftToText(shortcut, event.target),
         ),
       );
-      if (!command) return;
+      if (pressed.length === 0) return;
+      // Ours even when it does nothing here: in a browser Mod+W would close the page.
       event.preventDefault();
       event.stopPropagation();
-      execute(command);
+      const command = pressed.find(inReach);
+      if (command) execute(command);
     };
     // Capture: a terminal or editor with the focus must not swallow the keys.
     window.addEventListener("keydown", onKey, true);
@@ -171,7 +184,9 @@ function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => v
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const returnTo = useRef(document.activeElement);
+  const dialog = useRef<HTMLDivElement>(null);
+  // Fading out it is no longer in the way.
+  useCover("palette", useIsPresent(), dialog);
 
   const { mode, query } = modeFor(text, modes);
   const { items: results, loading, error } = useResults(mode, query, version);
@@ -180,13 +195,6 @@ function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => v
   useEffect(() => {
     // The caret goes after the prefix the palette opened with.
     input.current?.setSelectionRange(initial.length, initial.length);
-    const previous = returnTo.current;
-    return () => {
-      // A command that moved the focus itself (to the address bar, say) keeps it.
-      const now = document.activeElement;
-      const unclaimed = !now || now === document.body;
-      if (unclaimed && previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
   }, [initial]);
 
   useEffect(() => {
@@ -207,7 +215,7 @@ function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => v
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     // The keys that pick a word while typing Japanese or Chinese are the input method's.
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (isComposing(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActive(results.length ? (current + 1) % results.length : 0);
@@ -238,6 +246,7 @@ function PaletteDialog({ initial, onClose }: { initial: string; onClose: () => v
     >
       <motion.div
         className="palette"
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
@@ -340,6 +349,7 @@ function Failure() {
 /** Mount once per window: listens for shortcuts and shows the palette when asked. */
 export function CommandLayer() {
   useShortcuts();
+  useKeyboardReturn();
   const open = useCommandStore((state) => state.paletteOpen);
   const setOpen = useCommandStore((state) => state.setPaletteOpen);
   const text = useCommandStore((state) => state.paletteText);

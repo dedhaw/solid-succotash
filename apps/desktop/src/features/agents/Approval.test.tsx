@@ -106,6 +106,62 @@ describe("what a request asks", () => {
   });
 });
 
+describe("what is out of sight", () => {
+  const command = () => document.querySelector(".ag-approval-cmd") as HTMLElement;
+
+  it("is told by the number of lines, for a command that empty lines push down", () => {
+    const { redraw } = draw(ask({ target: `ls${"\n".repeat(12)}rm -rf x` }));
+    expect(screen.getByText("13 lines.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "What is asked for" })).toBe(command());
+    redraw(ask({ target: "ls" }));
+    expect(screen.queryByText(/lines/)).toBeNull();
+  });
+
+  it("is told when a box scrolls", () => {
+    const height = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(400);
+    draw(ask({ target: "x".repeat(1500) }));
+    expect(screen.getByText("Scroll to see all of it.")).toBeInTheDocument();
+    height.mockRestore();
+  });
+
+  it("is told of a file, a tool's input and a long command too", () => {
+    const text = "a\nb\nc";
+    const { redraw } = draw(ask({ detail: { type: "command", text } }));
+    expect(screen.getByText("3 lines.")).toBeInTheDocument();
+    redraw(ask({ kind: "write", detail: { type: "content", path: "a.sh", text } }));
+    expect(screen.getByText("3 lines.")).toBeInTheDocument();
+    redraw(ask({ kind: "other", detail: { type: "json", text } }));
+    expect(screen.getByText("3 lines.")).toBeInTheDocument();
+  });
+
+  it("is a character that does not show, or turns the text around", () => {
+    const text = "echo \u202e\u3164x";
+    const shown = "echo ‹U+202E›‹U+3164›x";
+    const { redraw } = draw(
+      ask({
+        target: text,
+        description: "\u202eabc",
+        suggestions: [{ id: "s0", label: `Always allow \`${text}\` in this chat` }],
+      }),
+    );
+    expect(command().textContent).toBe(shown);
+    expect(screen.getByText("‹U+202E›abc")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: `Always allow ${shown} in this chat` }),
+    ).toBeInTheDocument();
+    for (const type of ["command", "json"] as const) {
+      redraw(ask({ detail: { type, text } }));
+      expect(screen.getByRole("region").textContent).toBe(shown);
+    }
+    redraw(ask({ detail: { type: "content", path: text, text } }));
+    expect(screen.getByRole("region", { name: `What ${shown} will say` }).textContent).toBe(shown);
+    const hunks = [{ old_start: 0, new_start: 0, lines: [`+${text}\r`] }];
+    redraw(ask({ detail: { type: "diff", path: text, hunks } }));
+    expect(document.querySelector(".ag-diff-line")?.textContent).toBe(`+${shown}`);
+    expect(document.querySelector(".ag-diff-path")?.textContent).toBe(shown);
+  });
+});
+
 describe("always allow", () => {
   const suggestions = [
     { id: "s0", label: "Always allow `npm install *` in this chat" },

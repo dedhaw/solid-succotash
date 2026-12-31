@@ -6,9 +6,11 @@
  * until they make one the tray is open in a window that has room for it and
  * pushed away in one that does not. With anything else on the stage it is a
  * menu under the top bar's Environment button: closed until that button, or
- * the command, drops it down.
+ * the command, drops it down. A narrow screen has no room beside an agent
+ * either: there it is always the menu.
  */
 import { useCallback } from "react";
+import { useNarrow } from "../../features/mobile/drawer";
 import { selectTrayPlace, type TrayPlace, useWorkspace } from "../workspace/store";
 import { useTrayFits } from "./useTrayFits";
 
@@ -21,7 +23,9 @@ export interface TrayState {
 }
 
 export function useTray(): TrayState {
-  const place = useWorkspace(selectTrayPlace);
+  const narrow = useNarrow();
+  const wide = useWorkspace(selectTrayPlace);
+  const place = narrow && wide ? "menu" : wide;
   const chosen = useWorkspace((state) => state.trayOpen);
   const dropped = useWorkspace((state) => state.trayMenuOpen);
   const fits = useTrayFits();

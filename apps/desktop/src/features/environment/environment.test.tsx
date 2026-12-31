@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useOverlays } from "../../app/overlays";
@@ -215,6 +215,24 @@ describe("Files", () => {
     expect(folder.parentElement?.querySelector(".env-kids")).toHaveAttribute("inert");
   });
 
+  it("adds files dropped on a folder, and at the top of an empty worktree", async () => {
+    const drop = {
+      dataTransfer: { types: ["Files"], files: [new File(["x"], "a.png")], items: [] },
+    };
+    routes["POST /api/fs/add"] = (call) => ({ path: call.query.path, size: 1, modified_ms: 1 });
+    const { unmount } = render(<EnvTray shown />);
+    fireEvent.drop(await page("files").findByRole("button", { name: "app" }), drop);
+    expect(await page("files").findByRole("button", { name: "page.tsx" })).toBeInTheDocument();
+    const added = () => calls.filter((call) => call.path === "/api/fs/add").at(-1)?.query;
+    expect(added()).toEqual({ root: "/code/app", path: "app/a.png" });
+    unmount();
+
+    routes["GET /api/fs/tree"] = () => ({ path: "", entries: [], truncated: false });
+    render(<EnvTray shown />);
+    fireEvent.drop(await page("files").findByText("No files"), drop);
+    await waitFor(() => expect(added()).toEqual({ root: "/code/app", path: "a.png" }));
+  });
+
   it("marks what is uncommitted: files, and the folders that hold them", async () => {
     routes["GET /api/changes"] = () =>
       changesOf([file("app/page.tsx"), file("app/new.tsx", { status: "untracked" })]);
@@ -298,6 +316,16 @@ describe("Files", () => {
     routes["GET /api/fs/tree"] = () => ({ path: "", entries: [], truncated: false });
     render(<EnvTray shown />);
     expect(await page("files").findByText("No files")).toBeInTheDocument();
+  });
+
+  it("closes the Environment menu when a file opens, and not for a folder", async () => {
+    render(<EnvTray shown menu />);
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    const files = page("files");
+    await userEvent.click(await files.findByRole("button", { name: "app" }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(true);
+    await userEvent.click(files.getByRole("button", { name: "README.md" }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(false);
   });
 
   it("opens a diagram as a drawing, not as its JSON", () => {
@@ -560,6 +588,16 @@ describe("Changes", () => {
     ).toEqual(["review:/code/app-feature", "review:/code/app"]);
   });
 
+  it("closes the Environment menu once the review is open, and not for a peek", async () => {
+    render(<EnvTray shown menu />);
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    const changes = page("changes");
+    await userEvent.click(await changes.findByRole("button", { name: /page\.tsx/ }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(true);
+    await userEvent.click(changes.getByRole("button", { name: "Review changes" }));
+    expect(useWorkspace.getState().trayMenuOpen).toBe(false);
+  });
+
   it("offers the branch when nothing is uncommitted, but not in the repository's own checkout", async () => {
     routes["GET /api/changes"] = () => changesOf([]);
     render(<EnvTray shown />);
@@ -616,6 +654,19 @@ describe("Changes", () => {
 describe("Agents", () => {
   beforeEach(() => {
     useWorkspace.setState({ trayTab: "agents" });
+  });
+
+  it("closes the Environment menu when an agent is shown or started", async () => {
+    routes["GET /api/agents/chats"] = () => [chat({ title: "Fix login" })];
+    const { container } = render(<EnvTray shown menu />);
+    const menu = () => useWorkspace.getState().trayMenuOpen;
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    await waitFor(() => expect(container.querySelector(".env-amain")).not.toBeNull());
+    await userEvent.click(container.querySelector(".env-amain") as HTMLElement);
+    expect(menu()).toBe(false);
+    act(() => useWorkspace.getState().setTrayMenuOpen(true));
+    await userEvent.click(page("agents").getByRole("button", { name: "New agent" }));
+    expect(menu()).toBe(false);
   });
 
   it("lists the workspace's agents with their sub-agents, and counts the busy ones", async () => {

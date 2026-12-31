@@ -64,6 +64,19 @@
   transform: none;
 }
 
+/* Nobody waits, but something finished that nobody has looked at. */
+.at-news {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--bg-sunken);
+  pointer-events: none;
+}
+
 /* The digit pops again each time the count changes. */
 .at-badge-digit {
   display: block;
@@ -202,6 +215,14 @@
   background: var(--warn);
 }
 
+.at-dot[data-finished="done"] {
+  background: var(--ok);
+}
+
+.at-dot[data-finished="failed"] {
+  background: var(--danger);
+}
+
 .at-text {
   display: flex;
   flex: 1;
@@ -219,17 +240,18 @@
   white-space: nowrap;
 }
 
+/* Never cut short: Allow is right under it. */
 .at-what {
-  overflow: hidden;
   color: var(--text-soft);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .at-target {
   color: var(--accent);
   font-size: 11.5px;
+  white-space: pre-wrap;
 }
 
 .at-where {
