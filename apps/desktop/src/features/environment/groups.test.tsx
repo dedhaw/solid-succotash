@@ -14,6 +14,7 @@ import type { DaemonEvent } from "../../lib/events";
 import { AUTH_PATH, GROUPED, MAIN_PATH, openGrouped, SWARM_PATH } from "../../test/groups";
 import type { ChatSession } from "../agents/chat";
 import { agentRows, resetEnv, trayWorktree, useEnv } from "./data";
+import { openFile } from "./FilesTab";
 
 vi.mock("../../lib/events", () => ({
   subscribe: (_handler: (event: DaemonEvent) => void) => () => undefined,
@@ -142,5 +143,14 @@ describe("the Files and Changes tabs", () => {
     act(() => store().selectWorkspace("main:r1"));
     act(() => store().openTab("term", { fresh: true }));
     expect(trayWorktree(store())).toBe(MAIN_PATH);
+  });
+
+  it("open a file in the worktree they show", () => {
+    openGrouped();
+    act(() => openFile(SWARM_PATH, "README.md"));
+    const tab = store()
+      .panes.flatMap((pane) => pane.tabs)
+      .find((each) => each.kind === "editor");
+    expect(tab).toMatchObject({ ref: "README.md", wt: SWARM_PATH });
   });
 });
