@@ -95,6 +95,11 @@ describe("a command's row", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("says that Codex deleted a file, which comes as an edit", () => {
+    show([tool("a", { tool: "Delete", kind: "edit", target: "old.ts" })]);
+    expect(rows()[0]).toMatch(/^Deleted.*old\.ts/);
+  });
+
   it("says that a described command was refused", () => {
     show([tool("a", { description: "Delete the build", status: "denied" })]);
     expect(rows()).toEqual(["Denied...Delete the build"]);

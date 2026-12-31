@@ -41,6 +41,8 @@ export interface AttentionItem {
    */
   home: string;
   kind: ToolKind | null;
+  /** The tool's name. */
+  tool?: string;
   /** The command, path, pattern or URL; the tool's name when it has none. */
   target: string | null;
   /** `target` is not all that is asked: only the chat shows it, and only there can it be allowed. */
@@ -87,6 +89,7 @@ export function attentionItems(
         key: `${chat.id}:${request.request_id}`,
         requestId: request.request_id,
         kind: request.kind,
+        tool: request.tool,
         target: request.target ?? request.tool,
         ...(showsWhole(request) ? {} : { partial: true as const }),
         at: request.at_ms,
@@ -186,14 +189,18 @@ const VERBS: Record<ToolKind, string> = {
   other: "use",
 };
 
+/** Requests of Codex that their kind would play down. */
+const VERBS_OF_TOOL: Record<string, string> = { Delete: "delete", Network: "let a command reach" };
+
 /** "wants approval to run" or "asks", to go before the target; "needs you" when there is neither. */
 export function wants(
-  item: Pick<AttentionItem, "kind" | "requestId" | "question" | "finished">,
+  item: Pick<AttentionItem, "kind" | "requestId" | "question" | "finished" | "tool">,
 ): string {
   if (item.finished) return item.finished === "failed" ? "failed" : "finished";
   if (item.question) return "asks";
   if (item.requestId === null) return "needs you";
-  return `wants approval to ${VERBS[item.kind ?? "other"] ?? "use"}`;
+  const verb = VERBS_OF_TOOL[item.tool ?? ""] ?? VERBS[item.kind ?? "other"] ?? "use";
+  return `wants approval to ${verb}`;
 }
 
 /** "now", "3m ago", "2h ago", "4d ago". */
