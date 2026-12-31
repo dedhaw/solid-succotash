@@ -124,7 +124,7 @@ impl Menu {
         if before == Some(shown) {
             return Ok(());
         }
-        let saved = write_json(&self.file, &*chosen);
+        let saved = write_json(&self.file, &chosen);
         if saved.is_err() {
             // What is answered is what is kept.
             let of_provider = chosen.entry(provider.to_string()).or_default();
