@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
 import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
+import { AgentLogo } from "../agents/AgentLogo";
+import { harnessName, useAttention } from "../attention/store";
 import {
   clearHistory,
   getHistory,
@@ -48,6 +50,7 @@ function when(ts: number): string {
 const LEVEL_LABEL = { info: "Info", success: "Success", error: "Failed" };
 
 export function Panel() {
+  const names = useAttention((state) => state.names);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [history, setHistory] = useState<History | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -271,6 +274,7 @@ export function Panel() {
                 className={`notify-item notify-${item.level}${item.read ? "" : " notify-unread"}`}
               >
                 <span className="notify-dot" aria-hidden="true" />
+                {item.provider ? <AgentLogo name={harnessName(item.provider, names)} /> : null}
                 <div className="notify-item-text">
                   <div className="notify-item-title">
                     <span className="sr-only">

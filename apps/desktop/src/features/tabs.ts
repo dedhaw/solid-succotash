@@ -20,6 +20,8 @@ export interface TabLabelProps {
   tab: Tab;
   /** The tab is its pane's visible one. */
   active: boolean;
+  /** The branch the tab works in, while the strip's chip says it: for the label's tooltip. */
+  worktree?: string | null;
 }
 
 export interface TabKindDef {

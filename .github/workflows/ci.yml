@@ -13,7 +13,9 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push replaces a pull request's run. On main a run finishes, or a
+  # string of quick merges would leave none of them tested.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
