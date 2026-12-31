@@ -284,6 +284,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/agents/chats/x/model", &["POST"]),
     ("/api/agents/chats/x/effort", &["POST"]),
     ("/api/agents/chats/x/mcp", &["POST"]),
+    ("/api/agents/chats/x/continue-at-reset", &["POST"]),
     ("/api/agents/chats/x/title", &["POST"]),
     ("/api/agents/chats/x/permissions/y", &["POST"]),
     ("/api/agents/chats/x/questions/y", &["POST"]),
