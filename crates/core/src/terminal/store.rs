@@ -145,15 +145,14 @@ impl Store {
         }
     }
 
-    /// Says that a terminal has output that is not written yet. Called for
-    /// every piece of output, so it does no more than set a flag and, for the
-    /// first piece since the last save, wake the saving thread.
-    pub(super) fn touch(&self, dirty: &AtomicBool) {
-        if !dirty.swap(true, Ordering::AcqRel) {
-            if let Some(wake) = &self.wake {
-                // Fails only when the saving thread is gone.
-                let _ = lock(wake).send(());
-            }
+    /// Wakes the saving thread: a terminal has output that is not written
+    /// yet. The terminal's reader calls this for the first piece of output
+    /// since the last save, after setting the terminal's `dirty` flag under
+    /// the lock that guards its output.
+    pub(super) fn wake(&self) {
+        if let Some(wake) = &self.wake {
+            // Fails only when the saving thread is gone.
+            let _ = lock(wake).send(());
         }
     }
 
@@ -225,10 +224,13 @@ impl Store {
     /// Writes a terminal's output and then what it is. Called with `inner`
     /// locked.
     fn write(&self, tracked: &Tracked) {
-        // Cleared first: output that arrives while this runs sets it again.
-        tracked.dirty.store(false, Ordering::Release);
         let (scrollback, exit) = {
             let state = lock(&tracked.state);
+            // Cleared under the lock the reader sets it under, together with
+            // taking the copy: the flag is clear exactly when everything the
+            // terminal has shown is in the copy. Output that arrives after
+            // this sets it again.
+            tracked.dirty.store(false, Ordering::Release);
             (state.scrollback.to_vec(), state.exit)
         };
         let meta = Meta {

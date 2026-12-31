@@ -640,6 +640,18 @@ impl Restartable {
         names
     }
 
+    /// Waits until the process terminal `id` had before the restart is gone.
+    /// How it went is not asserted: the service going away hangs up on it and
+    /// kills it, and which of the two it notices first is a matter of timing.
+    async fn old_process_ended(&mut self, id: &str) {
+        self.fx.event("exited", id).await;
+    }
+
+    fn saved_log(&self, id: &str) -> String {
+        let path = self.ctx.data_dir.join(format!("terminal/{id}.log"));
+        String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()
+    }
+
     fn saved_meta(&self, id: &str) -> serde_json::Value {
         let path = self.ctx.data_dir.join(format!("terminal/{id}.json"));
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
@@ -660,7 +672,7 @@ async fn a_running_shell_comes_back_running_under_the_same_id_with_its_scrollbac
 
     rx.restart(true);
     // The old shell died with the old service.
-    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+    rx.old_process_ended(&created.id).await;
 
     let listed = rx.fx.service.list();
     assert_eq!(listed.len(), 1);
@@ -701,15 +713,20 @@ async fn a_restored_shell_starts_at_home_when_its_directory_is_gone() {
     request.cwd = Some(gone.to_string_lossy().into_owned());
     let created = rx.fx.service.create(request).unwrap();
     let mut attachment = rx.fx.service.attach(&created.id).unwrap();
-    rx.fx.service.write(&created.id, b"echo here\n").unwrap();
-    output_until(&mut attachment, |text| text.contains("here\r\n")).await;
+    // The sum is only in what the shell prints, not in the echo of the input.
+    rx.fx
+        .service
+        .write(&created.id, b"echo here-$((1+1))\n")
+        .unwrap();
+    output_until(&mut attachment, |text| text.contains("here-2")).await;
     rx.fx.service.flush();
+    assert!(rx.saved_log(&created.id).contains("here-2"));
 
     rx.restart(true);
-    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+    rx.old_process_ended(&created.id).await;
     std::fs::remove_dir(&gone).unwrap();
     rx.restart(true);
-    assert_eq!(rx.fx.exit_code(&created.id).await, None);
+    rx.old_process_ended(&created.id).await;
 
     let info = rx.fx.service.get(&created.id).unwrap();
     assert!(info.running);
@@ -717,10 +734,66 @@ async fn a_restored_shell_starts_at_home_when_its_directory_is_gone() {
     assert_eq!(info.cwd, home.to_string_lossy());
     let attachment = rx.fx.service.attach(&created.id).unwrap();
     let text = String::from_utf8_lossy(&attachment.scrollback).into_owned();
-    assert!(text.contains("is gone)]"), "saw {text:?}");
+    let old = text
+        .find("here-2")
+        .expect("old output survives two restarts");
+    let note = text
+        .find("is gone)]")
+        .expect("a note says why it is at home");
+    assert!(old < note, "saw {text:?}");
 
     rx.fx.service.remove(&created.id).unwrap();
     assert_eq!(rx.fx.exit_code(&created.id).await, None);
+}
+
+/// A client is told about output only after it is marked as unsaved, so a
+/// flush made the moment a client has seen something always writes it. The
+/// first thing a new terminal shows is the case with no earlier mark to
+/// hide a missing one.
+#[tokio::test]
+async fn output_a_client_has_seen_is_written_by_the_next_flush() {
+    let mut rx = restartable();
+    for round in 0..20 {
+        let created = rx
+            .fx
+            .service
+            .create(rx.fx.sh(&format!("printf seen-{round}; read line")))
+            .unwrap();
+        let mut attachment = rx.fx.service.attach(&created.id).unwrap();
+        let wanted = format!("seen-{round}");
+        output_until(&mut attachment, |text| text.contains(&wanted)).await;
+        rx.fx.service.flush();
+        assert_eq!(rx.saved_log(&created.id), wanted);
+        rx.fx.service.remove(&created.id).unwrap();
+        assert_eq!(rx.fx.exit_code(&created.id).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_shell_that_had_shown_nothing_still_says_why_it_is_at_home() {
+    let mut rx = restartable();
+    // As saved by a daemon that stopped before the shell printed anything.
+    let dir = rx.ctx.data_dir.join("terminal");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("quiet.json"),
+        br#"{"id":"quiet","title":"sh","cwd":"/no/such/folder","shell":true,"seq":0}"#,
+    )
+    .unwrap();
+
+    rx.restart(true);
+    let info = rx.fx.service.get("quiet").unwrap();
+    assert!(info.running);
+    assert_eq!(info.cwd, dirs::home_dir().unwrap().to_string_lossy());
+    let attachment = rx.fx.service.attach("quiet").unwrap();
+    let text = String::from_utf8_lossy(&attachment.scrollback).into_owned();
+    assert!(
+        text.starts_with("\x1b[2m[restored: new shell (\"/no/such/folder\" is gone)]"),
+        "saw {text:?}"
+    );
+
+    rx.fx.service.remove("quiet").unwrap();
+    assert_eq!(rx.fx.exit_code("quiet").await, None);
 }
 
 #[tokio::test]
@@ -751,7 +824,7 @@ async fn ended_terminals_and_commands_come_back_ended_and_are_never_run_again() 
     rx.fx.service.flush();
 
     rx.restart(true);
-    assert_eq!(rx.fx.exit_code(&busy.id).await, None);
+    rx.old_process_ended(&busy.id).await;
 
     let listed = rx.fx.service.list();
     let ids: Vec<&str> = listed.iter().map(|info| info.id.as_str()).collect();
@@ -904,7 +977,7 @@ async fn dropping_the_service_without_a_shutdown_still_leaves_terminals_to_resto
     let mut rx = restartable();
     let command = rx.fx.service.create(rx.fx.sh("exec sleep 600")).unwrap();
     rx.restart(false);
-    assert_eq!(rx.fx.exit_code(&command.id).await, None);
+    rx.old_process_ended(&command.id).await;
     assert_eq!(rx.saved_meta(&command.id)["ended"], false);
 }
 
@@ -968,7 +1041,7 @@ async fn respawn_starts_a_process_in_a_restored_terminal_under_the_same_id() {
     rx.fx.service.flush();
 
     rx.restart(true);
-    assert_eq!(rx.fx.exit_code(&agent.id).await, None);
+    rx.old_process_ended(&agent.id).await;
     assert!(!rx.fx.service.get(&agent.id).unwrap().running);
 
     let cwd = rx.fx.dir.path().canonicalize().unwrap();
@@ -1053,14 +1126,20 @@ async fn output_is_saved_shortly_after_it_arrives_without_anyone_asking() {
 
 #[test]
 fn the_restored_note_follows_old_output_once() {
-    assert!(with_note(Vec::new(), "restored: new shell").is_empty());
-    let once = with_note(b"old".to_vec(), "restored: new shell");
+    let note = "restored: new shell";
+    let line = "\x1b[2m[restored: new shell]\x1b[0m\r\n";
+    // Nothing shown before: no line, unless it has something to explain.
+    assert!(with_note(Vec::new(), note, false).is_empty());
+    assert_eq!(with_note(Vec::new(), note, true), line.as_bytes());
+    let once = with_note(b"old".to_vec(), note, false);
     let text = String::from_utf8_lossy(&once).into_owned();
     assert!(text.starts_with("old"), "{text:?}");
-    assert!(
-        text.ends_with("\r\n\x1b[2m[restored: new shell]\x1b[0m\r\n"),
-        "{text:?}"
-    );
+    assert!(text.ends_with(&format!("\r\n{line}")), "{text:?}");
     // Restarted again before the new process printed anything.
-    assert_eq!(with_note(once.clone(), "restored: new shell"), once);
+    assert_eq!(with_note(once.clone(), note, false), once);
+    assert_eq!(with_note(once.clone(), note, true), once);
+    assert_eq!(
+        with_note(line.as_bytes().to_vec(), note, true),
+        line.as_bytes()
+    );
 }
