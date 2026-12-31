@@ -2,7 +2,7 @@
  * The Environment tray's state on screen: where the layout puts it, and
  * whether it is open.
  *
- * Over a single pane a person's choice (the arrow tab, the command) wins;
+ * Over a single pane a person's choice (the top bar's Environment button, the command) wins;
  * until they make one the tray is open in a window that has room for it and
  * pushed away in one that does not. In a split layout it is a menu under the
  * top bar's Environment button: closed until that button, or the command,
