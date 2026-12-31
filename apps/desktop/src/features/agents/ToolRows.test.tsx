@@ -95,6 +95,11 @@ describe("a command's row", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("says that Codex deleted a file, which comes as an edit", () => {
+    show([tool("a", { tool: "Delete", kind: "edit", target: "old.ts" })]);
+    expect(rows()[0]).toMatch(/^Deleted.*old\.ts/);
+  });
+
   it("says that a described command was refused", () => {
     show([tool("a", { description: "Delete the build", status: "denied" })]);
     expect(rows()).toEqual(["Denied...Delete the build"]);
@@ -369,6 +374,16 @@ describe("a row that opens to what happened", () => {
     show([tool("a", { tool: "Skill", kind: "other", target: null, summary: "review" })], true);
     expect(rows()).toEqual(["Used...Skill · review"]);
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says how far Codex's plan is, and opens to its steps", async () => {
+    const user = userEvent.setup();
+    const summary = "1 of 2 done: Run it";
+    const output = "[x] Read\n[>] Run it";
+    show([tool("a", { tool: "Plan", kind: "other", target: null, summary, output })], true);
+    expect(rows()).toEqual([`Updated...Plan · ${summary}`]);
+    await user.click(screen.getByRole("button", { name: `Plan · ${summary}` }));
+    expect(outputs()).toEqual([output]);
   });
 });
 

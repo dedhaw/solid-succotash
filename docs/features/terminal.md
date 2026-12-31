@@ -72,7 +72,8 @@ and `newTerminalTab(paneId?)` for a new shell in a new tab.
     <div style={{ height: 300 }}><TerminalEmbed id={terminalId} title="codex" active={focused} /></div>
 
 `TerminalEmbed` is one daemon terminal by id (`TerminalView` behind a lazy
-import, so xterm.js loads only when one is drawn). It fills its parent.
+import, so xterm.js loads only when one is drawn; if that fails it offers to try
+again, see `docs/ui-shell.md`). It fills its parent.
 
 | Prop | Meaning |
 |---|---|
@@ -100,11 +101,14 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
 | topic | kind | payload |
 |---|---|---|
 | `terminal` | `created` | `{ id, title, cwd }` |
-| `terminal` | `exited` | `{ id, exit_code }` |
+| `terminal` | `exited` | `{ id, exit_code, crashed? }` |
 | `terminal` | `activity` | `{ id, command, live_cwd }` |
+| `terminal` | `status` | `{ id }` |
 
 - `exit_code` is `null` when the process did not end by itself: it was killed
-  through this API, the terminal was removed, or a signal ended it.
+  through this API, the terminal was removed, or a signal ended it. In that
+  last case `crashed` is `true` (it is left out otherwise): the process
+  crashed or was killed from outside.
 - `created` always comes before `exited` for the same id.
 - `exited` is published exactly once per terminal, including when a running
   terminal is removed.
@@ -112,6 +116,9 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
   (see "What runs in a terminal" below) and carries the new values, `null`
   for one that is not known. It is published only on a change, never for a
   terminal that has ended.
+- `status` says that the agent in a terminal reports another state (see "What
+  a terminal agent says it is doing" in [agents.md](agents.md)). Features read
+  it with `Spawner::report`; clients get it as the session's `report`.
 
 ## HTTP API
 
@@ -158,7 +165,8 @@ So that a tab can name itself after what it is doing, each terminal says:
   shell waiting at its prompt, or the command a terminal was started for (its
   `title` already names that). It is also left out once the process has ended
   and when the daemon cannot read the process (another user's, as under
-  `sudo`). A pipeline is named after its first program and keeps that name
+  `sudo`), or while the job is still a copy of the shell that has not become
+  its program. A pipeline is named after its first program and keeps that name
   while the rest of it runs, even after the first program has ended.
 - `live_cwd`: the folder the foreground process is in now. It follows `cd`,
   unlike `cwd`, which stays where the terminal started. After the process has
@@ -417,6 +425,12 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
   clears it, and Option+Left and Right move by a word. Off the Mac,
   Ctrl+Shift+C copies the selection (Ctrl+C interrupts).
+- **Option on a Mac types characters** (`#` on a UK layout, `@ [ ] { } | ~` on
+  a German one, accents on any), as in Terminal.app, iTerm2 and VS Code. It
+  used to be Meta always, which made those characters impossible to type.
+  Settings → Terminal → "Use Option as Meta" brings that back for shells and
+  agents that use Option+letter; the choice is kept per Mac
+  (`optionKey.ts`, localStorage) and open terminals follow it at once.
 - A file dropped on a terminal, or a picture pasted into it, is sent to the
   daemon (`POST /api/fs/drop`, see editor.md) and its path is typed at the
   prompt, quoted for the shell. Pasted text is pasted as text.

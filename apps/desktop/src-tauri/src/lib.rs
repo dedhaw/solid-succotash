@@ -54,9 +54,11 @@ fn init_logging() {
 
 /// Starts the daemon inside this process, with its state in `data_dir`.
 ///
-/// Everything that can fail at launch (creating the data dir, building the
+/// Everything that can fail at launch (owning the data dir, building the
 /// services, binding the port) happens before this returns, so the caller can
 /// refuse to start instead of showing a UI that says "Daemon offline" forever.
+///
+/// While another daemon uses `data_dir` this waits a few seconds for it to go.
 #[cfg(desktop)]
 fn start_embedded_daemon(
     data_dir: std::path::PathBuf,
@@ -67,6 +69,15 @@ fn start_embedded_daemon(
             data_dir.display()
         )
     };
+
+    workspace_daemon::data_lock::own(&data_dir).map_err(|error| match error.kind() {
+        // Says all there is to say, to a person.
+        std::io::ErrorKind::WouldBlock => error.to_string(),
+        _ => fail(&error),
+    })?;
+    // Before the daemon does anything, so that what it does at startup
+    // (resuming agents, linking worktrees) is in the file too.
+    workspace_daemon::logging::open_file(&data_dir);
 
     // `Core::new` must run inside a Tokio runtime: services may spawn tasks.
     let core: EmbeddedCore = std::sync::Arc::new(
@@ -103,13 +114,32 @@ fn start_embedded_daemon(
     Ok((info, core))
 }
 
+/// Says why there is no daemon, and ends the app once that has been read. An
+/// error from Tauri's setup would be a crash without a word on the screen.
+#[cfg(desktop)]
+fn cannot_start(app: &tauri::AppHandle, error: &str) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    tracing::error!("Workspace cannot start: {error}");
+    // It has nothing to show.
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(error)
+        .title("Workspace cannot start")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}
+
 /// The app is about to end, and the embedded daemon with it. Tells the daemon
 /// first, so that the terminals and agents it is about to take down are
 /// remembered as running and come back at the next launch.
 #[cfg(desktop)]
 fn shut_down_embedded_daemon(app: &tauri::AppHandle) {
     if let Some(core) = app.try_state::<EmbeddedCore>() {
-        core.shutdown();
+        tauri::async_runtime::block_on(core.quit());
     }
 }
 
@@ -219,13 +249,13 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 let data_dir = app.path().app_data_dir()?;
-                // Before the daemon starts, so that what it does at startup
-                // (resuming agents, linking worktrees) is in the file too.
-                workspace_daemon::logging::open_file(&data_dir);
-                let (info, core) = start_embedded_daemon(data_dir).inspect_err(|error| {
-                    // Tauri turns a failed setup into a panic; say why first.
-                    tracing::error!("Workspace cannot start: {error}");
-                })?;
+                let (info, core) = match start_embedded_daemon(data_dir) {
+                    Ok(started) => started,
+                    Err(error) => {
+                        cannot_start(app.handle(), &error);
+                        return Ok(());
+                    }
+                };
                 tracing::info!(url = %info.url, "embedded daemon listening");
                 app.manage(info);
                 app.manage(core);
@@ -344,6 +374,22 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_build_may_use_the_microphone() {
+        // Under the hardened runtime, which notarizing needs, Info.plist is not
+        // enough: without this entitlement macOS denies the microphone.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["bundle"]["macOS"]["entitlements"],
+            "Entitlements.plist"
+        );
+        let after = include_str!("../Entitlements.plist")
+            .split_once("<key>com.apple.security.device.audio-input</key>")
+            .map(|(_, rest)| rest.trim_start());
+        assert!(after.is_some_and(|rest| rest.starts_with("<true/>")));
+    }
+
+    #[test]
     fn the_phone_app_may_use_plain_http() {
         // Without this key iOS blocks http:// to a VPN address, which the UI
         // can only report as "couldn't reach".
@@ -398,6 +444,30 @@ mod tests {
         assert!(error.contains("not-a-directory"), "{error}");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Another copy of the app, or `workspaced`, on the same data.
+    #[cfg(desktop)]
+    #[test]
+    fn a_data_dir_in_use_is_waited_for_and_then_named_in_plain_words() {
+        let dir = temp_dir("in-use");
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = std::fs::File::create(dir.join("daemon.lock")).unwrap();
+        other.lock().unwrap();
+        let error = start_embedded_daemon(dir.clone()).err().unwrap();
+        assert!(error.starts_with("another Workspace is using"), "{error}");
+        assert!(!dir.join("logs").exists(), "it wrote there");
+
+        let start = std::thread::spawn({
+            let dir = dir.clone();
+            move || start_embedded_daemon(dir).is_ok()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!start.is_finished());
+        drop(other);
+        assert!(start.join().unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(desktop)]

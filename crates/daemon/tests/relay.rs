@@ -1122,6 +1122,37 @@ async fn connect_validates_its_input() {
     assert_eq!(core.relay.status().state, RelayState::Disconnected);
 }
 
+/// The client's address for the daemon can mean nothing, or something else, on
+/// the daemon's machine. The client has to be able to tell, and to correct it.
+#[tokio::test]
+async fn an_address_that_does_not_lead_to_the_daemon_has_its_own_code() {
+    let (core, _tmp) = core();
+    let app = workspace_daemon::app(core.clone(), Some(TOKEN.into()));
+    let connect = |body: String| {
+        let mut request = authed("POST", "/api/relay/connect", &body);
+        let host = "only-the-client-knows.invalid:7433";
+        request.headers_mut().insert("host", host.parse().unwrap());
+        app.clone().oneshot(request)
+    };
+
+    let response = connect(r#"{"relay_url":"http://127.0.0.1:9"}"#.into()).await;
+    let response = response.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error: ApiError = body_of(response).await;
+    assert_eq!(error.code, "own_address", "{}", error.message);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let own = format!("http://{}", listener.local_addr().unwrap());
+    let server = workspace_daemon::serve(core.clone(), listener, Some(TOKEN.into()));
+    let server = tokio::spawn(server);
+    let body = format!(r#"{{"relay_url":"http://127.0.0.1:9","local_url":"{own}"}}"#);
+    let response = connect(body).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(core.relay.status().local_url, Some(own));
+    core.relay.disconnect();
+    server.abort();
+}
+
 #[tokio::test]
 async fn disconnect_is_safe_when_nothing_is_connected() {
     let (core, _tmp) = core();
