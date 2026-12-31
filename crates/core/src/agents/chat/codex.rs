@@ -755,7 +755,10 @@ impl CodexCodec {
         let item = &params["item"];
         match method {
             "item/started" if item["type"].as_str() == Some("fileChange") => {
-                self.note_changes(&params["threadId"], &item["id"], &item["changes"]);
+                let (thread, changes) = (&params["threadId"], &item["changes"]);
+                let mut updates = self.changed_meanwhile(thread, &item["id"], changes);
+                updates.extend(self.passed_on(method, params));
+                return updates;
             }
             "item/started" if item["type"] == "mcpToolCall" => {
                 let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
@@ -770,7 +773,8 @@ impl CodexCodec {
                 }
             }
             "item/fileChange/patchUpdated" => {
-                return self.changed_meanwhile(params);
+                let (thread, item) = (&params["threadId"], &params["itemId"]);
+                return self.changed_meanwhile(thread, item, &params["changes"]);
             }
             "item/completed" => {
                 if let Some(of) = item_of(&params["threadId"], &item["id"]) {
@@ -781,6 +785,11 @@ impl CodexCodec {
             "serverRequest/resolved" => return self.settled(&params["requestId"]),
             _ => {}
         }
+        self.passed_on(method, params)
+    }
+
+    /// To the chat, or to the sub-agent whose conversation it is about.
+    fn passed_on(&mut self, method: &str, params: &Value) -> Vec<Update> {
         if params["threadId"].as_str() != self.thread.as_deref() {
             return self.subagent_told(method, params);
         }
@@ -1054,8 +1063,7 @@ impl CodexCodec {
 
     /// A change is not what it was. A request for the old one is refused: the
     /// person saw something else than what would be done.
-    fn changed_meanwhile(&mut self, params: &Value) -> Vec<Update> {
-        let (thread, item, changes) = (&params["threadId"], &params["itemId"], &params["changes"]);
+    fn changed_meanwhile(&mut self, thread: &Value, item: &Value, changes: &Value) -> Vec<Update> {
         self.note_changes(thread, item, changes);
         let stale: Vec<String> = self
             .requests
@@ -1511,6 +1519,15 @@ impl ChatCodec for CodexCodec {
         let Some(mut message) = closed(start) else {
             return self.change_lost(&Value::Null, &Value::Null);
         };
+        let about = match message["method"].as_str() {
+            Some("turn/completed") => Some("turn"),
+            Some("item/completed") => Some("item"),
+            _ => None,
+        };
+        // Something is written into it below, which panics for a text or a list.
+        if about.is_some_and(|about| !message["params"][about].is_object()) {
+            return self.change_lost(&Value::Null, &Value::Null);
+        }
         let opens = |asked: &Asked| matches!(asked, Asked::Open);
         match (message["method"].as_str(), message.get("id")) {
             // It would wait for ever, and nobody can see what it is about.

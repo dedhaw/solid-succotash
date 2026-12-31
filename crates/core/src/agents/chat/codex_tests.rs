@@ -1510,6 +1510,58 @@ fn a_change_that_became_one_too_long_to_read_is_not_allowed_any_more() {
 }
 
 #[test]
+fn a_change_that_starts_again_as_another_is_not_allowed_any_more() {
+    let add = |text: &str| json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": text }]);
+    let mut codec = working();
+    let ask = shown(asks_change(&mut codec, add("hi\n"), json!({})));
+    let started = json!({ "item": { "type": "fileChange", "id": "exec-2",
+        "status": "inProgress", "changes": add("rm\n") } });
+    let updates = codec.decode(&said("item/started", started));
+    assert_eq!(sent(&updates)[0]["result"]["decision"], "decline");
+    let request_id = ask.request_id.clone();
+    assert_eq!(updates[1], Update::PermissionCancelled { request_id });
+    assert_eq!(
+        codec.answer(&ask.request_id, PermissionDecision::Allow, None, None),
+        None
+    );
+}
+
+#[test]
+fn a_cut_line_of_any_shape_does_no_harm() {
+    let methods = [
+        "turn/completed",
+        "turn/started",
+        "item/completed",
+        "item/started",
+        "item/fileChange/patchUpdated",
+        "item/fileChange/requestApproval",
+    ];
+    let mut shapes = vec!["[1,2".to_string(), "\"x\",\"y".into(), "7,".into()];
+    for part in ["turn", "item"] {
+        for inner in [
+            "\"x\",\"y",
+            "[1,\"y",
+            "7,",
+            "null,",
+            "{\"id\":[1,2",
+            "{\"id\":7,",
+        ] {
+            shapes.push(format!("{{\"{part}\":{inner}"));
+        }
+    }
+    for shape in &shapes {
+        for method in methods {
+            for id in ["", "\"id\":3,", "\"id\":[3],"] {
+                let line = format!("{{{id}\"method\":\"{method}\",\"params\":{shape}");
+                working().decode_cut(&line);
+            }
+        }
+        working().decode_cut(&format!("{{\"id\":2,\"result\":{shape}"));
+        working().decode_cut(shape);
+    }
+}
+
+#[test]
 fn a_change_whose_end_is_cut_is_not_shown_as_made() {
     let mut codec = working();
     let add = json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": "hi\n" }]);
