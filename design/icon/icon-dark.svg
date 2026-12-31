@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Workspace app icon, dark">
+  <rect width="100" height="100" rx="22.5" fill="#1b1917"/>
+  <rect x="12.3" y="31.2" width="27.19" height="27.19" rx="5.44" fill="#ecdcbd" />
+  <rect x="12.3" y="60.99" width="15.81" height="15.81" rx="3.16" fill="#ecdcbd" />
+  <rect x="30.71" y="60.99" width="8.78" height="4.43" rx="1.33" fill="#ecdcbd" />
+  <rect x="30.71" y="68.02" width="8.78" height="8.78" rx="2.11" fill="#ecdcbd" />
+  <path d="M44.37 56.31V27.4a9.44 9.44 0 0 1 18.88 0v2.5a1.64 1.64 0 0 0 3.28 0v-2.5a9.44 9.44 0 0 1 18.88 0V56.31z" fill="#ecdcbd"/>
+  <ellipse cx="53.81" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
+  <rect x="49.45" y="27.47" width="8.73" height="3.94" rx="1.97" fill="#1b1917"/>
+  <ellipse cx="75.98" cy="28.95" rx="7.04" ry="8.59" fill="#fff4ec"/>
+  <rect x="71.61" y="27.47" width="8.73" height="3.94" rx="1.97" fill="#1b1917"/>
+  <rect x="42.09" y="49.61" width="45.61" height="27.19" rx="5.44" fill="#ffb3c1" stroke="#1b1917" stroke-width="5.2" paint-order="stroke"/>
+</svg>
