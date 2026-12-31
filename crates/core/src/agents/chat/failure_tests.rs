@@ -334,6 +334,7 @@ fn permission(request_id: &str) -> Update {
     Update::Permission {
         request_id: request_id.into(),
         call: call("Bash"),
+        about: Vec::new(),
         description: None,
         detail: None,
         suggestions: Vec::new(),
@@ -987,6 +988,7 @@ fn every_kind_of_detail_counts_and_can_be_dropped() {
         tool: "Bash".into(),
         kind: ToolKind::Command,
         target: Some("make".into()),
+        calls: Vec::new(),
         status: PermissionStatus::Allowed,
         description: None,
         detail,

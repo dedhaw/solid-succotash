@@ -154,6 +154,8 @@ struct Waiting {
     /// What the person should know beside what is asked.
     note: Option<String>,
     from: Asker,
+    /// The item it is about, which has a row or more in the chat.
+    item: Option<String>,
 }
 
 /// The conversation and the turn a request comes from: the chat's own, or
@@ -188,6 +190,7 @@ enum Ask {
     Files { item: String, changes: Vec<Value> },
     /// A tool of an MCP server, and what it is given.
     Tool {
+        item: String,
         name: String,
         server: String,
         input: Value,
@@ -1142,7 +1145,12 @@ impl CodexCodec {
             thread: text("threadId"),
             turn: text("turnId"),
         };
+        let item = match &ask {
+            Ask::Tool { item, .. } => Some(item.clone()),
+            _ => text("itemId"),
+        };
         vec![self.put_to_person(Waiting {
+            item,
             id: id.clone(),
             note: self.note(&ask, &from, params["reason"].as_str()),
             ask,
@@ -1213,9 +1221,13 @@ impl CodexCodec {
             self.requests.insert(request_id, waiting);
             return update;
         }
+        let item = waiting.item.as_ref().and_then(|item| self.items.get(item));
         let update = Update::Permission {
             request_id: request_id.clone(),
             call: self.asked_call(&waiting.ask),
+            // What a card shows is not always what the row of the call says:
+            // the shell around a command, or three files at once.
+            about: item.map(|item| item.keys.clone()).unwrap_or_default(),
             description: waiting.note.clone(),
             detail: self.detail(&waiting.ask, false),
             // What Codex offers as "always" is a rule that reaches further
@@ -1235,7 +1247,7 @@ impl CodexCodec {
         if about["codex_approval_kind"] != "mcp_tool_call" {
             return Err(why);
         }
-        for ((of, _), call) in &mut self.tools {
+        for ((of, item), call) in &mut self.tools {
             if of != thread || call.asked || params["serverName"] != *call.server {
                 continue;
             }
@@ -1249,6 +1261,7 @@ impl CodexCodec {
                 return Err(Refused::Unknown("tool_name".into()));
             }
             return Ok(Ask::Tool {
+                item: item.clone(),
                 name,
                 server: call.server.clone(),
                 input: call.input.clone(),

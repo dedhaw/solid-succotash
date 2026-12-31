@@ -503,6 +503,7 @@ fn asks_command(more: Value) -> String {
 struct Shown {
     request_id: String,
     call: ToolCall,
+    about: Vec<String>,
     description: Option<String>,
     detail: Option<PermissionDetail>,
 }
@@ -512,6 +513,7 @@ fn shown(updates: Vec<Update>) -> Shown {
         Some(Update::Permission {
             request_id,
             call,
+            about,
             description,
             detail,
             suggestions,
@@ -520,6 +522,7 @@ fn shown(updates: Vec<Update>) -> Shown {
             Shown {
                 request_id,
                 call,
+                about,
                 description,
                 detail,
             }
@@ -569,6 +572,34 @@ fn a_command_is_shown_as_it_will_run_and_allowed_once() {
     let ask = shown(codec.decode(&asks_command(json!({}))));
     let denied = answer(&mut codec, &ask.request_id, PermissionDecision::Deny);
     assert_eq!(denied["result"]["decision"], "decline");
+}
+
+/// The card has the shell around a command, or three files at once, and the
+/// row does not. So the request names its rows, or the chat shows both.
+#[test]
+fn a_request_names_the_rows_it_is_about() {
+    let mut codec = working();
+    // Without a row there is nothing to name.
+    assert_eq!(
+        shown(codec.decode(&asks_command(json!({})))).about,
+        Vec::<String>::new()
+    );
+    codec.decode(&command(
+        "started",
+        "inProgress",
+        "/bin/zsh -lc 'touch made.txt'",
+    ));
+    let ask = shown(codec.decode(&asks_command(json!({}))));
+    assert_eq!(ask.about, ["exec-1"]);
+
+    let add = |path: &str| json!({ "path": path, "kind": { "type": "add" }, "diff": "x\n" });
+    let changes = json!([add("/w/one.txt"), add("/w/two.txt")]);
+    let ask = shown(asks_change(&mut codec, changes, json!({})));
+    assert_eq!(ask.about, ["exec-2#0", "exec-2#1"]);
+
+    codec.decode(&calls_tool("exec-3", "put", json!({ "note": "hi" })));
+    let ask = shown(codec.decode(&asks_for_tool(json!({}), json!({}))));
+    assert_eq!(ask.about, ["exec-3"]);
 }
 
 #[test]
@@ -1513,6 +1544,15 @@ async fn a_command_runs_only_when_the_person_allows_it() {
         let needs = |transcript: &ChatTranscript| transcript.session.status == ChatStatus::Needs;
         let transcript = bench.until(&id, needs).await;
         assert_eq!(first_tool(&transcript).unwrap().0, ToolStatus::Running);
+        let row = transcript
+            .items
+            .iter()
+            .find(|item| matches!(item.body, ChatItemBody::Tool { .. }));
+        let row = row.unwrap().id.clone();
+        assert!(transcript.items.iter().any(|item| matches!(
+            &item.body,
+            ChatItemBody::Permission { calls, .. } if *calls == [row.clone()]
+        )));
         let request = transcript.session.pending[0].request_id.clone();
         let answer = AnswerPermission {
             decision,

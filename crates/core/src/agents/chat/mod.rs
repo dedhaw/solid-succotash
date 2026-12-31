@@ -203,6 +203,8 @@ pub enum Update {
     Permission {
         request_id: String,
         call: ToolCall,
+        /// The keys of the calls it is about, when the provider names them.
+        about: Vec<String>,
         /// What it is for, in the provider's words.
         description: Option<String>,
         /// What exactly is asked, already cut to fit.
@@ -2744,6 +2746,7 @@ impl State {
             Update::Permission {
                 request_id,
                 call,
+                about,
                 description,
                 detail,
                 suggestions,
@@ -2756,7 +2759,13 @@ impl State {
                 {
                     return;
                 }
+                let calls = about
+                    .iter()
+                    .filter_map(|key| self.index_of_key(key))
+                    .map(|index| self.items[index].id.clone())
+                    .collect();
                 let number = self.push(ChatItemBody::Permission {
+                    calls,
                     request_id: request_id.clone(),
                     tool: call.tool.clone(),
                     kind: call.kind,

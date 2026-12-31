@@ -1306,6 +1306,7 @@ impl ClaudeCodec {
                 updates.push(Update::Permission {
                     request_id: request_id.to_string(),
                     call,
+                    about: Vec::new(),
                     description: request["description"]
                         .as_str()
                         .map(|text| cut(text.trim(), MAX_PERMISSION_DESCRIPTION_CHARS))
@@ -3618,6 +3619,7 @@ mod tests {
                     description: Some("Install".into()),
                     summary: None,
                 },
+                about: vec![],
                 description: None,
                 detail: None,
                 suggestions: vec![],
