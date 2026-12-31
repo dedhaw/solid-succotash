@@ -154,6 +154,7 @@ build() {
   cp "$archive" "$out/$(archive_name "$version")"
   cp "$archive.sig" "$out/$(archive_name "$version").sig"
   cp "$notes" "$out/notes.md"
+  chmod 644 "$out/notes.md"
   manifest "$version" "$archive.sig" "$(archive_url "$version")" "$notes" >"$out/latest.json"
   rm -f "$notes"
   (cd "$out" && shasum -a 256 -- *.dmg *.tar.gz *.sig latest.json >SHA256SUMS)
