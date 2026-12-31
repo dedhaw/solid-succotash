@@ -139,11 +139,25 @@ export function onDaemonChange(listener: (target: DaemonTarget) => void): () => 
 
 export interface ApiOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-  /** Serialised as JSON. */
+  /** Serialised as JSON. A `Blob` (a `File`) is sent as its bytes. */
   body?: unknown;
   /** Appended as a query string; undefined and null values are skipped. */
   query?: Record<string, string | number | boolean | null | undefined>;
   signal?: AbortSignal;
+}
+
+/**
+ * What a request that got no answer throws, in words for a person: the
+ * browser's own are "Load failed" or "Failed to fetch". Still a `TypeError`,
+ * as from `fetch`; anything else, such as an abort, is passed on as it is.
+ */
+export function unanswered(cause: unknown): never {
+  throw cause instanceof TypeError ? new TypeError("Can't reach the daemon", { cause }) : cause;
+}
+
+/** `fetch` for the daemon: see `unanswered`. */
+export function request(url: string, init?: RequestInit): Promise<Response> {
+  return fetch(url, init).catch(unanswered);
 }
 
 function queryString(query: ApiOptions["query"]): string {
@@ -157,22 +171,25 @@ function queryString(query: ApiOptions["query"]): string {
 
 /**
  * Calls the daemon. `path` starts with `/`, e.g. `api("/api/worktrees")`.
- * Returns the parsed JSON body, or undefined for an empty response.
+ * Returns the parsed JSON body, or undefined for an empty response. Throws a
+ * `DaemonError` for an answer that is not 2xx, a `TypeError` for no answer.
  */
 export async function api<T = unknown>(path: string, options: ApiOptions = {}): Promise<T> {
   if (!resolved) await daemonReady();
   const headers: Record<string, string> = {};
   if (target.token) headers.Authorization = `Bearer ${target.token}`;
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const raw = options.body instanceof Blob ? options.body : undefined;
+  if (raw) headers["Content-Type"] = "application/octet-stream";
+  else if (options.body !== undefined) headers["Content-Type"] = "application/json";
 
-  const response = await fetch(`${target.url}${path}${queryString(options.query)}`, {
+  const response = await request(`${target.url}${path}${queryString(options.query)}`, {
     method: options.method ?? "GET",
     headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: raw ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
     signal: options.signal,
   });
 
-  const text = await response.text();
+  const text = await response.text().catch(unanswered);
   let data: unknown;
   try {
     data = text ? JSON.parse(text) : undefined;

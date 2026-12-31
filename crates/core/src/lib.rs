@@ -4,10 +4,12 @@
 //! A feature pull request edits only its own module; this file and
 //! `context.rs`, `error.rs`, `events.rs` are shared and should not need edits.
 
+mod blocking;
 pub mod context;
 pub mod error;
 pub mod events;
 mod path;
+mod unseen;
 
 pub mod agents;
 pub mod changes;

@@ -1,0 +1,19 @@
+/* In the place of a view that could not be loaded (lazyView.tsx). */
+.lv-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: 520px;
+  padding: 24px;
+  color: var(--text-muted);
+}
+
+.lv-failed p {
+  margin: 0;
+}
+
+.lv-failed strong {
+  color: var(--text);
+  font-weight: 500;
+}

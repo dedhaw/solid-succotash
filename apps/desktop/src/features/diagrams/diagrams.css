@@ -731,8 +731,10 @@
   max-width: calc(100% + 30px);
 }
 
+/* Only there: in a wide pane the same container is in Excalidraw's top menu,
+   whose grid would shrink it and leave half the tools outside its box. */
 .dg-canvas .excalidraw .App-top-bar > section > .Stack,
-.dg-canvas .excalidraw .App-toolbar-container {
+.dg-canvas .excalidraw .App-top-bar .App-toolbar-container {
   grid-template-columns: minmax(0, auto);
   min-width: 0;
   max-width: 100%;

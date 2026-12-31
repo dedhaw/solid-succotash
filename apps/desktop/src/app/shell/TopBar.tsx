@@ -8,7 +8,7 @@
  * "Settings", and what acts on the workspace behind it (the sidebar toggle,
  * the drawer button, the repository switcher, Environment) is away.
  */
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, FileDiff } from "lucide-react";
 import { DrawerButton, useNarrow } from "../../features/mobile/drawer";
 import { Bell } from "../../features/topbar/Bell";
 import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
@@ -65,8 +65,9 @@ function EnvironmentButton() {
       title={`${tray.open ? "Hide" : "Show"} environment (${formatShortcut("Mod+Alt+B")})`}
       onClick={tray.toggle}
     >
-      Environment
-      <ChevronDown size={13} aria-hidden="true" />
+      <span className="tb-env-label">Environment</span>
+      <FileDiff className="tb-env-icon" size={18} aria-hidden="true" />
+      <ChevronDown className="tb-env-caret" size={13} aria-hidden="true" />
     </button>
   );
 }

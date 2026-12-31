@@ -3,8 +3,18 @@
  * and the ways to answer it. A plan the agent wants to carry out is such a
  * request too, and is drawn as the plan itself.
  */
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import type { PermissionDecision, PermissionItem, ToolKind } from "./chat";
+
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { isComposing } from "../../app/commands";
+import { reveal, revealFile } from "../../lib/unseen";
+import type { DiffHunk, PermissionDecision, PermissionItem, ToolKind } from "./chat";
 import { DiffView } from "./Diff";
 import { Markdown } from "./Markdown";
 import { useCollapse } from "./motion";
@@ -65,7 +75,7 @@ const PLAN_REASON_LABEL = "Tell the agent what to change in the plan";
 function about(item: PermissionItem): string | null {
   const text = item.description?.trim();
   if (!text || text === item.target || item.target?.endsWith(`/${text}`)) return null;
-  return text;
+  return reveal(text);
 }
 
 /**
@@ -113,36 +123,100 @@ function Scroll({
   );
 }
 
+/**
+ * What is asked for, with a line under it when it can have more than is in
+ * sight: a box that scrolls looks complete where scrollbars hide themselves,
+ * and empty lines can push the end of a command out of it.
+ */
+function InSight({ text, children }: { text?: string; children: ReactNode }) {
+  const element = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const node = element.current;
+    const box = node?.querySelector(".ag-diff-scroll") ?? node?.firstElementChild;
+    if (!box) return;
+    const measure = () => setScrolls(box.scrollHeight > box.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+  const lines = text === undefined ? 1 : text.replace(/\n$/, "").split("\n").length;
+  const said = [lines > 1 ? `${lines} lines.` : "", scrolls ? "Scroll to see all of it." : ""];
+  return (
+    <>
+      <div className="ag-approval-sight" ref={element}>
+        {children}
+      </div>
+      {lines > 1 || scrolls ? (
+        <span className="ag-approval-more">{said.filter(Boolean).join(" ")}</span>
+      ) : null}
+    </>
+  );
+}
+
+const revealHunks = (hunks: DiffHunk[]): DiffHunk[] =>
+  hunks.map((hunk) => ({
+    ...hunk,
+    lines: hunk.lines.map((line) => reveal(line.replace(/\r$/, ""))),
+  }));
+
 /** What is asked for: as much of it as the daemon sent, else the target. */
 function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
   const { detail } = item;
-  const target = <span className="ag-approval-cmd">{item.target ?? item.tool}</span>;
+  const what = reveal(item.target ?? item.tool);
+  const target = (
+    <InSight text={what}>
+      {what.includes("\n") || what.length > 200 ? (
+        <Scroll className="ag-approval-cmd" label="What is asked for">
+          {what}
+        </Scroll>
+      ) : (
+        <span className="ag-approval-cmd">{what}</span>
+      )}
+    </InSight>
+  );
   let shown = target;
   switch (detail?.type) {
     case "diff":
       // It says by itself when there is more.
-      return <DiffView hunks={detail.hunks} truncated={detail.truncated} path={detail.path} />;
+      return (
+        <InSight>
+          <DiffView
+            hunks={revealHunks(detail.hunks)}
+            truncated={detail.truncated}
+            path={reveal(detail.path)}
+          />
+        </InSight>
+      );
     case "plan":
       shown = (
-        <Scroll className="ag-approval-plan" label="The plan">
-          <Markdown text={detail.text} root={root} />
-        </Scroll>
+        <InSight>
+          <Scroll className="ag-approval-plan" label="The plan">
+            <Markdown text={revealFile(detail.text)} root={root} />
+          </Scroll>
+        </InSight>
       );
       break;
     case "command":
       shown = (
-        <Scroll className="ag-approval-cmd" label="The command">
-          {detail.text}
-        </Scroll>
+        <InSight text={detail.text}>
+          <Scroll className="ag-approval-cmd" label="The command">
+            {reveal(detail.text)}
+          </Scroll>
+        </InSight>
       );
       break;
     case "content":
       shown = (
         <>
-          <span className="ag-approval-cmd">{detail.path}</span>
-          <Scroll className="ag-approval-block" label={`What ${detail.path} will say`}>
-            {detail.text}
-          </Scroll>
+          <span className="ag-approval-cmd">{reveal(detail.path)}</span>
+          <InSight text={detail.text}>
+            <Scroll className="ag-approval-block" label={`What ${reveal(detail.path)} will say`}>
+              {revealFile(detail.text)}
+            </Scroll>
+          </InSight>
         </>
       );
       break;
@@ -150,9 +224,11 @@ function Asked({ item, root }: { item: PermissionItem; root: string | null }) {
       shown = (
         <>
           {target}
-          <Scroll className="ag-approval-block" label="What the tool is given">
-            {detail.text}
-          </Scroll>
+          <InSight text={detail.text}>
+            <Scroll className="ag-approval-block" label="What the tool is given">
+              {reveal(detail.text)}
+            </Scroll>
+          </InSight>
         </>
       );
       break;
@@ -234,7 +310,7 @@ export function ApprovalRow({
   const denyButton = useRef<HTMLButtonElement>(null);
   /** The field was opened or closed by the reader: the keyboard follows. */
   const moved = useRef(false);
-  const what = item.target ?? item.tool;
+  const what = reveal(item.target ?? item.tool);
   const title = permissionTitle(harness, item);
   const plan = isPlan(item);
   const line = plan ? null : about(item);
@@ -319,7 +395,7 @@ export function ApprovalRow({
               autoComplete="off"
               onChange={(event) => setReason(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
+                if (event.key !== "Escape" || isComposing(event)) return;
                 event.preventDefault();
                 event.stopPropagation();
                 openField(false);
@@ -362,7 +438,7 @@ export function ApprovalRow({
                     className="ag-btn ag-btn-quiet"
                     onClick={() => onAnswer(item, "allow", undefined, suggestion.id)}
                   >
-                    {labelled(plan ? approveAnd(suggestion.label) : suggestion.label)}
+                    {labelled(reveal(plan ? approveAnd(suggestion.label) : suggestion.label))}
                   </button>
                 ))}
               </div>

@@ -5,9 +5,11 @@
  * uncommitted changes instead. This module has no editor code in it, so any feature can import it.
  * See docs/ui-shell.md and docs/features/editor.md.
  */
+import { create } from "zustand";
 import { useShell } from "../../app/store";
 import { findTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
+import type { Against } from "../environment/changes";
 import { locate } from "./api";
 import { untitledText } from "./untitled";
 
@@ -46,12 +48,23 @@ export function isUntitled(tab: { kind: string; ref?: string }): boolean {
   return tab.kind === "editor" && !parseFileRef(tab.ref) && !parseReviewRef(tab.ref);
 }
 
+/** What each worktree's review compares with, by worktree. Missing: HEAD. */
+export const useReviewAgainst = create<Record<string, Against>>(() => ({}));
+
+/** Chooses what the review of a worktree compares with, while the window is open. */
+export function setReviewAgainst(worktree: string, against: Against): void {
+  useReviewAgainst.setState({ [trimRoot(worktree)]: against });
+}
+
 /**
- * Shows every uncommitted change of a worktree in one tab (`ReviewView.tsx`):
- * the tab that already reviews it, else a new one in the focused pane.
+ * Shows the changes of a worktree in one tab (`ReviewView.tsx`): the tab that
+ * already reviews it, else a new one in the focused pane. `against` chooses
+ * between what is uncommitted and the whole branch; without it the review
+ * stays as it was.
  */
-export function openReview(worktree: string): void {
+export function openReview(worktree: string, against?: Against): void {
   if (!worktree) return;
+  if (against) setReviewAgainst(worktree, against);
   useWorkspace.getState().openTab("editor", { ws: worktree, ref: reviewRef(worktree) });
 }
 

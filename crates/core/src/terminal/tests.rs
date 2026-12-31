@@ -1692,7 +1692,17 @@ async fn a_shell_that_cannot_be_started_again_comes_back_ended_with_its_output()
 async fn a_process_killed_from_outside_ends_with_a_null_exit_code() {
     let mut fx = fixture();
     let created = fx.service.create(fx.sh("kill -9 $$")).unwrap();
-    assert_eq!(fx.exit_code(&created.id).await, None);
+    let exited = fx.event("exited", &created.id).await.payload;
+    assert_eq!(exited["exit_code"], serde_json::json!(null));
+    assert_eq!(exited["crashed"], true);
+    // One that is stopped here did not crash.
+    let stopped = fx.service.create(fx.sh("sleep 600")).unwrap();
+    fx.service.kill(&stopped.id).unwrap();
+    let payload = fx.event("exited", &stopped.id).await.payload;
+    assert_eq!(
+        payload,
+        serde_json::json!({ "id": stopped.id, "exit_code": null })
+    );
     let info = fx.service.get(&created.id).unwrap();
     assert!(!info.running);
     assert_eq!(info.exit_code, None);

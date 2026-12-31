@@ -136,6 +136,8 @@ export interface AgentRow {
   /** A chat's title, when it says more than the provider's name. Null for a terminal agent. */
   title: string | null;
   status: AgentStatus;
+  /** It finished and nobody has looked at it since. */
+  unseen?: boolean;
   subs: SubRow[];
   /** The oldest permission request nobody answered yet. */
   pending: PendingPermission | null;
@@ -190,6 +192,7 @@ export function agentRows(
     name: name(chat.provider),
     title: chatTitle(chat, name(chat.provider)),
     status: chat.status,
+    ...(chat.unseen ? { unseen: true } : {}),
     subs: (chat.subagents ?? []).map((sub) => ({
       id: sub.item_id,
       name: sub.name,
