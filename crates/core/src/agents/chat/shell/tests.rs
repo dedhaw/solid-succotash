@@ -194,7 +194,7 @@ async fn the_agent_is_told_with_the_next_message_and_only_once() {
     assert!(told
         .items
         .iter()
-        .any(|item| matches!(&item.body, ChatItemBody::User { text } if text == "hello")));
+        .any(|item| matches!(&item.body, ChatItemBody::User { text, .. } if text == "hello")));
 
     h.agents.chat.send(&id, "hello").await.unwrap();
     let next = h.until(&id, |now| texts(now).len() == 2).await;
@@ -284,6 +284,7 @@ async fn a_chat_that_waits_for_a_worktree_runs_in_the_main_one_and_says_so() {
         mode: None,
         model: None,
         make_worktree: true,
+        images: Vec::new(),
     };
     let id = h.agents.chat.start(request).await.unwrap().id;
     let place = |item: ChatItem| match item.body {
