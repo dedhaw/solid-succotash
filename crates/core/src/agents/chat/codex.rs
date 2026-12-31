@@ -29,13 +29,14 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::claude::{
-    adds_worktree, bounded_hunks, bounded_output, bounded_target, head, MAX_COMMAND_BYTES,
-    MAX_JSON_BYTES, MAX_OPTION_DESCRIPTION_CHARS, MAX_OPTION_LABEL_CHARS,
+    adds_worktree, bounded_hunks, bounded_output, bounded_target, head, one_line as short_line,
+    MAX_COMMAND_BYTES, MAX_JSON_BYTES, MAX_OPTION_DESCRIPTION_CHARS, MAX_OPTION_LABEL_CHARS,
     MAX_PERMISSION_DESCRIPTION_CHARS, MAX_QUESTIONS, MAX_QUESTION_CHARS, MAX_QUESTION_HEADER_CHARS,
-    MAX_QUESTION_OPTIONS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
+    MAX_QUESTION_OPTIONS, MAX_SUMMARY_CHARS, MAX_TARGET_CHARS, MAX_WHOLE_BYTES, MAX_WRITE_BYTES,
 };
 use super::{
-    Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress, ToolCall, Update,
+    plan, Beginning, ChatAdapter, ChatCodec, ImageData, NoticeLevel, SubagentProgress, ToolCall,
+    Update,
 };
 use workspace_protocol::agents::{
     ChatQuestion, ContextUsage, DiffHunk, PermissionDecision, PermissionDetail, QuestionOption,
@@ -270,6 +271,8 @@ struct CodexCodec {
     defaults: Option<Defaults>,
     /// The sub-agents, by conversation.
     subagents: HashMap<String, SubagentTurn>,
+    /// The last plan of each conversation.
+    plans: HashMap<String, Value>,
     /// The last turn was cut short and nothing new was started: a sub-agent
     /// that starts now is a late one of that turn.
     cut_short: bool,
@@ -307,6 +310,7 @@ impl CodexCodec {
             config: None,
             defaults: None,
             subagents: HashMap::new(),
+            plans: HashMap::new(),
             cut_short: false,
             interrupted: HashSet::new(),
             cut_turns: HashSet::new(),
@@ -543,6 +547,12 @@ impl CodexCodec {
                 updates.extend(self.typed(params, Some(row)));
                 updates
             }
+            "turn/plan/updated" => {
+                let (row, made) = self.subagent_row(thread, None);
+                let mut updates: Vec<Update> = made.into_iter().collect();
+                updates.extend(self.planned(params, Some(row)));
+                updates
+            }
             _ => Vec::new(),
         }
     }
@@ -615,6 +625,52 @@ impl CodexCodec {
             },
             ended_as(key, ToolStatus::Done),
         ]
+    }
+
+    /// The steps the agent works by, or how far it is with them: a row, as for
+    /// Claude Code's task list. Nobody is asked to agree to it.
+    fn planned(&mut self, params: &Value, parent: Option<String>) -> Vec<Update> {
+        let (Some(thread), Some(steps)) = (params["threadId"].as_str(), params["plan"].as_array())
+        else {
+            return Vec::new();
+        };
+        let before = self.plans.insert(thread.into(), params["plan"].clone());
+        if steps.is_empty() || before.as_ref() == Some(&params["plan"]) {
+            return Vec::new();
+        }
+        let now = short_line(&plan::progress(steps, "step"), MAX_SUMMARY_CHARS);
+        self.next_id += 1;
+        let key = format!("plan-{}", self.next_id);
+        let mut updates = Vec::new();
+        if let Some(key) = parent.clone() {
+            let progress = SubagentProgress {
+                activity: Some(now.clone()),
+                ..Default::default()
+            };
+            updates.push(Update::SubagentProgress { key, progress });
+        }
+        let call = ToolCall {
+            tool: "Plan".into(),
+            kind: ToolKind::Other,
+            target: None,
+            description: None,
+            summary: Some(now),
+        };
+        updates.push(Update::Tool {
+            key: key.clone(),
+            call,
+            parent,
+        });
+        updates.push(Update::ToolEnd {
+            key,
+            status: ToolStatus::Done,
+            added: None,
+            removed: None,
+            output: bounded_output(&plan::listed(steps, "step")),
+            diff: None,
+            diff_truncated: false,
+        });
+        updates
     }
 
     /// An answer to a request of ours.
@@ -816,6 +872,7 @@ impl CodexCodec {
             }
             "item/started" => self.item_started(&params["item"], None),
             "item/commandExecution/terminalInteraction" => self.typed(params, None),
+            "turn/plan/updated" => self.planned(params, None),
             "item/completed" => self.item_ended(&params["item"]),
             "thread/tokenUsage/updated" => context(&params["tokenUsage"]).into_iter().collect(),
             "warning" => params["message"]

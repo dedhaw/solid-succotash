@@ -29,6 +29,7 @@ mod images;
 #[cfg(unix)]
 mod leftovers;
 mod mcp;
+mod plan;
 mod shell;
 mod store;
 mod workflow;

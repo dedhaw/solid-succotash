@@ -149,7 +149,7 @@ const MAX_COMMAND_NAME_CHARS: usize = 120;
 const MAX_COMMAND_DESCRIPTION_CHARS: usize = 400;
 const MAX_COMMAND_HINT_CHARS: usize = 200;
 /// Longest one-line summary of a tool call's input, in characters.
-const MAX_SUMMARY_CHARS: usize = 200;
+pub(super) const MAX_SUMMARY_CHARS: usize = 200;
 /// Most of a tool call's output kept, in bytes: the start and the end.
 const MAX_OUTPUT_BYTES: usize = 8 * 1024;
 /// How much of one diff is kept.
@@ -690,10 +690,9 @@ impl ClaudeCodec {
             ("AskUserQuestion", _) => input["questions"][0]["question"]
                 .as_str()
                 .map(str::to_string),
-            ("TodoWrite", _) => input["todos"].as_array().map(|todos| match todos.len() {
-                1 => "1 task".to_string(),
-                count => format!("{count} tasks"),
-            }),
+            ("TodoWrite", _) => input["todos"]
+                .as_array()
+                .map(|todos| super::plan::progress(todos, "content")),
             (_, ToolKind::Other) => input_gist(input),
             _ => None,
         };

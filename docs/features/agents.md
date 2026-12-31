@@ -1913,6 +1913,13 @@ What a Codex chat does and does not do (`chat/codex.rs`,
 - **The context meter** shows `thread/tokenUsage/updated`: the tokens of the
   last request to the model (`last`, not `total`) of `modelContextWindow`. A
   sub-agent's does not count.
+- **Codex's plan** (`turn/plan/updated`) is a row, "Updated Plan · 1 of 3 done:
+  Write the test", with the steps under it, and each change of it is a new
+  row. It says how far the agent is and asks for nothing. Claude Code's
+  `TodoWrite` is counted the same way (`plan.rs`). A sub-agent's plan is also
+  its `activity`. Codex 0.179.0 gives its model the tool for it only with
+  `tools.update_plan.enabled` in the person's own settings, which the daemon
+  leaves as they are.
 - Not there: usage limits, cost, slash commands,
   modes, forking and rewinding.
 

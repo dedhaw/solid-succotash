@@ -1561,6 +1561,80 @@ fn a_cut_line_of_any_shape_does_no_harm() {
     }
 }
 
+/// `turn/plan/updated` of Codex 0.179.0 with `tools.update_plan.enabled`.
+fn plan(thread: &str, steps: [&str; 3]) -> String {
+    let names = ["Read", "Write the test", "Run it"];
+    let steps: Vec<Value> = names
+        .iter()
+        .zip(steps)
+        .map(|(step, status)| json!({ "step": step, "status": status }))
+        .collect();
+    json!({ "method": "turn/plan/updated", "params": { "threadId": thread, "turnId": "turn-1",
+        "explanation": "why", "plan": steps }, "emittedAtMs": 1 })
+    .to_string()
+}
+
+#[test]
+fn a_plan_is_a_row_that_says_how_far_it_is() {
+    let mut codec = working();
+    let updates = codec.decode(&plan(THREAD, ["completed", "inProgress", "pending"]));
+    let [Update::Tool {
+        key,
+        call,
+        parent: None,
+    }, Update::ToolEnd {
+        key: ended,
+        status: ToolStatus::Done,
+        output,
+        ..
+    }] = &updates[..]
+    else {
+        panic!("{updates:?}");
+    };
+    // Only a row: nobody is asked for anything.
+    assert_eq!(key, ended);
+    assert_eq!(
+        (call.tool.as_str(), call.summary.as_deref()),
+        ("Plan", Some("1 of 3 done: Write the test"))
+    );
+    assert_eq!(
+        output.as_deref(),
+        Some("[x] Read\n[>] Write the test\n[ ] Run it")
+    );
+    // Said again, it is no news.
+    let again = plan(THREAD, ["completed", "inProgress", "pending"]);
+    assert_eq!(codec.decode(&again), []);
+    let over = codec.decode(&plan(THREAD, ["completed"; 3]));
+    assert!(matches!(&over[0], Update::Tool { key: next, call, .. }
+        if next != key && call.summary.as_deref() == Some("3 of 3 done")));
+    assert_eq!(
+        codec.decode(&said("turn/plan/updated", json!({ "plan": [] }))),
+        []
+    );
+    assert_eq!(
+        codec.decode(&said("turn/plan/updated", json!({ "plan": 7 }))),
+        []
+    );
+}
+
+#[test]
+fn the_plan_of_a_sub_agent_is_what_it_is_doing() {
+    let mut codec = working();
+    let turn = json!({ "turn": { "id": "t-a", "status": "inProgress" } });
+    codec.decode(&sub_said("sub-a", "turn/started", turn));
+    let updates = codec.decode(&plan("sub-a", ["completed", "inProgress", "pending"]));
+    let row = updates.iter().find_map(|update| match update {
+        Update::Subagent { key, .. } => Some(key.clone()),
+        _ => None,
+    });
+    let row = row.expect("a row for the sub-agent");
+    assert!(updates.iter().any(|update| matches!(update,
+        Update::SubagentProgress { key, progress } if *key == row
+            && progress.activity.as_deref() == Some("1 of 3 done: Write the test"))));
+    assert!(updates.iter().any(|update| matches!(update,
+        Update::Tool { parent: Some(parent), .. } if *parent == row)));
+}
+
 #[test]
 fn a_change_whose_end_is_cut_is_not_shown_as_made() {
     let mut codec = working();
