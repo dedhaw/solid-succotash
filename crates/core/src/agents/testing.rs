@@ -176,6 +176,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `edit` | reads a file, edits it (+2 −1), ends the turn |
 /// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
 /// | `subagent` | starts an Explore sub-agent that runs `ls`, ends the turn |
+/// | `worktree` | runs `git worktree add ../wt-new -b feat/new`, ends the turn |
 /// | `hang` | streams "Thinking" and waits; an interrupt ends the turn |
 /// | `garbage` | prints lines that are not messages, then answers "Still here" |
 /// | `fail` | ends the turn with an error |
@@ -235,6 +236,10 @@ while IFS= read -r line; do
       say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"a.txt","is_error":false}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"a.txt"}]}]},"tool_use_result":{"status":"completed","agentType":"Explore"}}'
       text_start; delta 'One file'; text_end 'One file'; ok ;;
+    *worktree*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git worktree add ../wt-new -b feat/new"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Preparing worktree","is_error":false}]}}'
+      text_start; delta 'Made it'; text_end 'Made it'; ok ;;
     *hang*)
       text_start; delta 'Thinking'
       while IFS= read -r next; do

@@ -66,6 +66,9 @@ pub struct Session {
     pub exit_code: Option<i32>,
     /// Milliseconds since the Unix epoch.
     pub started_at_ms: u64,
+    /// Worktrees this agent created, oldest first. Absolute paths.
+    #[serde(default)]
+    pub spawned: Vec<String>,
 }
 
 /// Body of `POST /api/agents/sessions`.
@@ -106,6 +109,40 @@ pub struct SessionFinished {
     pub provider: String,
     pub worktree: String,
     pub exit_code: Option<i32>,
+}
+
+/// Which kind of session an agent is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    /// A [`Session`]: the agent runs in a terminal.
+    Terminal,
+    /// A [`ChatSession`].
+    Chat,
+}
+
+/// The agent named in an `agents`/`worktree_spawned` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawningAgent {
+    pub kind: AgentKind,
+    /// Id of the `Session` or `ChatSession`.
+    pub id: String,
+    pub provider: String,
+    /// The worktree the agent itself runs in.
+    pub worktree: String,
+}
+
+/// Payload of the `agents`/`worktree_spawned` event: an agent created a
+/// worktree. `path` is now in that session's `spawned`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSpawned {
+    /// The repository's main worktree.
+    pub repo: String,
+    /// The new worktree.
+    pub path: String,
+    /// Null when the new worktree has no branch checked out.
+    pub branch: Option<String>,
+    pub agent: SpawningAgent,
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +328,9 @@ pub struct ChatSession {
     pub pending: Vec<PendingPermission>,
     /// Every sub-agent started in this session, oldest first.
     pub subagents: Vec<SubagentSummary>,
+    /// Worktrees this agent created, oldest first. Absolute paths.
+    #[serde(default)]
+    pub spawned: Vec<String>,
     /// Milliseconds since the Unix epoch.
     pub started_at_ms: u64,
     pub updated_at_ms: u64,
@@ -376,6 +416,7 @@ mod tests {
             status: SessionStatus::Running,
             exit_code: None,
             started_at_ms: 7,
+            spawned: vec!["/repo/wt-2".into()],
         };
         assert_eq!(
             serde_json::to_value(&session).unwrap(),
@@ -388,6 +429,55 @@ mod tests {
                 "status": "running",
                 "exit_code": null,
                 "started_at_ms": 7,
+                "spawned": ["/repo/wt-2"],
+            })
+        );
+    }
+
+    #[test]
+    fn sessions_from_an_older_daemon_have_spawned_nothing() {
+        let session: Session = serde_json::from_str(
+            r#"{ "id": "s1", "provider": "claude", "worktree": "/w", "terminal_id": "t1",
+                 "title": "x", "status": "running", "exit_code": null, "started_at_ms": 7 }"#,
+        )
+        .unwrap();
+        assert!(session.spawned.is_empty());
+
+        let chat: ChatSession = serde_json::from_str(
+            r#"{ "id": "c1", "provider": "claude", "worktree": "/w", "title": "x",
+                 "status": "idle", "running": true, "model": null, "cost_usd": null,
+                 "pending": [], "subagents": [], "started_at_ms": 1, "updated_at_ms": 1,
+                 "seq": 1 }"#,
+        )
+        .unwrap();
+        assert!(chat.spawned.is_empty());
+    }
+
+    #[test]
+    fn worktree_spawned_serialises_in_the_documented_shape() {
+        let event = WorktreeSpawned {
+            repo: "/repo".into(),
+            path: "/repo-wt/fix".into(),
+            branch: None,
+            agent: SpawningAgent {
+                kind: AgentKind::Chat,
+                id: "c1".into(),
+                provider: "claude".into(),
+                worktree: "/repo".into(),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            serde_json::json!({
+                "repo": "/repo",
+                "path": "/repo-wt/fix",
+                "branch": null,
+                "agent": {
+                    "kind": "chat",
+                    "id": "c1",
+                    "provider": "claude",
+                    "worktree": "/repo",
+                },
             })
         );
     }
