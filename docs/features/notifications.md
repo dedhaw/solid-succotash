@@ -24,6 +24,8 @@ that agent's workspace, for what was already waiting when the window opened,
 and when the "agents" setting is off; the "sound" setting applies. Code:
 `apps/desktop/src/features/attention/sync.ts`.
 
+Agents that end because the daemon stops raise nothing: they come back.
+
 An agent's terminal does not notify a second time. The daemon learns which
 terminals belong to agents from `agents` / `started` (`terminal_id`). Because
 a process can end before that event is published, a terminal's exit is held

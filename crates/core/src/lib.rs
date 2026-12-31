@@ -59,6 +59,7 @@ impl Core {
         let terminal = Arc::new(terminal::Service::new(ctx.clone()));
         let spawner: Arc<dyn Spawner> = terminal.clone();
         let worktrees = Arc::new(worktrees::Service::new(ctx.clone()));
+        worktrees.attach_spawner(spawner.clone());
         let agents = Arc::new(agents::Service::new(ctx.clone(), spawner));
         // Where an agent is, is one of the user's workspaces.
         agents.attach_worktrees(worktrees.clone());
@@ -83,6 +84,7 @@ impl Core {
     /// recording that as their having ended would leave nothing to bring back
     /// the next time it starts.
     pub fn shutdown(&self) {
+        self.notify.shutdown();
         self.agents.shutdown();
         self.agents.chat.shutdown();
         self.terminal.shutdown();
