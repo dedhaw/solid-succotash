@@ -2881,11 +2881,39 @@ label.ag-choice:hover {
     border-radius: 22px;
   }
 
-  /* app/mobile.css makes every button at least 44px tall: Send stays a circle. */
+  /* What takes the tap is larger than what is drawn: at least 44px each way. */
+  .ag-copy,
+  .ag-rewind {
+    position: relative;
+    min-width: 44px;
+  }
+
+  .ag-copy::after,
+  .ag-rewind::after {
+    position: absolute;
+    /* More below than above, where the message's own text and links are. */
+    inset: -7px 0 -15px;
+    content: "";
+  }
+
+  /* Send stays a circle, in the middle of the bar's end. */
   .ag-send {
     width: 36px;
     height: 36px;
     min-height: 0;
+    margin-bottom: 4px;
+  }
+
+  .ag-send::after {
+    position: absolute;
+    inset: -4px;
+    content: "";
+  }
+
+  .ag-bar .ag-attach {
+    width: 44px;
+    height: 44px;
+    margin: 0 0 0 -8px;
   }
 
   .shell[data-sidebar="pill"] .ag-root[data-corner="true"] .ag-foot,
