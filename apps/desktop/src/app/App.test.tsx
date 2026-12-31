@@ -195,7 +195,7 @@ describe("App shell", () => {
 
     const strip = within(screen.getByRole("tablist"));
     expect(strip.getByRole("tab", { name: /Terminal/ })).toHaveAttribute("aria-selected", "true");
-    expect(strip.getByRole("tab", { name: /Agent|claude/ })).toHaveAttribute(
+    expect(strip.getByRole("tab", { name: /Agent|claude/i })).toHaveAttribute(
       "aria-selected",
       "false",
     );
@@ -206,7 +206,7 @@ describe("App shell", () => {
 
     // The agent's view stayed mounted behind it, and comes back on a click.
     const agentView = container.querySelector('.st-view[data-kind="agent"]');
-    await userEvent.click(strip.getByRole("tab", { name: /Agent|claude/ }));
+    await userEvent.click(strip.getByRole("tab", { name: /Agent|claude/i }));
     expect(container.querySelector('.st-view[data-kind="agent"]')).toBe(agentView);
     expect(agentView).toHaveClass("st-on");
     expect(container.querySelector(".shell")).toHaveAttribute("data-tray", "shown");

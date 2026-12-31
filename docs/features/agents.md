@@ -379,8 +379,61 @@ providers keep working.
 
 ## UI
 
-The panel (`apps/desktop/src/features/agents/`; for now the body of the
-"agent" tab, see [../ui-shell.md](../ui-shell.md)) shows:
+### The agent tab
+
+One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
+`tab.tsx`, see [../ui-shell.md](../ui-shell.md)).
+
+- **Which workspace**: the tab's `ws`, else the selected workspace. A tab
+  that follows the selection shows each workspace's own chat.
+- **Which chat**: `tab.ref` holds the chat's id, so the chat survives moving
+  or splitting the tab and a reload. If the tab has no chat for its worktree
+  (nothing bound, the daemon forgot it, or the tab moved to another
+  workspace), it takes the newest chat of that worktree that no other agent
+  tab shows; with none, it is an empty chat. No error is shown for a chat the
+  daemon no longer has.
+- **Empty chat**: only the 44px "Ask anything" text bar. Enter sends,
+  Shift+Enter is a new line, and the bar grows with its text (to 160px). The
+  first message is `POST /chats` with the prompt; later ones `POST
+  /messages`. While a turn runs the send button is Stop (`/interrupt`) and
+  Enter does nothing. A message sent after the agent's process has gone
+  (`running: false`) starts a new chat with the same provider.
+- **Transcript**: user bubbles, the agent's text as modest markdown
+  (paragraphs, headings, lists, code, bold, italic, `http(s)` links; built as
+  elements, never as HTML), one row per tool call worded from `kind` and
+  `status` ("Read lib/auth.ts", "Running npm test", "Edited lib/auth.ts +9
+  −4"), sub-agents by name with their calls indented, "Done 1m 12s" /
+  "Stopped" / the error at the end of a turn. It follows the end unless the
+  reader has scrolled more than 48px up; sending brings the end back.
+- **Approval**: a `permission` item that is `pending` is a card,
+  "<Harness> wants to run a command" with the target, Deny and Allow
+  (`POST /permissions/{request_id}`). Once answered, anywhere, it collapses
+  to "Allowed" / "Denied" / "Not answered" and the target. There is no
+  "always allow": the API has none.
+- **Harness**: with no tab strip it is a tab on the text bar's top-left; with
+  one it is the tab's label and a menu button beside it. The menu lists
+  `GET /providers` (asked again each time it opens), marks "Not installed"
+  (cannot be picked) and "Signed out". Picking one for an empty chat changes
+  its harness; for a tab that has a chat it starts a new empty chat (the old
+  one stays on the daemon); it is disabled while a turn runs. The last pick
+  is the default of the next empty chat (`localStorage["agents.harness"]`),
+  else the first installed provider with `chat: true`.
+- **A provider without a chat** (`chat: false`): the tab shows that
+  provider's running terminal session in the worktree (`GET /sessions`,
+  `TerminalEmbed`), or "Start <name>" (`POST /sessions`) and, when signed
+  out, "Sign in". There is no text bar.
+- **Status pills**: `StatusPills` (features/statusline) on the text bar's
+  line, given the worktree and, once there is a chat, its id, model and cost.
+  Context and plan usage are not known to the chat API and are not passed.
+
+`agentData.ts` holds what the tabs share (providers, the chat list from
+`watchChats`, terminal sessions, each tab's picked harness, the open menu),
+with one set of watchers for all tabs.
+
+### Settings: Terminal agents
+
+The older panel for agents that run in terminals (`AgentsPanel.tsx`; also the
+`?view=agents` pop-out) shows:
 
 - **New agent**: pick an installed provider, optionally type a prompt, and it
   starts in the active worktree (`useShell().activeWorktree`). Disabled, with
