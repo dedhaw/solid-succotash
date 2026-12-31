@@ -2115,7 +2115,8 @@ What a Codex chat does and does not do (`chat/codex.rs`,
 What an Antigravity chat does and does not do (`chat/acp/`,
 [ADR-020](../adr/020-antigravity-chats-through-acp.md)), checked with `agy`
 1.6.7 through a daemon and with lines it wrote. The model was a stand-in and
-the home empty: nothing was tried with a real model or a Google sign-in.
+the home empty: nothing but the usage limits was tried with a Google sign-in,
+and nothing with a real model.
 
 - **Its modes are Ask, Accept edits and Plan.** agy has none that acts by
   itself. It asks before it runs a command in each, and before it changes a file
@@ -2162,6 +2163,11 @@ the home empty: nothing was tried with a real model or a Google sign-in.
   ends the same way, after a text that says so, and has no notice.
 - **Its list of steps** (`update_steps`) is a plan like those of the others,
   with skipped and failed steps marked.
+- **An error of the model's service fails the turn.** agy says it as a text
+  ("⚠ agent executor error: …") and ends the turn as if all was well. The daemon
+  takes a text that begins so for the error if nothing of the model's comes
+  after it: after what the model writes, agy counts the tokens. A refused
+  request (429) is tried again by agy for some minutes first.
 - Pictures and the context meter work. Not there: cost, forking and rewinding.
 
 ### Adding a provider
