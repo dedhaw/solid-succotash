@@ -139,6 +139,7 @@ fn cannot_start(app: &tauri::AppHandle, error: &str) {
 fn shut_down_embedded_daemon(app: &tauri::AppHandle) {
     if let Some(core) = app.try_state::<EmbeddedCore>() {
         tauri::async_runtime::block_on(core.quit());
+        tracing::info!("embedded daemon shut down");
     }
 }
 
@@ -257,6 +258,7 @@ pub fn run() {
                 app.manage(info);
                 app.manage(core);
                 features::windows::focus_first_page(app.handle());
+                features::updates::on_launch(app.handle());
             }
             #[cfg(mobile)]
             let _ = app;
@@ -267,20 +269,29 @@ pub fn run() {
             features::browser::browser_cmd,
             features::native::native_cmd,
             features::secrets::secrets_cmd,
+            features::updates::updates_cmd,
             features::windows::windows_cmd,
         ]);
-    // The dialog plugin is used from Rust only (`features::native`): the UI is
-    // granted no dialog permission.
+    // The dialog and updater plugins are used from Rust only
+    // (`features::native`, `features::updates`): the UI is granted no
+    // permission of theirs.
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(features::updates::plugin())
         .on_window_event(handle_window_event);
 
+    #[cfg_attr(mobile, allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    #[cfg(desktop)]
+    features::updates::configure(&mut context);
+
     builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Workspace")
         // Quit (Cmd+Q, the app menu) is not intercepted: it ends the process,
-        // and the embedded daemon with it. The daemon is told just before.
+        // and the embedded daemon with it. The daemon is told just before. The
+        // restart after an update ends the process the same way.
         .run(|app, event| {
             #[cfg(desktop)]
             if matches!(event, tauri::RunEvent::Exit) {

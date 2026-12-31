@@ -7,4 +7,5 @@
 pub mod browser;
 pub mod native;
 pub mod secrets;
+pub mod updates;
 pub mod windows;

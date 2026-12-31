@@ -107,7 +107,7 @@ fmt-check:
     cargo fmt --all -- --check
 
 # Everything CI runs anywhere: slow tests and the app shells too
-check-all: ci-guard fmt-check lint typecheck test-all test-desktop test-mobile
+check-all: ci-guard version-check fmt-check lint typecheck test-all test-desktop test-mobile
 
 # Fail if CI runs a command no make check runs, or Rust code starts a program by itself
 ci-guard:
@@ -115,7 +115,7 @@ ci-guard:
     @scripts/starts-guard.sh
 
 # Everything CI runs on a pull request
-check: ci-guard fmt-check lint typecheck test build-web
+check: ci-guard version-check fmt-check lint typecheck test build-web
 
 # BDD: user journeys in a real browser against a real daemon, one microVM per
 # scenario. Not part of `check`: it needs shuru. See tests/bdd/README.md.
@@ -135,6 +135,24 @@ bdd-publish:
 # Build the Mac app into target/release/bundle
 build:
     npm run tauri build
+
+# Releases of the Mac app. The runbook is docs/features/updates.md.
+
+# Fail if the places that hold the app's version disagree
+version-check:
+    @scripts/version.sh check
+
+# Build the Mac installer (.dmg) and the update files into target/release-artifacts
+release:
+    scripts/release.sh
+
+# Tag the version and publish the built release on GitHub (just release-publish --dry-run to only show what it would do)
+release-publish *args:
+    scripts/release-publish.sh {{args}}
+
+# Set the app's version everywhere (just release-bump 0.0.1)
+release-bump version:
+    scripts/version.sh set {{version}}
 
 # Mobile. The phone app runs no daemon: it connects to one on your Mac or
 # server over your VPN. Setup and known gaps: docs/features/mobile.md.
