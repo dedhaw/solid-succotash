@@ -2,6 +2,8 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
 import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import { EditorView } from "@codemirror/view";
+import { tagHighlighter } from "@lezer/highlight";
+import "./code.css";
 
 /** The wash behind the line the caret is on, and its line number. */
 const CURRENT_LINE = "rgba(241, 236, 227, 0.045)";
@@ -129,27 +131,37 @@ const chrome = EditorView.theme({
 
 /**
  * One Dark decides which syntax tags get which of its ten colours; each of
- * those colours is swapped for the prototype's colour for the same role.
+ * those colours stands for a role, which has our own colour (`code.css`).
  */
-const colourFor: Record<string, string> = {
-  "#e5c07b": "#7fb7c9", // types, classes
-  "#e06c75": "#7fb7c9", // names, tags, properties
-  "#56b6c2": "#918979", // operators, escapes
-  "#61afef": "#ecdcbd", // functions, labels
-  "#98c379": "#a9c08f", // strings
-  "#d19a66": "#d0a868", // numbers, constants
-  "#c678dd": "#ffb3c1", // keywords
-  "#7d8799": "#6f685c", // comments
-  "#abb2bf": "var(--text-soft)",
-  "#ffffff": "var(--danger)", // invalid
+const roleOf: Record<string, string> = {
+  "#e5c07b": "type", // types, classes, numbers
+  "#e06c75": "name", // names, tags, properties
+  "#56b6c2": "operator", // operators, escapes
+  "#61afef": "function", // functions, labels
+  "#98c379": "string",
+  "#d19a66": "constant", // constants, booleans
+  "#c678dd": "keyword",
+  "#7d8799": "comment",
+  "#abb2bf": "text", // a name where it is defined
 };
 
+const specs = oneDarkHighlightStyle.specs.map((spec) => {
+  const colour = spec.color ? String(spec.color).toLowerCase() : null;
+  return { spec, colour, role: colour ? roleOf[colour] : undefined };
+});
+
 const highlight = HighlightStyle.define(
-  oneDarkHighlightStyle.specs.map((spec) =>
-    spec.color
-      ? { ...spec, color: colourFor[String(spec.color).toLowerCase()] ?? "var(--text-soft)" }
-      : spec,
-  ),
+  specs.map(({ spec, colour, role }) => {
+    if (!colour) return spec;
+    // White is One Dark's for what is not valid.
+    const plain = colour === "#ffffff" ? "var(--danger)" : "var(--text-soft)";
+    return { ...spec, color: role ? `var(--code-${role})` : plain };
+  }),
+);
+
+/** The same colours as classes (`code-keyword`, …), for code shown outside the editor. */
+export const codeHighlighter = tagHighlighter(
+  specs.flatMap(({ spec, role }) => (role ? [{ tag: spec.tag, class: `code-${role}` }] : [])),
 );
 
 export const workspaceTheme: Extension = [chrome, syntaxHighlighting(highlight)];

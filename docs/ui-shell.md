@@ -795,7 +795,8 @@ staggered rise.
   is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
   for a terminal, `openTab(kind, { fresh: true })` for the others. Agents are
   not listed here: they are in the Environment tray's Agents tab, with their
-  "New agent" button. Only a narrow screen, which has no tray, has an
+  "New agent" button. Only a narrow screen, where the tray is
+  a menu over the stage, has an
   **Agents** list too, above Terminals (`useNarrow()`; its `+` is
   `newAgentTab()`).
   The row of the tab in front in the focused pane is lit (`.sb-active`,
@@ -899,15 +900,31 @@ Prefix `at-`, styles in `features/attention/attention.css` (not in
   Environment tray's Agents tab stay consistent with the bell by reading the
   same sessions (`watchChat` / `watchChats`, or `useAttention`), never a copy
   of their own.
-- `AttentionList.tsx`: the popover's rows. A row names the workspace the chat
+- `AttentionList.tsx`: the popover's rows. A row has the whole command, over as
+  many lines as it takes, because it can be allowed there. Where it cannot show
+  all that is asked (`showsWhole`, `features/agents/whole.ts`: a long command, a
+  file's new text, a tool's input, empty lines, a character that does not show),
+  it says so and has "Go to workspace" in place of Allow. It names the workspace the chat
   belongs in (`item.home`, the store's `homeOf`). `goToAgent(item)` shows the
   chat that asked: the workspace of the tab that already has it, else the
   draft it was started in, else its home (opening its repository if needed),
   and there `showAgentTab` brings that chat's tab to the front. A home that is
   gone, or is not a workspace (`isWorkspace`), gets the toast "That workspace
   is gone." and nothing is opened.
-- `Bell.tsx`: the button, badge and popover; command `attention.show` ("Show
-  what needs your attention").
+- `Bell.tsx`: the button, badge and popover; commands `attention.show` ("Show
+  what needs your attention") and `attention.next` (`Mod+Shift+J`, "Go to the
+  next agent that needs you"). The number is of agents that wait; with none
+  waiting, a small dot says that something finished.
+- `next.ts`: `goToNextAgent()`: the chats that wait, oldest request first, then
+  the unseen ones (`finishedItems`), in every open repository. It keeps what
+  was visited, so the round goes on when a chat leaves the list because it was
+  looked at, and a new request comes first.
+- `seen.ts`: takes the mark off a finished chat (`ChatSession.unseen`) once it
+  is looked at: its tab in front in its pane, Settings closed, the window in
+  front, and a pointer or key used in the last minute (or as soon as one is).
+  The mark is a green dot on the tab, the sidebar's rows and the Environment
+  tray's agents (`data-unseen`), and a section of its own in the bell's list,
+  where "Clear" takes them all off.
 
 The system notification goes through the notifications feature's
 `showNative` in the one window where `announcesNatively()` is true, so it is
@@ -963,7 +980,8 @@ too, and mounts `useEnvFeed(shown)`.
   "Needs you" / "Failed"), each with its sub-agents beneath (a button each:
   it shows the agent's tab and that sub-agent in it, `showSubagent`,
   docs/features/agents.md "A sub-agent's view") and, while it
-  waits, what it asks for with Allow / Deny (`answerPermission`); then agents
+  waits, what it asks for with Allow / Deny (`answerPermission`), or "Show in
+  chat" in place of Allow by the bell's rule (`showsWhole`); then agents
   run in a terminal as plain rows. A click shows the agent tab whose `ref` is
   the session id, else the workspace's agent tab, else opens one. `AgentsBadge`
   counts the agents working or waiting.
@@ -1217,7 +1235,9 @@ docs/features/commands.md.
   Settings; going to an agent from it closes Settings. `Mod+O` closes Settings
   when there is no folder dialog, because the path is typed behind it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
-  Environment tray is hidden, panes keep their tab strips.
+  Environment tray is always the menu, as wide as the screen, and its button is
+  an icon; it closes when something chosen in it comes to the front
+  (`useTrayGivesWay`). Panes keep their tab strips.
 - The Environment tray goes over the right side of a full agent view, a single
   pane with an agent in front (`data-tray="shown"`: the view keeps clear of
   it). The top bar's **Environment** button, left of the bell, or
@@ -1227,7 +1247,9 @@ docs/features/commands.md.
   a browser, a drawing, split panes) the tray is a menu
   (`data-tray-place="menu"`): the same button drops it down over the panes (`data-tray="menu"`), as does
   `Mod+Alt+B` or `Mod+Shift+E` / `G`. Everything in it can be clicked while it
-  is open; Escape, a press outside it, or the button closes it. It starts
+  is open; Escape, a press outside it, or the button closes it, and so does
+  opening something from it (a file, the review, an agent), which it would
+  cover (`app/shell/leaveTrayMenu.ts`). It starts
   closed and is not remembered (`trayMenuOpen`, read through `useTray()`).
 - Between the two the tray flies (`app/shell/trayFlight.ts`, run by
   `EnvTray`): an open tray shrinks up into the Environment button, which

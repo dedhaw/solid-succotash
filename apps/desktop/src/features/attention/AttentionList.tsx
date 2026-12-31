@@ -1,6 +1,7 @@
 /**
  * The list behind the bell: one row per request waiting for a person, with
- * Allow and Deny. A row whose request was answered (here or anywhere else)
+ * Allow and Deny. Where the row cannot show all that is asked it leads to the
+ * chat instead of Allow. A row whose request was answered (here or anywhere else)
  * collapses away.
  */
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
@@ -17,8 +18,9 @@ import {
   workspaceOfPath,
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
+import { reveal } from "../../lib/unseen";
 import { AgentLogo } from "../agents/AgentLogo";
-import { answerPermission, type PermissionDecision } from "../agents/chat";
+import { answerPermission, markChatSeen, type PermissionDecision } from "../agents/chat";
 import { showAgentTab } from "../agents/show";
 import { type AttentionItem, ago, harnessName, useAttention, wants } from "./store";
 
@@ -174,7 +176,7 @@ function Row({
       data-session={item.sessionId}
     >
       <button type="button" className="at-body" title="Go to workspace" onClick={onGo}>
-        <span className="at-dot" aria-hidden="true" />
+        <span className="at-dot" data-finished={item.finished} aria-hidden="true" />
         <AgentLogo name={harness} />
         <span className="at-text">
           <span className="at-title">{item.title || `${harness} needs you`}</span>
@@ -183,7 +185,9 @@ function Row({
             {item.target ? (
               <>
                 {" "}
-                <span className="at-target ws-mono">{item.target}</span>
+                <span className="at-target ws-mono" data-partial={item.partial}>
+                  {reveal(item.target)}
+                </span>
               </>
             ) : null}
           </span>
@@ -194,14 +198,23 @@ function Row({
       </button>
       {item.requestId !== null ? (
         <div className="at-actions">
-          <button
-            type="button"
-            className="ws-btn ws-btn-primary"
-            disabled={busy}
-            onClick={() => void answer("allow")}
-          >
-            Allow
-          </button>
+          {item.partial ? (
+            <>
+              <span className="at-more">There is more to it. Read it all before you allow it.</span>
+              <button type="button" className="ws-btn ws-btn-primary" onClick={onGo}>
+                Go to workspace
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="ws-btn ws-btn-primary"
+              disabled={busy}
+              onClick={() => void answer("allow")}
+            >
+              Allow
+            </button>
+          )}
           <button
             type="button"
             className="ws-btn"
@@ -257,7 +270,13 @@ export function AttentionRows({ items, open, onGo, onAnswered }: ListProps) {
   );
 }
 
-export function AttentionList(props: ListProps) {
+export function AttentionList({
+  finished = [],
+  ...props
+}: ListProps & {
+  /** Chats that finished and nobody has looked at (`finishedItems`). */
+  finished?: AttentionItem[];
+}) {
   const count = props.items.length;
   return (
     <>
@@ -268,8 +287,28 @@ export function AttentionList(props: ListProps) {
         </div>
       ) : null}
       <AttentionRows {...props} />
-      {count > 0 ? (
-        <div className="at-foot">Agents that are working or done don't show up here.</div>
+      {finished.length > 0 ? (
+        <div className="at-head">
+          <span className="at-heading">Finished, not looked at yet</span>
+          <button
+            type="button"
+            className="ws-btn"
+            onClick={() => {
+              props.onAnswered();
+              for (const item of finished) {
+                markChatSeen(item.sessionId).catch(() => toast("Could not mark that agent."));
+              }
+            }}
+          >
+            Clear
+          </button>
+        </div>
+      ) : null}
+      <AttentionRows {...props} items={finished} />
+      {count > 0 || finished.length > 0 ? (
+        <div className="at-foot">
+          Agents that are working, or done and looked at, don't show up here.
+        </div>
       ) : (
         <div className="at-empty">Nothing needs you</div>
       )}

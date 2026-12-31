@@ -82,7 +82,8 @@ export function AgentName({
   return (
     <>
       <span className="st-tab-icon">
-        <span className="st-dot" data-status={status} />
+        <span className="st-dot" data-status={status} data-unseen={chat?.unseen || undefined} />
+        {chat?.unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
       </span>
       <AgentLogo name={name} />
       {/* A name the user typed wins over the harness's. */}
