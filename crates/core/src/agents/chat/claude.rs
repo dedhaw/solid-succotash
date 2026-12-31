@@ -54,6 +54,16 @@
 //!   (Checked with a stand-in API that noted each request's
 //!   `output_config.effort`. `--resume` does not bring the level back.)
 //!
+//! - `init` names the MCP servers (`mcp_servers`: `name`, `status`). A
+//!   `control_request` with subtype `mcp_status` is answered with
+//!   `mcpServers`, each with `status` (`connected`, `pending` while it
+//!   connects, `failed`, `needs-auth`, `disabled`), `error`, `scope`, `tools`
+//!   and its whole `config`, credentials included: see [`super::mcp`].
+//!   `mcp_reconnect` with `serverName` answers once the server is connected,
+//!   or with an `error` when it is not (after 30 seconds at the latest).
+//!   `mcp_toggle` is not used: it saves the choice in `~/.claude.json` for
+//!   every later chat in the directory. (All seen with servers made for it.)
+//!
 //! - A tool's result is a `user` line with a `tool_result` block and, for
 //!   the agent's own calls, a `tool_use_result` beside it: `stdout` and
 //!   `stderr` for `Bash`, `structuredPatch` for `Edit`, `type: "create"` and
@@ -117,7 +127,7 @@ use workspace_protocol::agents::{
 };
 
 use super::super::models::is_effort_level;
-use super::{ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
+use super::{mcp, ChatAdapter, ChatCodec, ImageData, SubagentProgress, ToolCall, Update};
 
 /// Longest tool target kept, in characters. A command can be a whole script.
 const MAX_TARGET_CHARS: usize = 2000;
@@ -325,6 +335,9 @@ pub struct ClaudeCodec {
     effort_requests: u64,
     /// Which level is in use has been asked for.
     effort_asked: bool,
+    mcp_requests: u64,
+    /// The last `init` line named MCP servers.
+    has_mcp: bool,
     /// The level of each change of effort not yet answered, by request id.
     effort_changes: HashMap<String, Option<String>>,
     /// The session's total cost as of the last `result` line.
@@ -364,6 +377,8 @@ impl ClaudeCodec {
             context_requests: 0,
             effort_requests: 0,
             effort_asked: false,
+            mcp_requests: 0,
+            has_mcp: false,
             effort_changes: HashMap::new(),
             last_total_cost: None,
         }
@@ -471,6 +486,18 @@ impl ClaudeCodec {
             }
             return;
         }
+        if request_id.starts_with("mcp-status-") {
+            if let Some(servers) = mcp::servers(&response["response"]) {
+                self.has_mcp = !servers.is_empty();
+                updates.push(Update::Mcp(servers));
+            }
+            return;
+        }
+        if request_id.starts_with("mcp-reconnect-") {
+            // Whether it worked is in the list.
+            updates.push(Update::Send(self.mcp_status()));
+            return;
+        }
         if request_id.starts_with("effort-in-use-") {
             // Only this one word is read: the rest is the user's settings.
             if !refused {
@@ -511,6 +538,17 @@ impl ClaudeCodec {
                 updates.push(Update::Model(now.to_string()));
             }
         }
+    }
+
+    /// The request for the state of the MCP servers.
+    fn mcp_status(&mut self) -> String {
+        self.mcp_requests += 1;
+        json!({
+            "type": "control_request",
+            "request_id": format!("mcp-status-{}", self.mcp_requests),
+            "request": { "subtype": "mcp_status" },
+        })
+        .to_string()
     }
 
     /// Asks which effort level is in use now.
@@ -1008,6 +1046,14 @@ impl ClaudeCodec {
                     updates.push(Update::Model(model.to_string()));
                 }
                 self.note_mode(message, updates);
+                if let Some(servers) = message["mcp_servers"].as_array() {
+                    if !servers.is_empty() {
+                        updates.push(Update::Send(self.mcp_status()));
+                    } else if self.has_mcp {
+                        updates.push(Update::Mcp(Vec::new()));
+                    }
+                    self.has_mcp = !servers.is_empty();
+                }
             }
             Some("status") => {
                 self.note_mode(message, updates);
@@ -1304,6 +1350,9 @@ impl ClaudeCodec {
             })
             .to_string(),
         ));
+        if self.has_mcp {
+            updates.push(Update::Send(self.mcp_status()));
+        }
     }
 
     /// The account's usage limits from a `rate_limit_event` line. Only the
@@ -1386,7 +1435,7 @@ fn block_text(content: &Value) -> Option<String> {
 
 /// A name from the CLI as it may be shown in a sentence: letters, digits,
 /// `_` and `-` only, and not long.
-fn plain_name(name: &str) -> String {
+pub(super) fn plain_name(name: &str) -> String {
     name.chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
         .take(MAX_FOREIGN_NAME_CHARS)
@@ -1609,6 +1658,21 @@ impl ChatCodec for ClaudeCodec {
                 "type": "control_request",
                 "request_id": request_id,
                 "request": request,
+            })
+            .to_string(),
+        )
+    }
+
+    fn mcp(&mut self, reconnect: Option<&str>) -> Option<String> {
+        let Some(server) = reconnect else {
+            return Some(self.mcp_status());
+        };
+        self.mcp_requests += 1;
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": format!("mcp-reconnect-{}", self.mcp_requests),
+                "request": { "subtype": "mcp_reconnect", "serverName": server },
             })
             .to_string(),
         )

@@ -68,10 +68,12 @@ import {
   DEFAULT_CHAT_MODE,
   dismissQuestion,
   interruptChat,
+  type McpServer,
   nextChatMode,
   type PermissionDecision,
   type PermissionItem,
   providerSupportsChat,
+  refreshMcp,
   removeChat,
   renameChat,
   sendChatMessage,
@@ -114,6 +116,7 @@ import { canRewindTo, copyChat, rewindPoints } from "./fork";
 
 import { cleanTitle, midTurn, retryItem, TITLE_MAX } from "./history";
 import { LimitNote } from "./LimitNote";
+import { McpList, McpNote } from "./McpList";
 import { MENTION_ROWS, MentionMenu, useWorktreeFiles } from "./MentionMenu";
 import { ModelMenu } from "./ModelMenu";
 import {
@@ -142,6 +145,8 @@ import "./agent.css";
 
 /** Changes the focused chat's mode. Shift+Tab does too, in the text bar. */
 const MODE_SHORTCUT = "Mod+Shift+M";
+
+const NO_SERVERS: readonly McpServer[] = [];
 
 /** The text bar grows with its text up to this height, then scrolls. */
 const INPUT_MAX_PX = 160;
@@ -685,14 +690,21 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const argument = chatMode ? choiceQuery(text) : null;
   const choiceWanted = argument !== null && focus && slashClosed !== text;
   const listed = useChatCommands(providerId, worktree, slashWanted || choiceWanted);
+  // The chat's MCP servers. None: neither the list nor its command.
+  const servers = session?.mcp_servers ?? NO_SERVERS;
+  const noServers = !alive || servers.length === 0;
+  /** The chat whose list of servers is open over the text bar. */
+  const [mcpOf, setMcpOf] = useState<string | null>(null);
+  const mcpOpen = mcpOf !== null && mcpOf === session?.id && !noServers;
   const noEffort = levels.length === 0;
   const commands = useMemo(
     () =>
       slashCommands(listed, [
         ...(noEffort ? (["effort"] as const) : []),
+        ...(noServers ? (["mcp"] as const) : []),
         ...(canFork ? [] : (["fork", "rewind"] as const)),
       ]),
-    [listed, noEffort, canFork],
+    [listed, noEffort, canFork, noServers],
   );
   const matches = useMemo(
     () => (slashWanted ? matchCommands(commands, slash ?? "") : []),
@@ -791,6 +803,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     mentioned !== undefined ||
     Boolean(hinted?.argument_hint) ||
     chatList !== null ||
+    mcpOpen ||
     rewinding;
   useLayoutEffect(() => {
     const node = bar.current;
@@ -1097,9 +1110,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     leaveChat();
   };
 
+  /** Opens the list of the chat's MCP servers over the text bar. */
+  const showServers = () => {
+    setChatList(null);
+    setRewinding(false);
+    if (session) setMcpOf(session.id);
+  };
+  const lookAtServers = (reconnect?: string) => {
+    if (!session) return;
+    refreshMcp(session.id, reconnect)
+      .then(noteChat)
+      .catch((cause: unknown) => setError(message(cause)));
+  };
+
   /** Opens the chat history over the text bar, its filter starting with `filter`. */
-  const showHistory = (filter = "") =>
+  const showHistory = (filter = "") => {
+    setMcpOf(null);
     setChatList((open) => ({ filter, count: (open?.count ?? 0) + 1 }));
+  };
 
   /**
    * The history is closed, and typing goes on in the text bar; not after a
@@ -1221,7 +1249,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       noCopy("rewind") ??
       (busy ? "The agent is still working. Stop it first (Escape), then rewind." : null);
     setError(why);
-    if (why === null) setRewinding(true);
+    if (why !== null) return;
+    setMcpOf(null);
+    setRewinding(true);
   };
 
   /** Gives a chat another title. The daemon's `session` event says so everywhere. */
@@ -1380,6 +1410,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
         else if ((model?.id ?? null) !== modelId) pickModel(section, model);
         return true;
       }
+      case "mcp":
+        // With words after it (`/mcp enable x`), or without servers: the agent's.
+        if (noServers || args !== "") return false;
+        showServers();
+        return true;
       case "effort": {
         const wanted = args.toLowerCase();
         // What is not a level of this model is the agent's to take.
@@ -1558,6 +1593,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       keywords: ["resume", "chats", "sessions", "earlier", "previous", "switch", "delete", "open"],
       enabled: focused && visible && chatMode && worktree !== null,
       run: () => showHistory(),
+    },
+    {
+      id: "agents.mcp",
+      title: "Show MCP servers",
+      group: "Agents",
+      keywords: ["tools", "connect", "reconnect", "failed", "plugins"],
+      enabled: focused && visible && chatMode && !noServers,
+      run: showServers,
     },
     {
       id: "agents.rename",
@@ -2099,6 +2142,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onDone={focusInput}
               />
             ) : null}
+            {chatMode && !noServers ? <McpNote servers={servers} onOpen={showServers} /> : null}
             {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {chatMode ? <ContextNote context={session?.context} /> : null}
             {worktree && chatMode ? (
@@ -2145,6 +2189,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onRename={rename}
                 onRemove={deleteChat}
                 onClose={closeHistory}
+              />
+            ) : mcpOpen ? (
+              <McpList
+                servers={servers}
+                onRefresh={lookAtServers}
+                onClose={(away) => {
+                  setMcpOf(null);
+                  if (!away) focusInput();
+                }}
               />
             ) : rewinding ? (
               <RewindList

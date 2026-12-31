@@ -21,6 +21,7 @@
 pub mod claude;
 mod fork;
 mod images;
+mod mcp;
 mod store;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,7 +36,7 @@ use tokio::sync::{mpsc, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatImageRef,
     ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatRemoved, ChatSession,
-    ChatStatus, ChatTranscript, ContextUsage, DiffHunk, NoticeLevel, PendingPermission,
+    ChatStatus, ChatTranscript, ContextUsage, DiffHunk, McpServer, NoticeLevel, PendingPermission,
     PendingQuestion, PermissionDecision, PermissionDetail, PermissionStatus, PermissionSuggestion,
     QuestionAnswer, QuestionStatus, RateLimit, StartChat, SubagentSummary, ToolKind, ToolStatus,
 };
@@ -118,6 +119,8 @@ pub enum Update {
     },
     /// The effort level the agent says it works at. `None`: its model has none.
     EffortInUse(Option<String>),
+    /// The agent's MCP servers and how they are.
+    Mcp(Vec<McpServer>),
     /// The mode the agent says it is in now.
     Mode(ChatMode),
     /// The provider's own id for this conversation: what
@@ -362,6 +365,11 @@ pub trait ChatCodec: Send {
     /// The line that changes the effort level of the running agent (`None`:
     /// back to its default), if the provider can change it while it runs.
     fn set_effort(&mut self, _effort: Option<&str>) -> Option<String> {
+        None
+    }
+    /// The line that asks how the agent's MCP servers are, or that has it
+    /// connect to one of them again and then say so.
+    fn mcp(&mut self, _reconnect: Option<&str>) -> Option<String> {
         None
     }
     /// The line that answers a permission request. `None` if the request is
@@ -1028,6 +1036,7 @@ impl Service {
                     can_fork: can_fork(adapter.as_ref()),
                     rewindable_from: None,
                     forked_from: None,
+                    mcp_servers: Vec::new(),
                 },
                 published: None,
                 items: Vec::new(),
@@ -1311,6 +1320,39 @@ impl Service {
         state.write(line);
         state.effort_ends_with = effort_ends.then(|| model.clone());
         state.session.requested_model = model;
+        state.publish_session();
+        Ok(state.session.clone())
+    }
+
+    /// Asks a running agent how its MCP servers are, after connecting to
+    /// `reconnect` again if one is named. The answer comes as a `session`
+    /// event.
+    pub fn mcp(&self, id: &str, reconnect: Option<&str>) -> Result<ChatSession> {
+        let entry = self.entry(id)?;
+        let mut state = entry.state.lock().unwrap();
+        if !state.session.running || state.stdin.is_none() {
+            return Err(Error::Invalid(
+                "the agent is not running: it has no MCP servers now".into(),
+            ));
+        }
+        if let Some(name) = reconnect {
+            let servers = &mut state.session.mcp_servers;
+            let Some(server) = servers.iter_mut().find(|server| server.name == name) else {
+                return Err(Error::Invalid(format!(
+                    "this chat has no MCP server \"{name}\""
+                )));
+            };
+            server.status = "connecting".into();
+            server.error = None;
+            server.tools = None;
+        }
+        let Some(line) = state.codec.mcp(reconnect) else {
+            return Err(Error::Invalid(format!(
+                "{} does not tell about its MCP servers",
+                state.provider_name
+            )));
+        };
+        state.write(line);
         state.publish_session();
         Ok(state.session.clone())
     }
@@ -2232,6 +2274,7 @@ impl State {
                     self.session.effort = self.settled_effort.clone();
                 }
             }
+            Update::Mcp(servers) => self.session.mcp_servers = servers,
             Update::EffortInUse(effort) => self.session.effort_in_use = effort,
             Update::Commands(commands) => {
                 self.commands
@@ -2867,6 +2910,7 @@ impl State {
     fn finish(&mut self, exit_code: Option<i32>, launcher: &Launcher) {
         self.stdin = None;
         self.session.running = false;
+        self.session.mcp_servers.clear();
         // Ended by the user, what was running was stopped; else it failed.
         self.settle(
             if self.stopping {
@@ -2996,6 +3040,8 @@ fn restore(
     let asked = next_item > 1;
     let settled_model = saved.session.requested_model.clone();
     let settled_effort = saved.session.effort.clone();
+    // They were of a process that is gone.
+    saved.session.mcp_servers.clear();
     let mut lineage = saved.lineage;
     if !asked && lineage.start.is_none() {
         // Nothing was said in it: whatever saved it, this is where it is.

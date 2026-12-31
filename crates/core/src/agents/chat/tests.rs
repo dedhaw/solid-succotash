@@ -23,6 +23,7 @@ use crate::agents::{Service, FAN_OUT_WINDOW_MS};
 use crate::{Context, Error, EventBus};
 
 mod effort;
+mod mcp;
 
 struct Harness {
     agents: Service,

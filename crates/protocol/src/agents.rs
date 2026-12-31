@@ -831,6 +831,11 @@ pub struct ChatSession {
     /// is known. Absent until it has said so, or when the model has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_in_use: Option<String>,
+    /// The MCP servers of the running agent, as of the start or end of the
+    /// last turn or the last `POST /api/agents/chats/{id}/mcp`. Empty when it
+    /// has none, and once it has ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServer>,
     /// True if the provider can copy a conversation, so that this chat can
     /// be forked: `POST /api/agents/chats/{id}/fork`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -864,6 +869,33 @@ pub struct ForkChat {
     /// chat, or while a turn runs all that came before that turn.
     #[serde(default)]
     pub before_item: Option<String>,
+}
+
+/// An MCP server of a chat. Its command, URL, headers and environment are
+/// never told: they can hold credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    /// `connected`, `connecting`, `failed`, `needs_sign_in` or `off`; any
+    /// other word is the provider's own.
+    pub status: String,
+    /// Where it is set up, in the provider's word (`project`, `user`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// How many tools it has. Absent unless it is connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<u32>,
+    /// Why it failed: one short line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Body of `POST /api/agents/chats/{id}/mcp`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshMcp {
+    /// Name of a server to connect to again first. Omit to only look again.
+    #[serde(default)]
+    pub reconnect: Option<String>,
 }
 
 /// Response of `GET /api/agents/chats/{id}`: the session and its transcript so

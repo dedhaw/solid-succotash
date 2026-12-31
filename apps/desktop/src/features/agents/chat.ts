@@ -468,6 +468,8 @@ export interface ChatSession {
   rewindable_from?: string;
   /** The chat this one is a copy of. */
   forked_from?: ChatForkedFrom;
+  /** The MCP servers of the running agent. Missing: it has none, or has ended. */
+  mcp_servers?: McpServer[];
 }
 
 /** Where a chat was copied from. The source may be gone since. */
@@ -641,6 +643,31 @@ export function setChatModel(id: string, model: string | null): Promise<ChatSess
  */
 export function setChatEffort(id: string, effort: string | null): Promise<ChatSession> {
   return api<ChatSession>(`${chatPath(id)}/effort`, { method: "POST", body: { effort } });
+}
+
+/** An MCP server of a chat: how it is, and nothing of how it is set up. */
+export interface McpServer {
+  name: string;
+  /**
+   * `connected`, `connecting`, `failed`, `needs_sign_in` or `off`; any other
+   * word is the provider's own.
+   */
+  status: string;
+  /** Where it is set up, in the provider's word (`project`, `user`). */
+  scope?: string;
+  /** Missing unless it is connected. */
+  tools?: number;
+  /** Why it failed. */
+  error?: string;
+}
+
+/**
+ * Has the running agent look at its MCP servers again, after connecting to
+ * `reconnect` again if one is named. What it finds comes as a `session` event.
+ */
+export function refreshMcp(id: string, reconnect?: string): Promise<ChatSession> {
+  const body = reconnect === undefined ? {} : { reconnect };
+  return api<ChatSession>(`${chatPath(id)}/mcp`, { method: "POST", body });
 }
 
 /** Gives the chat another title: one line, at most 120 characters, not empty. */
