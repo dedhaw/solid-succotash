@@ -60,6 +60,13 @@
     --side-w: min(86vw, 340px);
   }
 
+  /* What lies on the stage reads its width here (features/worktrees/setup.css). */
+  .shell,
+  .shell[data-tray="shown"] {
+    --stage-left: 0px;
+    --tray-room: 0px;
+  }
+
   .tb-bar {
     height: var(--topbar-h);
     padding: env(safe-area-inset-top) max(var(--space-1), env(safe-area-inset-right)) 0
