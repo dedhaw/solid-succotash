@@ -1,0 +1,270 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-30T23:30:00Z"
+ },
+ "title": "Workspace welcome screen",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Returning.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Returning",
+   "is_interactive": true
+  },
+  "Selected.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Repo selected",
+   "is_interactive": true
+  },
+  "EnvAgents.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Environment: Agents",
+   "is_interactive": true
+  },
+  "EnvChanges.dc.html": {
+   "x": 4080,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Environment: Changes",
+   "is_interactive": true
+  },
+  "Attention.dc.html": {
+   "x": 5440,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Needs attention: open",
+   "is_interactive": true
+  },
+  "ViewTabs.dc.html": {
+   "x": 1360,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Views: agent tab",
+   "is_interactive": true
+  },
+  "ViewTerminal.dc.html": {
+   "x": 2720,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Views: terminal tab",
+   "is_interactive": true
+  },
+  "ViewBrowser.dc.html": {
+   "x": 4080,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Views: browser tab",
+   "is_interactive": true
+  },
+  "ViewSplit.dc.html": {
+   "x": 5440,
+   "y": 920,
+   "w": 1280,
+   "h": 800,
+   "title": "Views: split side by side",
+   "is_interactive": true
+  },
+  "SplitStacked.dc.html": {
+   "x": 1360,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "Split: top and bottom",
+   "is_interactive": true
+  },
+  "SplitSide.dc.html": {
+   "x": 2720,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "Split: one left, two stacked right",
+   "is_interactive": true
+  },
+  "SplitBottom.dc.html": {
+   "x": 4080,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "Split: two on top, one below",
+   "is_interactive": true
+  },
+  "SplitThree.dc.html": {
+   "x": 5440,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "Split: three columns",
+   "is_interactive": true
+  },
+  "SplitGrid.dc.html": {
+   "x": 6800,
+   "y": 1840,
+   "w": 1280,
+   "h": 800,
+   "title": "Split: two by two",
+   "is_interactive": true
+  },
+  "WtWorking.dc.html": {
+   "x": 1360,
+   "y": 2760,
+   "w": 1280,
+   "h": 800,
+   "title": "Worktrees: feature in progress",
+   "is_interactive": true
+  },
+  "WtApproval.dc.html": {
+   "x": 2720,
+   "y": 2760,
+   "w": 1280,
+   "h": 800,
+   "title": "Worktrees: agent needs you",
+   "is_interactive": true
+  },
+  "WtSplit.dc.html": {
+   "x": 4080,
+   "y": 2760,
+   "w": 1280,
+   "h": 800,
+   "title": "Worktrees: two side by side",
+   "is_interactive": true
+  },
+  "WtSplit3.dc.html": {
+   "x": 5440,
+   "y": 2760,
+   "w": 1280,
+   "h": 800,
+   "title": "Worktrees: two agents and a browser",
+   "is_interactive": true
+  },
+  "DrawTab.dc.html": {
+   "x": 1360,
+   "y": 3680,
+   "w": 1280,
+   "h": 800,
+   "title": "Diagrams: tab",
+   "is_interactive": true
+  },
+  "DrawConflict.dc.html": {
+   "x": 2720,
+   "y": 3680,
+   "w": 1280,
+   "h": 800,
+   "title": "Diagrams: changed on disk",
+   "is_interactive": true
+  },
+  "DrawSplit.dc.html": {
+   "x": 4080,
+   "y": 3680,
+   "w": 1280,
+   "h": 800,
+   "title": "Diagrams: beside the agent",
+   "is_interactive": true
+  },
+  "SoloTerminal.dc.html": {
+   "x": 1360,
+   "y": 4600,
+   "w": 1280,
+   "h": 800,
+   "title": "On its own: terminal",
+   "is_interactive": true
+  },
+  "SoloBrowser.dc.html": {
+   "x": 2720,
+   "y": 4600,
+   "w": 1280,
+   "h": 800,
+   "title": "On its own: browser",
+   "is_interactive": true
+  },
+  "SoloDraw.dc.html": {
+   "x": 4080,
+   "y": 4600,
+   "w": 1280,
+   "h": 800,
+   "title": "On its own: diagram",
+   "is_interactive": true
+  },
+  "ClosedAgent.dc.html": {
+   "x": 1360,
+   "y": 5520,
+   "w": 1280,
+   "h": 800,
+   "title": "Sidebar closed: agent",
+   "is_interactive": true
+  },
+  "ClosedTabs.dc.html": {
+   "x": 2720,
+   "y": 5520,
+   "w": 1280,
+   "h": 800,
+   "title": "Sidebar closed: agent tab",
+   "is_interactive": true
+  },
+  "ClosedSplit.dc.html": {
+   "x": 4080,
+   "y": 5520,
+   "w": 1280,
+   "h": 800,
+   "title": "Sidebar closed: split",
+   "is_interactive": true
+  },
+  "ClosedTerminal.dc.html": {
+   "x": 5440,
+   "y": 5520,
+   "w": 1280,
+   "h": 800,
+   "title": "Sidebar closed: terminal",
+   "is_interactive": true
+  }
+ },
+ "order": [
+  "Returning.dc.html",
+  "Selected.dc.html",
+  "EnvAgents.dc.html",
+  "EnvChanges.dc.html",
+  "Attention.dc.html",
+  "ViewTabs.dc.html",
+  "ViewTerminal.dc.html",
+  "ViewBrowser.dc.html",
+  "ViewSplit.dc.html",
+  "SplitStacked.dc.html",
+  "SplitSide.dc.html",
+  "SplitBottom.dc.html",
+  "SplitThree.dc.html",
+  "SplitGrid.dc.html",
+  "WtWorking.dc.html",
+  "WtApproval.dc.html",
+  "WtSplit.dc.html",
+  "WtSplit3.dc.html",
+  "DrawTab.dc.html",
+  "DrawConflict.dc.html",
+  "DrawSplit.dc.html",
+  "SoloTerminal.dc.html",
+  "SoloBrowser.dc.html",
+  "SoloDraw.dc.html",
+  "ClosedAgent.dc.html",
+  "ClosedTabs.dc.html",
+  "ClosedSplit.dc.html",
+  "ClosedTerminal.dc.html"
+ ],
+ "notes": {},
+ "designSystems": []
+}
