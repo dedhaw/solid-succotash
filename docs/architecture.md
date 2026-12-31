@@ -203,13 +203,23 @@ against a real daemon. They are in neither tier and not in `make check` or CI
 
 ## Merging to main
 
-`main` is protected. The rules live in `.github/branch-protection.json` and are
-applied with `make protect-main`:
+`main` is protected by two sets of rules, both applied with `make protect-main`.
+
+`.github/branch-protection.json`, for everyone, admins included:
 
 - Every change arrives through a pull request. Nobody pushes to `main`
-  directly, admins included.
+  directly.
 - The pull request's `All checks passed` check must succeed first. That check
   passes only when the Rust and UI jobs in `.github/workflows/ci.yml` pass.
-- No approval is required, and force pushes and deleting `main` are blocked.
+- Force pushes and deleting `main` are blocked.
+
+`.github/ruleset-main.json`, for everyone but a repository admin:
+
+- A pull request needs an approving review from a code owner, and
+  `.github/CODEOWNERS` names only @dedhaw. A new push drops the approval.
+
+GitHub does not let anyone approve their own pull request, so an admin merges
+their own with `gh pr merge <n> --merge --admin`. That skips the review only:
+the first set of rules still applies.
 
 Run `make check` before opening a pull request; it is what CI runs.

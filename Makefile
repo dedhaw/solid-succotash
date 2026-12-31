@@ -133,9 +133,8 @@ android-dev: ## Run the Android app in the emulator, with hot reload
 	@[ -d $(ANDROID_PROJECT) ] || { echo "No Android project yet. Run: make android-init"; exit 1; }
 	npm run tauri -- android dev $(ARGS)
 
-protect-main: ## Apply the branch rules in .github/branch-protection.json to main (needs repo admin)
-	gh api -X PUT "repos/{owner}/{repo}/branches/main/protection" --input .github/branch-protection.json --silent
-	@echo "main is protected: pull request required, 'All checks passed' must succeed."
+protect-main: ## Apply the rules for main kept in .github/ (needs repo admin)
+	scripts/protect-main.sh
 
 clean: ## Delete build output
 	cargo clean
