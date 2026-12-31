@@ -41,6 +41,14 @@ impl Harness {
     /// A service on the data directory `tmp`, with what an earlier one saved
     /// there. `installed` says whether the provider's CLI can be found.
     fn at(tmp: Arc<tempfile::TempDir>, installed: bool) -> Self {
+        Self::with_runner(tmp, installed, |runner| runner)
+    }
+
+    pub(super) fn with_runner(
+        tmp: Arc<tempfile::TempDir>,
+        installed: bool,
+        change: impl FnOnce(FakeRunner) -> FakeRunner,
+    ) -> Self {
         let ctx = Context {
             events: EventBus::new(),
             data_dir: tmp.path().join("data"),
@@ -56,8 +64,12 @@ impl Harness {
             FakeRunner::default()
         };
         let spawner = Arc::new(FakeSpawner::default());
-        let agents =
-            Service::with_chat_adapters(ctx, spawner.clone(), Arc::new(runner), scripted_claude());
+        let agents = Service::with_chat_adapters(
+            ctx,
+            spawner.clone(),
+            Arc::new(change(runner)),
+            scripted_claude(),
+        );
         Self {
             agents,
             spawner,
@@ -1214,6 +1226,7 @@ async fn the_chat_that_ran_the_command_is_the_one_that_made_the_worktree() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     h.agents.start(terminal).await.unwrap();
     h.drain();
@@ -1513,6 +1526,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 tool: "Bash".into(),
                 kind: ToolKind::Command,
                 target: Some("npm install".into()),
+                calls: vec![],
                 status: PermissionStatus::Cancelled,
                 description: Some("Install the packages".into()),
                 detail: None,
@@ -2714,7 +2728,7 @@ fn background_work(transcript: &ChatTranscript) -> (ToolStatus, ToolStatus) {
 impl Harness {
     /// A chat whose turn ended while its sub-agent still runs in the
     /// background.
-    async fn with_background_agent(&self) -> ChatSession {
+    pub(super) async fn with_background_agent(&self) -> ChatSession {
         let session = self.start(Some("background")).await;
         self.until_status(&session.id, ChatStatus::Done)
             .await
@@ -2722,7 +2736,7 @@ impl Harness {
     }
 
     /// Any line lets the fake go on; this one changes nothing that matters.
-    fn nudge(&self, id: &str) {
+    pub(super) fn nudge(&self, id: &str) {
         self.agents.chat.set_mode(id, ChatMode::Auto).unwrap();
     }
 }
@@ -2967,6 +2981,7 @@ async fn an_idle_chat_in_the_repository_does_not_stop_a_terminal_agent_being_cre
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -2990,6 +3005,7 @@ async fn a_chat_in_a_turn_in_the_repository_leaves_a_terminal_agents_worktree_to
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.spawner.active_now(&session.terminal_id);
@@ -3211,6 +3227,7 @@ async fn a_worktree_one_agent_made_cannot_be_handed_to_another() {
         prompt: None,
         title: None,
         model: None,
+        effort: None,
     };
     let session = h.agents.start(terminal).await.unwrap();
     h.agents.chat.stop(&maker.id).await.unwrap();
@@ -4295,6 +4312,9 @@ async fn a_mode_the_app_does_not_offer_is_named_until_the_agent_leaves_it() {
 mod housekeeping;
 #[path = "image_tests.rs"]
 mod images;
+
+#[path = "awake_tests.rs"]
+mod awake;
 
 #[path = "seen_tests.rs"]
 mod seen;

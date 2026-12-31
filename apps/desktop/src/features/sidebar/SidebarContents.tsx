@@ -4,7 +4,7 @@
  * in the selected one: Terminals, Browsers, Editors and Drawings (its tabs of
  * those kinds, each with a close button and a name that can be typed). Its
  * agents are in the Environment tray (features/environment/AgentsTab.tsx);
- * only a narrow screen, which has no tray, lists them here. The box around it
+ * only a narrow screen, whose tray is a menu, lists them here. The box around it
  * (pill <-> tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
  * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
@@ -27,6 +27,7 @@ import {
 import { type Command, formatShortcut, useCommands } from "../../app/commands";
 import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
+import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind, tabTitle } from "../../app/workspace/model";
 import { everyTab, tabWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
@@ -38,7 +39,7 @@ import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
-import { useNarrow } from "../mobile/drawer";
+import { useDrawerStore, useNarrow } from "../mobile/drawer";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
@@ -295,7 +296,9 @@ function WorkspaceRow({
         )}
         {acted && !renaming ? (
           <div className="sb-acts">
-            {pull && openable ? <PullAction pull={pull} branch={workspace.branch} /> : null}
+            {pull && openable ? (
+              <PullAction pull={pull} branch={workspace.branch} worktree={workspace.path} />
+            ) : null}
             {reveal ? (
               <button
                 type="button"
@@ -770,7 +773,13 @@ function ToolRow({
           className={active ? "sb-row sb-active" : "sb-row"}
           aria-current={active ? "true" : undefined}
           title={`${called}\nDouble-click to rename`}
-          onClick={() => activateTab(paneId, tab.id)}
+          onClick={() => {
+            // Without a repository the welcome screen is over the tabs.
+            useShell.getState().dismissWelcome();
+            activateTab(paneId, tab.id);
+            // The phone's drawer closes by itself only when another kind of tab comes forward.
+            useDrawerStore.getState().setOpen(false);
+          }}
           onDoubleClick={() => startRename(tab.id, "sidebar")}
           onKeyDown={(event) => {
             if (event.key !== "F2") return;
@@ -928,7 +937,7 @@ function Lists() {
   const kept = useRef(listed);
   if (hasRepo) kept.current = listed;
   const workspaces = usePresence(kept.current);
-  // A narrow screen has no Environment tray: its drawer is where the agents are.
+  // On a narrow screen the Environment tray is a menu: the drawer is where the agents are.
   const narrow = useNarrow();
   const agents = useToolTabs("agent");
   const terminals = useToolTabs("term");

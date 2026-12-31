@@ -9,7 +9,7 @@
  */
 import { keepFiles } from "../../lib/drops";
 import type { ChatImage, ChatItem } from "./chat";
-import type { Provider } from "./types";
+import type { Provider, ProviderModels } from "./types";
 
 /** A picture of a message: where the daemon has it, and what it is called. */
 export type MessageImage = Pick<ChatImage, "path" | "name"> &
@@ -33,6 +33,27 @@ export const MAX_BYTES = 3_750_000;
 
 /** True when a chat with this provider can be sent pictures. Missing on an older daemon. */
 export const takesPictures = (provider: Provider | undefined): boolean => provider?.images === true;
+
+/**
+ * The name of the model a message would go to, if its CLI says that it takes no
+ * pictures: the CLI would leave them out without a word. A null `model` is the
+ * provider's default, and `reported` what the chat is on then.
+ */
+export function blindModel(
+  models: readonly ProviderModels[] | null,
+  providerId: string,
+  model: string | null,
+  reported?: string | null,
+): string | null {
+  const id = model ?? reported;
+  const listed = models?.find((entry) => entry.provider === providerId)?.models;
+  const found = listed?.find((entry) => entry.id === id);
+  return found?.text_only ? found.name : null;
+}
+
+/** Why a message with pictures is not sent to that model. */
+export const noPictures = (model: string): string =>
+  `${model} takes no pictures. Choose another model, or remove them.`;
 
 /** Which of these files a model can see, and the others, which go to the agent as paths. */
 export function sortFiles(files: readonly File[]): { pictures: File[]; others: File[] } {

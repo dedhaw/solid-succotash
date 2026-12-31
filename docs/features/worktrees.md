@@ -7,7 +7,8 @@ and remove worktrees, and pick the one you are working in.
 
 The **Worktrees** page of Settings (it was a sidebar section before the
 workspace shell, see [../ui-shell.md](../ui-shell.md)) lists each registered repository with
-its worktrees underneath.
+its worktrees underneath. In a narrow window a worktree's branch has a line of
+its own, with its workspace and the rest below it.
 
 - Type a path into the box at the bottom and press **Add** to register a
   repository. The path is absolute, or starts with `~/` for the home directory
@@ -42,7 +43,7 @@ its worktrees underneath.
   current" below.
 - The sliders button beside a repository opens **New worktree setup**: which
   ignored files (`.env`, `node_modules/`) new worktrees get, with a list of
-  what would be copied now. See "Setting up a new worktree" below.
+  what would be copied now, and the command that is run in them. See "Setting up a new worktree" below.
 - **x** beside a repository removes it from the list. Nothing on disk changes.
 - A dot marks a worktree with uncommitted changes. A numbered badge shows how
   many agents are running in it.
@@ -123,7 +124,8 @@ is not shown has none (the field is absent).
 - A worktree that is removed or hidden leaves its workspace, and a workspace
   left empty is deleted. As with `shown`, membership is about the worktree,
   not the path: another worktree made later at the same path joins nothing by
-  inheritance.
+  inheritance. Listing takes a moment, so a worktree that joined after a
+  listing began is not taken out for being missing from it.
 - A shown worktree in no workspace (shown before there were workspaces, or by
   an older daemon) gets one of its own the next time it is listed.
 - Every change publishes `worktrees`/`changed` `{ repo }`.
@@ -201,12 +203,73 @@ What was left out is said in a toast (`copied` event). What matches and what
 is wrong with a pattern shows under **New worktree setup**. Why it is this
 way: [ADR-011](../adr/011-new-worktrees-get-ignored-files.md).
 
+### The setup command
+
+After the files are copied, a setup command (`npm ci`) runs in the new
+worktree (`run.rs`). It is, in this order:
+
+1. the command this user typed under **New worktree setup** (kept in
+   `setup.json`), which needs no approval;
+2. the text of `.worktreesetup` in the worktree itself, so a branch can bring
+   its own, or else in the main worktree (where it need not be committed).
+
+`.worktreesetup` is a script for `sh`: all of its text is the command.
+
+**Approval.** The text of `.worktreesetup` may be anybody's. It runs only once
+the user has approved exactly that text for this repository. Until then the
+worktree's setup is `waiting`, and the app shows the whole text with **Approve
+and run** and **Not now**. Any change to the text asks again. The last 20
+texts approved stay approved, so switching between branches does not ask each
+time. What runs is the text that was compared, not the file. Opening a
+repository never runs anything.
+
+- The button works only once the end of the text has been on screen and the
+  text has stood there for a second, so nobody approves the part of a long
+  script they did not see, or a new text with the second of a double click.
+- What the script itself starts is **not checked**, and the notice says so.
+  `sh ./setup.sh` stays approved when `setup.sh` changes, and `npm ci` runs the
+  packages' scripts.
+- A script with a character that does not show, that only looks like a space,
+  or that changes the order of others is refused, with its line and code. So is
+  one with Windows line ends.
+- Removing the repository from the list forgets its approvals. So does another
+  repository at the same path: everything under **New worktree setup** is tied
+  to the main worktree's git folder, not only to its path.
+
+**Worktrees of agents.** Which worktree an agent made is worked out, and can be
+wrong: one made by hand may be put down to an agent. So in every worktree that
+is put down to an agent the setup waits for the user (`credited`), also when the
+command is approved or the user's own. Copying does not wait.
+
+**Running.** It runs in a terminal of its own, "Setup: <folder>", in the
+worktree. The user's login shell sets up the environment, then
+`/bin/sh -e` runs the command, stopping at the first line that fails.
+`WORKSPACE_MAIN_WORKTREE` is the path of the main worktree. Agents do not
+wait for it.
+
+**What the user sees.** While it runs or after it failed, a notice at the top
+of the workspace says so, with **Show output** (its terminal) and, after a
+failure, **Run again**. It stays beside the sidebar and within the stage: a
+long command scrolls in its box, and a long name is cut before the exit code is.
+Where the sidebar ends comes from `--stage-left` in `app/shell/stage.css`,
+which `app/mobile.css` sets to 0 where the sidebar is a drawer. A workspace
+that is not on screen gets a toast when its setup fails or waits. One that went well says nothing. **Run worktree
+setup** in the command palette, and the play button on a worktree's row in
+Settings, run it at any time, in the same terminal unless something else runs
+there by now.
+
+How it stands is `setup` on the `Worktree`, kept in
+`<data_dir>/worktrees/runs.json`. One that was running when the daemon stopped
+is `failed` with no exit code. Removing the worktree ends a command that still
+runs there. Why it is this way:
+[ADR-012](../adr/012-a-repositorys-command-runs-only-as-approved.md).
+
 ## Where things live
 
 | Layer | Path |
 |---|---|
 | Wire types | `crates/protocol/src/worktrees.rs` |
-| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `groups.rs` which workspace each is in; `setup.rs` and `copy.rs` give a new one its ignored files; `pulls.rs` asks `gh`) |
+| Logic | `crates/core/src/worktrees/` (`mod.rs`, `git.rs`, `porcelain.rs`; `watch.rs` notices worktrees made elsewhere; `shown.rs` records which are workspaces; `groups.rs` which workspace each is in; `setup.rs` and `copy.rs` give a new one its ignored files, `run.rs` runs its setup command; `pulls.rs` asks `gh`) |
 | HTTP | `crates/daemon/src/routes/worktrees.rs` |
 | UI | `apps/desktop/src/features/worktrees/` (`api.ts` mirrors the wire types; `pulls.ts` is the shared store of pull requests, `PullBadge.tsx` draws one) |
 
@@ -238,13 +301,17 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `POST` | `/repos` | `{ path }` | `Repo` (the existing one if already registered) |
 | `DELETE` | `/repos/{id}` | | `204` |
 | `GET` | `/repos/{id}/setup` | | `RepoSetup` |
-| `PATCH` | `/repos/{id}/setup` | `{ copy?: string }` | `RepoSetup` |
+| `PATCH` | `/repos/{id}/setup` | `{ copy?: string, command?: string }` | `RepoSetup` |
+| `POST` | `/setup/run` | `{ path, approve?: string }` | `WorktreeSetup`. `approve` is the command as the user was shown it. The answer is `waiting`, with the text as it is now, when the user has to be asked first or was shown something else |
+| `POST` | `/setup/dismiss` | `{ path }` | `204`; `400` while it runs |
 | `GET` | `/` | optional `?repo=<id>`, `&dirty=false` | `RepoWorktrees[]` |
 | `POST` | `/` | `CreateWorktree` | `Worktree` |
 | `DELETE` | `/` | `?repo=<id>&path=<abs path>[&force=true]` | `204` |
 | `POST` | `/show` | `{ path }` | `Worktree`, with `shown: true` |
 | `POST` | `/hide` | `{ path }` | `Worktree`, with `shown: false` |
 | `GET` | `/pulls` | optional `?repo=<id>`, `&fresh=true` | `RepoPulls[]` |
+| `GET` | `/pulls/failures` | `?path=<worktree>` | `PullFailures` |
+| `GET` | `/pulls/comments` | `?path=<worktree>` | `PullComments` |
 
 And under `/api/workspaces`:
 
@@ -269,6 +336,17 @@ type Worktree = {
   dirty: boolean;        // uncommitted or untracked changes; always false with ?dirty=false
   shown: boolean;        // one of the user's workspaces (see above)
   workspace?: string;    // id of its WorkspaceGroup; absent when shown is false
+  setup?: WorktreeSetup; // how its setup command stands; absent when it had none
+};
+
+type WorktreeSetup = {
+  state: "waiting" | "running" | "done" | "failed"; // waiting: for approval
+  command: string;             // what runs, ran, or waits
+  source: "settings" | "repository";
+  terminal_id: string | null;  // usually kept when it is run again
+  exit_code: number | null;    // null unless it ended by itself
+  error: string | null;        // why it could not be started
+  credited: boolean;           // put down to an agent: it asks first
 };
 
 type WorkspaceGroup = {
@@ -297,6 +375,9 @@ type CreateWorktree = {
 type RepoSetup = {
   copy: string;            // the user's patterns, kept by the daemon
   include: string | null;  // the text of .worktreeinclude
+  command: string;         // the user's setup command; empty: the repository's, if any
+  script: string | null;   // the text of .worktreesetup in the main worktree
+  script_approved: boolean; // exactly that text was approved
   matches: { path: string; dir: boolean }[]; // what would be copied now, at most 50
   matches_total: number;
   problems: string[];      // a line that is no pattern, a file that is not used
@@ -345,6 +426,13 @@ Notes for callers:
   the window does each time something changed: with 160 worktrees the list
   takes tens of milliseconds instead of a second. Only the Worktrees page
   asks for `dirty`.
+- As many `git status` run at once as the machine has cores, whoever asks
+  (`worktrees/uncommitted.rs`). One that takes over a second no longer counts.
+  Requests that come together share the ones that have not begun, so five
+  clients cost little more than one, and `dirty` is never older than the
+  request.
+- The `git worktree list` of each repository is shared in the same way, with
+  turns of its own (`worktrees/looks.rs`), also with `?dirty=false`.
 - `POST /` fails with git's explanation when git reports a failure, also
   when git made the worktree first (a `post-checkout` hook that exits
   non-zero, a checkout that ran out of time). The worktree is then there all
@@ -461,8 +549,94 @@ be listed (`git worktree list` gets 5 seconds here, not git's usual two
 minutes), or the first line of whatever else `gh` printed. A repository with
 no worktree on a branch answers with empty `pulls` without running `gh`.
 
+### Failed checks and comments
+
+`GET /pulls/failures?path=<worktree>` and `GET /pulls/comments?path=<worktree>`
+read one worktree's pull request in full, when a person asks for it. Nothing
+is kept, and nothing on GitHub changes. Which pull request it is comes from the
+answer kept for `/pulls`.
+
+```ts
+type PullFailures = {
+  number: number; url: string;
+  commit: string;         // the checks ran on this one, maybe not the worktree's
+  from_fork: boolean;     // its branch is in another repository, or GitHub did not say
+  checks: {
+    name: string; workflow: string | null;
+    result: string;       // failure, timed_out, cancelled, action_required, error…
+    url: string;          // set by the service that ran the check: any address, or empty
+    log: { step: string | null; text: string; cut: boolean } | null;
+    log_unavailable: string | null;
+  }[];                    // at most 10
+  more: number;           // failed checks left out
+  running: number;        // checks that have not finished
+};
+
+type PullComments = {
+  number: number; url: string;
+  threads: {              // not resolved, oldest first
+    path: string | null;  // null: about the pull request
+    line: number | null; outdated: boolean;
+    comments: {
+      author: string; bot: boolean;
+      member: boolean;    // owner, member of the organization, or collaborator
+      body: string; cut: number; url: string; at: string;
+    }[];
+    more: number;         // replies left out
+  }[];
+  more: number;           // older ones left out
+};
+```
+
+- **All of this text was written by somebody else.** On a public repository
+  anybody can comment, and a log holds whatever a build printed. Clients show
+  it as such, say who wrote it, and never pass it on as the user's own words.
+  The daemon does not judge it and does not log it. It leaves characters that
+  do not show where they are, for the client to mark.
+- A failed check is what counts as failing for `checks` above, re-runs left
+  out. Only a GitHub Actions job of the pull request's own repository has a
+  log; the check's link is not followed anywhere else.
+- `log.text` is the end of what the failed step printed: from the last
+  `##[group]Run` before the last `##[error]`, without times and colour codes.
+  At most 12,000 characters of one log and 30,000 of all; `cut` says when there
+  was more. A log is read as it downloads and only its last megabyte kept, so
+  its size does not matter. A log that cannot be read (expired, too slow)
+  leaves the check there with `log_unavailable`.
+- Comments are the conversation, the text of reviews, and threads on lines.
+  Resolved, hidden and unsent ones are left out. One is cut at 4,000
+  characters and all of them at 40,000, the newest kept.
+- `404 not_found`: no such worktree, or its branch has no pull request.
+  `502 unavailable`: GitHub could not be asked, with the reason as below.
+
+### Handing it to an agent
+
+While a pull request is open, the menu of its button on a workspace's row has
+**Fix failing checks…** (when one failed) and **Address comments…**; the palette
+has both for the selected workspace. Each opens a dialog (`PullFeedback.tsx`)
+that asks GitHub, lists what it said, and lets the person tick what to pass on.
+Comments by somebody who does not belong to the project, apps included, start
+unticked. So do all checks of a pull request from a fork, marked as such: a log
+holds whatever the fork's code printed. A text of more than one line has its
+number of lines under it, and says so when it scrolls. **Add to message** puts the ticked ones in the text bar of the agent
+that is picked there (docs/features/agents.md, "Text put in the text bar").
+Nothing is sent: the person reads it and does that. If no text bar can take it,
+the dialog stays open and says why.
+
+The message (`feedback.ts`) follows
+[ADR-015](../adr/015-outside-text-reaches-an-agent-only-through-a-person.md): one
+request in the app's words, a line that says others wrote the rest, then each
+text in a fence of its own, with who wrote it in front. Characters that do not
+show are written as their codes, in the dialog too. One text is at most 14,000
+characters and the message 60,000; what does not fit is counted.
+
+The dialog also says when no check failed, how many have not finished, how many
+older comments are only on GitHub, and why GitHub could not be read, with
+**Try again**.
+
 ### Limits
 
+- At most the last 50 comments, 50 reviews and 100 threads (20 comments of
+  each) are read.
 - Only the 100 newest open pull requests of a repository are seen, and the
   100 newest in any state. A branch whose pull request is older than those
   shows no badge. Nothing pages further.
@@ -487,6 +661,7 @@ Published on topic `worktrees`, as listed in `docs/architecture.md`:
 | `removed` | `{ repo, repo_id, path }` | a worktree went away |
 | `changed` | `{ repo }` (the repository's path) | after every `created` and `removed`; a repository was added or removed; a branch was switched, a worktree locked, moved or shown or hidden; a workspace changed (a worktree joined, moved or left, a workspace was named); a repository's path changed form |
 | `copied` | `{ repo, repo_id, path, copied, skipped: { path, reason }[], skipped_total, error }` | ignored files were copied into a new worktree, or could not be. `skipped` names at most 20. Not published when nothing was to be copied |
+| `setup` | `{ repo, repo_id, path, setup: WorktreeSetup }` | how a worktree's setup command stands changed; `changed` follows |
 | `listed` | `{ repo, repo_id, worktrees }` | the daemon's first look at a repository: when it starts, and when the repository is registered. Every worktree path, the main one first, shown or not |
 
 `created` and `removed` are published for changes made outside the daemon
@@ -605,14 +780,17 @@ read at the moment.
   input cannot hold a request open. The reads a panel waits on get less:
   5 seconds for each worktree's `git status`, and for the git calls of
   `/pulls`.
-- `gh` is run the same way: a fixed argument array with nothing from a client
+- `gh` is run the same way: an argument array with nothing from a client
   in it, in the directory of a registered repository, with prompts and the
   update notice off and a 20-second limit. `GH_REPO` and the `GIT_DIR` family
   are removed from its environment, so it always asks about the repository it
   is run in. So are `CLICOLOR_FORCE`, `GH_FORCE_TTY`, `GH_PAGER`, `PAGER`,
   `GH_DEBUG` and `DEBUG`, which would make it print something other than
-  plain JSON (colour codes even on a pipe, for one). It only reads (`gh pr list`); the daemon never changes a pull
-  request.
+  plain JSON (colour codes even on a pipe, for one). It only reads (`gh pr list`,
+  `gh pr view`, one GraphQL query, `gh api --method GET`); the daemon never
+  changes a pull request. For a pull request's checks and comments its number
+  and repository are arguments too: they come from the address `gh` gave, and
+  only plain names are used.
 
 ## Tests
 
@@ -623,7 +801,8 @@ read at the moment.
   path changed form, submodules, every rule of `shown`, and a worktree git
   made before failing). `pulls.rs` tests reading `gh`'s JSON, summing up checks
   (re-runs, skipped ones), the matching rules, reading a branch's config,
-  what is kept for how long and `gh`'s environment; `tests.rs` drives `pulls`
+  what is kept for how long and `gh`'s environment; `feedback.rs` tests failed
+  checks, logs and comments with a script in place of `gh`; `tests.rs` drives `pulls`
   with a script standing in for `gh` (matching, keeping answers, `fresh`,
   shared lookups, the lookup in the background, failures with and without an
   earlier answer, a repository removed meanwhile, a missing or stuck `gh`).
@@ -635,7 +814,8 @@ read at the moment.
 - `apps/desktop/src/features/worktrees/Panel.test.tsx`: the panel against a
   fake daemon, including every reload trigger, when the active worktree is
   and is not cleared, and the pull request badges.
-- `apps/desktop/src/features/worktrees/Setup.test.tsx`: the setup form.
+- `apps/desktop/src/features/worktrees/Setup.test.tsx`: the setup form;
+  `SetupNotice.test.tsx`: approving, running again, what is announced.
 - `apps/desktop/src/features/worktrees/pulls.test.tsx`: the shared store of
   pull requests and `describePull`.
 - `apps/desktop/src/features/sidebar/SidebarContents.test.tsx`: the badge on

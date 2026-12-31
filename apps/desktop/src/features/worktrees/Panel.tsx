@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Plus, RefreshCw, Settings2, Trash2, X } from "lucide-react";
+import { Eye, EyeOff, Play, Plus, RefreshCw, Settings2, Trash2, X } from "lucide-react";
 import {
   type FormEvent,
   type ReactNode,
@@ -50,6 +50,7 @@ import { Loader, LoaderMark } from "../../app/ui/Loader";
 import { PullBadge } from "./PullBadge";
 import { describePull, openPull, pullLink, refreshPulls, usePull } from "./pulls";
 import { SetupForm } from "./Setup";
+import { startSetup } from "./setups";
 
 /**
  * What a command asks one part of the panel to do, for the state that lives
@@ -153,6 +154,13 @@ function WorkspaceOf({
   );
 }
 
+const SETUP_FLAG = {
+  waiting: "setup waits for you",
+  running: "setting up",
+  done: "set up",
+  failed: "setup failed",
+};
+
 function flagsOf(worktree: Worktree): string[] {
   const flags: string[] = [];
   if (worktree.detached) flags.push("detached");
@@ -160,6 +168,7 @@ function flagsOf(worktree: Worktree): string[] {
   if (worktree.prunable) flags.push("missing");
   // Made outside the app: listed here, not among the workspaces, until shown.
   if (isHidden(worktree)) flags.push("not in workspaces");
+  if (worktree.setup) flags.push(SETUP_FLAG[worktree.setup.state]);
   return flags;
 }
 
@@ -478,6 +487,18 @@ function WorktreeRow({
               {agents === 1 ? "1 agent running" : `${agents} agents running`}
             </span>
           </span>
+        ) : null}
+        {worktree.setup ? (
+          <button
+            type="button"
+            className="icon-button wt-icon"
+            title="Run setup again"
+            disabled={worktree.setup.state === "running"}
+            onClick={() => void startSetup(worktree.path)}
+          >
+            <Play size={13} aria-hidden="true" />
+            <span className="sr-only">Run the setup of {label} again</span>
+          </button>
         ) : null}
         {choosable ? (
           <button
@@ -954,6 +975,7 @@ export function WorktreesPanel() {
       title: "Add repository",
       group: "Worktrees",
       shortcut: "Mod+O",
+      over: ["settings"],
       keywords: ["open", "repo", "folder", "project"],
       run: () => request({ kind: "add" }),
     },

@@ -53,7 +53,7 @@ export async function saveUntitled(
   const path = cleanPath(typed);
   if (!path) return null;
   if (path.endsWith("/")) return "Name a file, not a folder.";
-  const content = untitledText(tabId);
+  let content = untitledText(tabId);
   try {
     // An empty buffer over a file that is there still has to empty it.
     let replacing = false;
@@ -74,6 +74,13 @@ export async function saveUntitled(
       replacing = true;
     }
     if (content || replacing) await writeFile(root, path, content);
+    // The buffer takes typing all the while, and is dropped below: what came
+    // since goes into the file too. A tab closed meanwhile has no text to ask.
+    const open = () => findTabAnywhere(useWorkspace.getState(), (tab) => tab.id === tabId);
+    while (untitledText(tabId) !== content && open()) {
+      content = untitledText(tabId);
+      await writeFile(root, path, content);
+    }
   } catch (failure) {
     return failure instanceof Error ? failure.message : String(failure);
   }

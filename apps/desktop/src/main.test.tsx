@@ -15,7 +15,10 @@ describe("entry point", () => {
     let answer: (info: { url: string; token: string }) => void = () => {};
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     vi.doMock("@tauri-apps/api/core", () => ({
-      invoke: () => new Promise((resolve) => (answer = resolve)),
+      invoke: (command: string) =>
+        command === "secrets_cmd"
+          ? Promise.resolve(null)
+          : new Promise((resolve) => (answer = resolve)),
     }));
     vi.doMock("react-dom/client", () => ({ createRoot: () => ({ render }) }));
     vi.doMock("./app/App", () => ({ App: () => null }));

@@ -221,6 +221,26 @@ describe("Relay settings panel", () => {
     expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
   });
 
+  it("asks for the daemon's own address when the daemon cannot find itself", async () => {
+    api.mockResolvedValueOnce(status({ relay_url: "https://relay.example.com" }));
+    render(<RelayPanel />);
+    await screen.findByText("Not connected");
+    expect(screen.queryByLabelText("The daemon's own address")).not.toBeInTheDocument();
+
+    api.mockRejectedValueOnce(new DaemonError(400, "own_address", "could not reach itself"));
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not reach itself");
+
+    await userEvent.type(screen.getByLabelText("The daemon's own address"), DAEMON_URL);
+    api.mockResolvedValueOnce(connected);
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(api).toHaveBeenLastCalledWith("/api/relay/connect", {
+      method: "POST",
+      body: { relay_url: "https://relay.example.com", local_url: DAEMON_URL },
+    });
+    expect(await screen.findByText("URL for cloud agents")).toBeInTheDocument();
+  });
+
   it("reports a refused registration from the daemon's status", async () => {
     api.mockResolvedValueOnce(
       status({
@@ -341,9 +361,23 @@ describe("Relay settings panel", () => {
     await user.click(await screen.findByRole("button", { name: "Reveal token" }));
     expect(screen.getByTestId("relay-token")).toHaveTextContent(TOKEN);
 
+    // Every text that was in the page, also one that was replaced at once.
+    const watch = new MutationObserver(() => {});
+    watch.observe(document.body, {
+      characterData: true,
+      characterDataOldValue: true,
+      subtree: true,
+    });
     act(() => setDaemon({ url: DAEMON_URL, token: "another-token" }));
+    const drawn = watch
+      .takeRecords()
+      .map((record) => record.oldValue)
+      .join("\n");
+    watch.disconnect();
     expect(screen.getByRole("button", { name: "Reveal token" })).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent("another-token");
+    expect(drawn).toContain(TOKEN);
+    expect(drawn).not.toContain("another-token");
   });
 
   it("reloads the status when the event stream comes back", async () => {

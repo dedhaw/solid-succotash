@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import sheet from "./agent.css?raw";
 import type { WorkflowItem } from "./chat";
+import { useTrayExclusion } from "./useTrayExclusion";
 import { WorkflowRow, WorkflowView } from "./Workflow";
+
+vi.mock("./useTrayExclusion", () => ({ useTrayExclusion: vi.fn() }));
 
 const flow = (more: Partial<WorkflowItem> = {}): WorkflowItem => ({
   id: "wf",
@@ -40,6 +44,12 @@ describe("WorkflowRow", () => {
     fireEvent.click(row);
     expect(onAgent).toHaveBeenCalledWith("wf");
   });
+
+  it("lets the note give way before the name", () => {
+    render(<WorkflowRow item={flow()} fresh={false} />);
+    expect(screen.getByText("Read · 0 of 2 finished")).toHaveClass("ag-flow-note");
+    expect(sheet).toMatch(/\.ag-flow-note \{\s*flex-shrink: 1000;/);
+  });
 });
 
 describe("WorkflowView", () => {
@@ -52,6 +62,12 @@ describe("WorkflowView", () => {
     expect(card).toHaveTextContent("Read a.txt2 tools");
     fireEvent.click(card);
     expect(within(read).getByText("Task").nextSibling).toHaveTextContent("Read a.txt");
+  });
+
+  it("keeps clear of the Environment tray, as the chat does", () => {
+    render(<WorkflowView item={flow()} />);
+    const scroller = vi.mocked(useTrayExclusion).mock.lastCall?.[0].current;
+    expect(scroller).toContainElement(screen.getByRole("region", { name: "Read" }));
   });
 
   it("says why it failed", () => {

@@ -9,12 +9,13 @@ import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { focusedTab } from "../../app/workspace/model";
 import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { useAgentData } from "../agents/agentData";
 import type { ChatSession } from "../agents/chat";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { AttentionList } from "./AttentionList";
 import { attentionItems } from "./store";
 import { isLookingAt } from "./sync";
-import { waitingChat } from "./testing";
+import { terminalAgent, waitingChat } from "./testing";
 
 /** A waiting chat; `home` is the worktree it belongs in, when that is not where it started. */
 const waiting = (more: Partial<ChatSession> & { home?: string }): ChatSession => waitingChat(more);
@@ -60,6 +61,26 @@ function list(chats: ChatSession[]) {
 }
 
 describe("pressing a request in the bell's list", () => {
+  it("shows a terminal agent that waits in its own tab, with nothing to allow from here", async () => {
+    const agent = terminalAgent({ state: "needs", message: "approve Bash: npm install" });
+    workspace().syncDaemon(null, [agent]);
+    useAgentData.setState({ sessions: [agent] });
+    render(
+      <AttentionList
+        items={attentionItems([], [agent])}
+        open
+        onGo={() => {}}
+        onAnswered={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: /needs you: approve Bash: npm install/ }),
+    );
+    expect(workspace().workspaceId).toBe("/code/app-login");
+    expect(focusedTab(workspace())).toMatchObject({ kind: "agent", ref: "s1" });
+  });
+
   it("brings the tab of the chat that asked to the front, not another agent tab of the workspace", async () => {
     // Two chats in one workspace, each in its own tab; the first tab is in front.
     const first = agentTabs()[0];

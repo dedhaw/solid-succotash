@@ -40,6 +40,33 @@ export interface Worktree {
    * when it is not shown, and on an older daemon (each worktree its own).
    */
   workspace?: string;
+  /** How its setup command stands. Absent when it had none, or it was dismissed. */
+  setup?: WorktreeSetup;
+}
+
+/** The setup command of a worktree (`npm ci`), run in a terminal of its own. */
+export interface WorktreeSetup {
+  /** `waiting`: the repository's command is not approved, and does not run until it is. */
+  state: "waiting" | "running" | "done" | "failed";
+  /** What runs, ran, or waits to be approved. */
+  command: string;
+  /** The user's own setting, or `.worktreesetup` in the repository. */
+  source: "settings" | "repository";
+  terminal_id: string | null;
+  /** Null unless it ended by itself. */
+  exit_code: number | null;
+  /** Why it could not be started. */
+  error: string | null;
+  /** Put down to an agent, which can be wrong: it waits even if its command is approved. */
+  credited?: boolean;
+}
+
+/** Payload of `worktrees` / `setup`. */
+export interface WorktreeSetupChanged {
+  repo: string;
+  repo_id: string;
+  path: string;
+  setup: WorktreeSetup;
 }
 
 /**
@@ -125,6 +152,12 @@ export interface RepoSetup {
   copy: string;
   /** The text of the repository's `.worktreeinclude`, whose patterns count too. */
   include: string | null;
+  /** The user's setup command, run in every new worktree. Empty: the repository's, if any. */
+  command: string;
+  /** The text of the repository's `.worktreesetup`. */
+  script: string | null;
+  /** The user approved exactly that text. */
+  script_approved: boolean;
   /** What a new worktree would get now: the first ones of `matches_total`. */
   matches: { path: string; dir: boolean }[];
   matches_total: number;
@@ -207,6 +240,61 @@ export function fetchPulls(
   });
 }
 
+/** `PullFailures`, `PullComments` and theirs: see crates/protocol/src/worktrees.rs. */
+export interface FailedCheck {
+  name: string;
+  workflow: string | null;
+  result: string;
+  url: string;
+  log: { step: string | null; text: string; cut: boolean } | null;
+  log_unavailable: string | null;
+}
+
+export interface PullFailures {
+  number: number;
+  url: string;
+  commit: string;
+  /** Its branch is in another repository: what the checks printed may be an outsider's. */
+  from_fork: boolean;
+  checks: FailedCheck[];
+  more: number;
+  running: number;
+}
+
+export interface PullComment {
+  author: string;
+  bot: boolean;
+  /** Owns the project, is in its organization, or was invited to it. */
+  member: boolean;
+  body: string;
+  cut: number;
+  url: string;
+  at: string;
+}
+
+export interface PullComments {
+  number: number;
+  url: string;
+  threads: {
+    path: string | null;
+    line: number | null;
+    outdated: boolean;
+    comments: PullComment[];
+    more: number;
+  }[];
+  more: number;
+}
+
+/** The failed checks of the worktree's pull request. Text somebody else wrote (ADR-015). */
+export function fetchPullFailures(path: string, signal?: AbortSignal): Promise<PullFailures> {
+  return api<PullFailures>("/api/worktrees/pulls/failures", { query: { path }, signal });
+}
+
+/** The open comments on it. Text somebody else wrote (ADR-015). */
+export function fetchPullComments(path: string, signal?: AbortSignal): Promise<PullComments> {
+  return api<PullComments>("/api/worktrees/pulls/comments", { query: { path }, signal });
+}
+
 export function addRepo(path: string): Promise<Repo> {
   return api<Repo>("/api/worktrees/repos", { method: "POST", body: { path } });
 }
@@ -220,11 +308,31 @@ export function fetchRepoSetup(repo: string): Promise<RepoSetup> {
 }
 
 /** What is left out stays as it is. */
-export function changeRepoSetup(repo: string, change: { copy?: string }): Promise<RepoSetup> {
+export function changeRepoSetup(
+  repo: string,
+  change: { copy?: string; command?: string },
+): Promise<RepoSetup> {
   return api<RepoSetup>(`/api/worktrees/repos/${encodeURIComponent(repo)}/setup`, {
     method: "PATCH",
     body: change,
   });
+}
+
+/**
+ * Runs the setup command in a worktree, again if it ran before. `approve` is
+ * the command exactly as the person was shown it. The answer is `waiting` when
+ * they have to be asked first, or it reads differently by now.
+ */
+export function runSetup(path: string, approve?: string): Promise<WorktreeSetup> {
+  return api<WorktreeSetup>("/api/worktrees/setup/run", {
+    method: "POST",
+    body: { path, approve },
+  });
+}
+
+/** Stops saying how a worktree's setup stands. */
+export function dismissSetup(path: string): Promise<void> {
+  return api<void>("/api/worktrees/setup/dismiss", { method: "POST", body: { path } });
 }
 
 export function createWorktree(request: CreateWorktree): Promise<Worktree> {

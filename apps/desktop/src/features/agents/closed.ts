@@ -25,7 +25,10 @@ function stopClosed(before: Tab[]): void {
     const chat = knownChats()?.find((candidate) => candidate.id === ref);
     if (!chat || !chatAlive(chat)) continue;
     const midTurn =
-      chat.status === "working" || chat.status === "needs" || (chat.pending?.length ?? 0) > 0;
+      chat.status === "working" ||
+      chat.status === "needs" ||
+      chat.still_working === true ||
+      (chat.pending?.length ?? 0) > 0;
     if (!midTurn) stopChat(chat.id).catch(() => {});
   }
 }

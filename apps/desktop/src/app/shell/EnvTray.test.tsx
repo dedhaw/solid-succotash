@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandLayer } from "../commands";
 import { resetWorkspace, useWorkspace } from "../workspace/store";
 import { ENV_MENU_BUTTON, EnvTray } from "./EnvTray";
 import { FakeResizeObserver } from "./testing";
@@ -123,11 +125,26 @@ describe("the tray's height", () => {
   });
 });
 
+/** The tray under the button that drops it down. */
+function Bar() {
+  const [shown, setShown] = useState(false);
+  return (
+    <>
+      <button type="button" id={ENV_MENU_BUTTON} onClick={() => setShown(true)}>
+        Environment
+      </button>
+      <EnvTray shown={shown} menu onToggle={() => setShown(false)} />
+      <CommandLayer />
+    </>
+  );
+}
+
 describe("the tray as a menu over split panes", () => {
   function setup(extra?: React.ReactNode, shown = true) {
     const toggle = vi.fn();
     render(
       <>
+        <CommandLayer />
         <button type="button" id={ENV_MENU_BUTTON}>
           Environment
         </button>
@@ -139,12 +156,13 @@ describe("the tray as a menu over split panes", () => {
     return toggle;
   }
 
-  it("closes on Escape, and gives the keyboard back to its button if it had it", async () => {
-    const toggle = setup();
-    screen.getByRole("button", { name: "Files page" }).focus();
+  it("takes the keyboard when it drops down, and gives it back on Escape", async () => {
+    render(<Bar />);
+    const button = screen.getByRole("button", { name: "Environment" });
+    await userEvent.click(button);
+    expect(screen.getByRole("complementary", { name: "Environment" })).toHaveFocus();
     await userEvent.keyboard("{Escape}");
-    expect(toggle).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "Environment" })).toHaveFocus();
+    expect(button).toHaveFocus();
   });
 
   it("leaves the keyboard with whoever is typing elsewhere", async () => {

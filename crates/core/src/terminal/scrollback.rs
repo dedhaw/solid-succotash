@@ -17,6 +17,8 @@ pub(super) struct Scrollback {
     end: u64,
     /// As the trimmed bytes left the terminal.
     trimmed: Modes,
+    /// How many times it was cleared, for a client to notice that it was.
+    clears: u64,
 }
 
 impl Scrollback {
@@ -26,6 +28,7 @@ impl Scrollback {
             limit,
             end: 0,
             trimmed: Modes::default(),
+            clears: 0,
         }
     }
 
@@ -45,6 +48,27 @@ impl Scrollback {
         let mut out = self.trimmed.prefix();
         out.extend(&self.bytes);
         out
+    }
+
+    /// Forgets everything but the line being written, which at a prompt is the
+    /// prompt and what is typed there. Does nothing, and says so, while a
+    /// full-screen program is shown: its screen is not old output, and it would
+    /// not draw it again.
+    pub(super) fn clear(&mut self) -> bool {
+        let mut now = self.trimmed.clone();
+        now.read(self.bytes.iter().copied());
+        if now.alternate() {
+            return false;
+        }
+        let old = self.bytes.iter().rposition(|byte| *byte == b'\n');
+        self.trimmed
+            .read(self.bytes.drain(..old.map_or(0, |at| at + 1)));
+        self.clears += 1;
+        true
+    }
+
+    pub(super) fn clears(&self) -> u64 {
+        self.clears
     }
 
     /// Position just past the newest byte: how many bytes were ever pushed.
@@ -104,6 +128,30 @@ mod tests {
         assert_eq!(scrollback.replay(), b"\x1b[?2004h\x1b[?2004l");
         scrollback.push(b"abcdefgh");
         assert_eq!(scrollback.replay(), b"abcdefgh");
+    }
+
+    #[test]
+    fn clearing_keeps_the_line_being_written_and_the_modes() {
+        let mut scrollback = Scrollback::new(64);
+        scrollback.push(b"\x1b[?2004hone\r\ntwo\r\n$ ls");
+        assert!(scrollback.clear());
+        assert_eq!(scrollback.replay(), b"\x1b[?2004h$ ls");
+        assert_eq!(scrollback.clears(), 1);
+        // Positions go on as before: a client that was up to date still is.
+        let end = scrollback.end();
+        scrollback.push(b"\r\nthree");
+        assert_eq!(scrollback.since(end).as_deref(), Some(&b"\r\nthree"[..]));
+    }
+
+    #[test]
+    fn clearing_leaves_a_full_screen_program_alone() {
+        let mut scrollback = Scrollback::new(64);
+        scrollback.push(b"one\r\n\x1b[?1049h~\r\n~");
+        let before = scrollback.replay();
+        assert!(!scrollback.clear());
+        assert_eq!(scrollback.replay(), before);
+        scrollback.push(b"\x1b[?1049l$ ");
+        assert!(scrollback.clear());
     }
 
     #[test]

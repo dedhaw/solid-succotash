@@ -1,12 +1,12 @@
 //! Fakes for tests of this service, here and in the daemon's route tests.
 //! With them a test never runs a real agent CLI or touches a real login.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
 use async_trait::async_trait;
-use workspace_protocol::agents::ChatMode;
+use workspace_protocol::agents::{AgentReport, ChatMode};
 
 use super::chat::{claude::ClaudeAdapter, ChatAdapter, ChatCodec};
 use super::runner::Limits;
@@ -27,8 +27,13 @@ pub struct FakeRunner {
     /// program name -> what a command of it that is read prints.
     printed: StdMutex<HashMap<String, String>>,
     calls: StdMutex<Vec<String>>,
+    /// Programs too old to know any flag that is asked about.
+    old: HashSet<String>,
+    home: Option<PathBuf>,
     /// Where each command whose output is read was run, in order.
     directories: StdMutex<Vec<PathBuf>>,
+    /// Called while a command of the person's is being started.
+    starting: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl FakeRunner {
@@ -39,6 +44,19 @@ impl FakeRunner {
             .lock()
             .unwrap()
             .insert(program.to_string(), (version.map(str::to_string), status));
+        self
+    }
+
+    /// Makes `program` an old version, whose help lists no new flag.
+    pub fn old(mut self, program: &str) -> Self {
+        self.old.insert(program.to_string());
+        self
+    }
+
+    /// Sets the home directory. Without it there is none: never the
+    /// developer's own.
+    pub fn home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
         self
     }
 
@@ -79,6 +97,13 @@ impl FakeRunner {
     /// Where each command whose output is read was run, in order.
     pub fn directories(&self) -> Vec<PathBuf> {
         self.directories.lock().unwrap().clone()
+    }
+
+    /// Calls `starting` while a command of the person's is being started. If
+    /// it waits, the start does.
+    pub fn starting(mut self, starting: impl Fn() + Send + Sync + 'static) -> Self {
+        self.starting = Some(Box::new(starting));
+        self
     }
 
     fn name<'a>(&'a self, program: &'a Path) -> &'a str {
@@ -125,6 +150,9 @@ pub const FAKE_PATH: &str = "/fake/bin:/usr/bin:/bin";
 impl CommandRunner for FakeRunner {
     /// Not the developer's own, which reads their profile.
     fn shell(&self) -> PathBuf {
+        if let Some(starting) = &self.starting {
+            starting();
+        }
         PathBuf::from("/bin/sh")
     }
 
@@ -137,6 +165,18 @@ impl CommandRunner for FakeRunner {
             .unwrap()
             .contains_key(program)
             .then(|| PathBuf::from("/fake/bin").join(program))
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.home.clone()
+    }
+
+    fn claude_config(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn knows_flag(&self, program: &Path, _flag: &str) -> bool {
+        !self.old.contains(self.name(program))
     }
 
     async fn first_line(&self, program: &Path, args: &[String]) -> Option<String> {
@@ -191,6 +231,8 @@ pub struct FakeSpawner {
     exits_at_once: Option<(EventBus, i32)>,
     /// terminal id -> when it last printed or was typed into.
     activity: StdMutex<HashMap<String, u64>>,
+    /// terminal id -> what the agent in it says.
+    reports: StdMutex<HashMap<String, AgentReport>>,
 }
 
 /// A worktrees feature that lists what it is told to and remembers what it
@@ -285,6 +327,12 @@ impl FakeSpawner {
         self.active_at(id, super::now_ms());
     }
 
+    /// The agent in the terminal `id` says this from now on. Announce it with
+    /// `terminal` / `status`.
+    pub fn say(&self, id: &str, report: AgentReport) {
+        self.reports.lock().unwrap().insert(id.to_string(), report);
+    }
+
     /// Every terminal started again so far, as (terminal id, request).
     pub fn respawns(&self) -> Vec<(String, SpawnRequest)> {
         self.respawns.lock().unwrap().clone()
@@ -315,6 +363,10 @@ impl Spawner for FakeSpawner {
 
     fn last_activity_ms(&self, id: &str) -> Option<u64> {
         self.activity.lock().unwrap().get(id).copied()
+    }
+
+    fn report(&self, id: &str) -> Option<AgentReport> {
+        self.reports.lock().unwrap().get(id).cloned()
     }
 
     fn respawn(&self, id: &str, request: SpawnRequest) -> Result<()> {

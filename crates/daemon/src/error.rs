@@ -46,6 +46,7 @@ impl From<Error> for ApiFailure {
         let (status, code) = match &error {
             Error::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             Error::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid"),
+            Error::OwnAddress(_) => (StatusCode::BAD_REQUEST, "own_address"),
             Error::NotImplemented(_) => (StatusCode::NOT_IMPLEMENTED, "not_implemented"),
             Error::Io(_) | Error::Other(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
@@ -80,6 +81,7 @@ mod tests {
                 "invalid",
                 "invalid request: x",
             ),
+            (Error::OwnAddress("x".into()), 400, "own_address", "x"),
             (
                 Error::NotImplemented("x"),
                 501,
