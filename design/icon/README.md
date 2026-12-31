@@ -1,6 +1,6 @@
 # App icon
 
-The icon agreed on the design canvas on 31 Dec 2026. Design only: the apps still ship the old placeholder icon, and nothing under `apps/` uses these files yet. The app has no final name, so the icon is a symbol with no letters.
+The icon agreed on the design canvas on 31 Dec 2026. The Mac app ships it (`apps/desktop/src-tauri/icons`). Otherwise design only: the apps still ship the old placeholder icon, and nothing else under `apps/` uses these files yet. The app has no final name, so the icon is a symbol with no letters.
 
 | Dark | Light |
 |---|---|
@@ -25,9 +25,20 @@ The icon agreed on the design canvas on 31 Dec 2026. Design only: the apps still
 - `icon-dark-small.svg`, `icon-light-small.svg`: for 32 px and below. The two smallest boxes are joined into one.
 - `IconPair.dc.html`: the artboard as it is on the canvas ("Round 8: the dark and light pair"). It loads a `support.js` that only exists on the canvas; opened directly it still shows the drawing.
 
+## The Mac app's icon files
+
+`apps/desktop/src-tauri/icons` holds the dark icon. Nothing builds these files; to remake them after the drawing changes:
+
+1. Render the SVG to PNG at each size on a transparent canvas, one render per size (not one large render scaled down). They were made with headless Chromium: a page with a transparent background holding the SVG, `--default-background-color=00000000 --window-size=N,N --screenshot`.
+2. The tile does not fill the canvas. Apple's grid is a tile of 824 in a canvas of 1024, and the tile is snapped to whole pixels with equal margins: 14 in 16, 26 in 32, 52 in 64, 104 in 128, 206 in 256, 412 in 512, 824 in 1024. The 16 and 32 px renders use `icon-dark-small.svg`.
+3. `32x32.png`, `128x128.png`, `128x128@2x.png` (256) and `icon.png` (512) are those renders. `icon.icns` is all seven sizes, put in an `.iconset` folder and packed with `iconutil -c icns`.
+4. `icon.ico` (Windows, not shipped today) fills the canvas: 16, 24, 32, 48, 64 and 256 px, stored as PNG, with the 32 px one first.
+
+The tile has no drop shadow, which Apple's template has.
+
 ## Not done yet
 
-- The real icon files for the Mac and iPhone apps (`apps/desktop/src-tauri/icons`, `apps/mobile/src-tauri/icons`) and the favicon.
+- The real icon files for the iPhone app (`apps/mobile/src-tauri/icons`) and the favicon.
 - A one-colour version for the menu bar.
 - At 16 px the pupil is about one pixel tall, so that size may need its own drawing.
 - The icon has not been checked against existing logos or trademarks.
