@@ -19,6 +19,7 @@ decided, why, and what enforces it.
 | [009](009-test-tiers-and-what-ci-runs.md) | Test tiers and what CI runs | Accepted | 2026-12-30 |
 | [010](010-only-the-owner-approves-changes-to-main.md) | Only the owner approves changes to main | Accepted | 2026-12-31 |
 | [011](011-new-worktrees-get-ignored-files.md) | New worktrees get the ignored files `.worktreeinclude` names | Accepted | 2026-12-31 |
+| [015](015-outside-text-reaches-an-agent-only-through-a-person.md) | Outside text reaches an agent only through a person, quoted and named | Proposed | 2026-12-31 |
 | [012](012-a-repositorys-command-runs-only-as-approved.md) | A repository's command runs only as the user approved it | Accepted | 2026-12-31 |
 | [013](013-the-phone-keeps-tokens-in-the-keychain.md) | The phone keeps daemon tokens in the Keychain | Proposed | 2026-12-31 |
 | [014](014-a-phone-pairs-with-a-one-time-code.md) | A phone pairs with a one-time code | Proposed | 2026-12-31 |

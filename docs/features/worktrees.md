@@ -550,6 +550,7 @@ answer kept for `/pulls`.
 type PullFailures = {
   number: number; url: string;
   commit: string;         // the checks ran on this one, maybe not the worktree's
+  from_fork: boolean;     // its branch is in another repository, or GitHub did not say
   checks: {
     name: string; workflow: string | null;
     result: string;       // failure, timed_out, cancelled, action_required, error…
@@ -596,6 +597,31 @@ type PullComments = {
   characters and all of them at 40,000, the newest kept.
 - `404 not_found`: no such worktree, or its branch has no pull request.
   `502 unavailable`: GitHub could not be asked, with the reason as below.
+
+### Handing it to an agent
+
+While a pull request is open, the menu of its button on a workspace's row has
+**Fix failing checks…** (when one failed) and **Address comments…**; the palette
+has both for the selected workspace. Each opens a dialog (`PullFeedback.tsx`)
+that asks GitHub, lists what it said, and lets the person tick what to pass on.
+Comments by somebody who does not belong to the project, apps included, start
+unticked. So do all checks of a pull request from a fork, marked as such: a log
+holds whatever the fork's code printed. A text of more than one line has its
+number of lines under it, and says so when it scrolls. **Add to message** puts the ticked ones in the text bar of the agent
+that is picked there (docs/features/agents.md, "Text put in the text bar").
+Nothing is sent: the person reads it and does that. If no text bar can take it,
+the dialog stays open and says why.
+
+The message (`feedback.ts`) follows
+[ADR-015](../adr/015-outside-text-reaches-an-agent-only-through-a-person.md): one
+request in the app's words, a line that says others wrote the rest, then each
+text in a fence of its own, with who wrote it in front. Characters that do not
+show are written as their codes, in the dialog too. One text is at most 14,000
+characters and the message 60,000; what does not fit is counted.
+
+The dialog also says when no check failed, how many have not finished, how many
+older comments are only on GitHub, and why GitHub could not be read, with
+**Try again**.
 
 ### Limits
 

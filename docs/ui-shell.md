@@ -760,9 +760,12 @@ staggered rise.
   for the eye only (`aria-hidden`): the row's tooltip gains a line ("Pull
   request #108 Title — checks passing"), which is also the row's description,
   the one place a screen reader hears of it (the row's name stays branch and
-  status). The hover actions gain **Open pull request #108** (first, on main
-  too), which shows the page in a browser tab as a link in an agent's answer
-  does (`openPull`). The palette has "Open pull request #108: Title"
+  status). The hover actions gain **Pull request #108** (first, on main
+  too): while it is open a menu (`RowMenu.tsx`, as for "Move to…") with **Open on
+  GitHub**, **Fix failing checks…** and **Address comments…**
+  (docs/features/worktrees.md, "Handing it to an agent"); once it is merged or
+  closed a button that opens it. Opening shows the page in a browser tab as a
+  link in an agent's answer does (`openPull`). The palette has "Open pull request #108: Title"
   (`workspace.openPull`; the title is cut at 80 characters, and left out with
   its colon when empty) while the selected workspace has one. Only an
   `https:` or `http:` address is opened (`pullLink`, any host): with another
