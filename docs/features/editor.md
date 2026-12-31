@@ -56,9 +56,12 @@ and a remote one.
   one-line diff.
 - Binary files, files that are not UTF-8, and files over 5 MB are not opened;
   the tab says why.
-- An editor tab with no file (the new-tab menu's "Editor", or the **New file**
-  command) shows a path field: it creates the file (and any missing folders)
-  in the selected worktree, or opens it if it is already there.
+- **An editor tab with no file** (the new-tab menu's "Editor", or the **New
+  file** command) is an empty buffer called **Untitled**, with the selected
+  worktree's file tree beside it (see "The untitled tab" below). Pick a file
+  in the tree to open it, or type: the language is detected from the text, and
+  saving (Mod+Shift+S, or Mod+S) asks for a path and makes the tab that
+  file's tab.
 - **Go to file** (Mod+P): the command palette lists the files of the selected
   worktree; type part of a name or path and press Enter to open the file. See
   "Go to file and go to line" below.
@@ -67,15 +70,55 @@ and a remote one.
 - **Find in the file** (Mod+F with the editor focused) is CodeMirror's own
   find bar, with replace, Enter / Shift+Enter for the next and previous match
   and Escape to close.
-- Commands, against the focused editor tab: Save file (Mod+S), Close file
-  (Mod+W), Next / Previous open file (Mod+Shift+] / [), New file, and "Open
-  file: <path>" for every open one.
+- Commands, against the focused editor tab: Save file (Mod+S), Save as…
+  (Mod+Shift+S, on an untitled tab), Close file (Mod+W), Next / Previous open
+  file (Mod+Shift+] / [), New file, and "Open file: <path>" for every open
+  one.
 
 A window of its own (`?view=editor`, "Open Editor in a new window") has no
 Environment tray, so it still shows the older panel: a file tree for the
 active worktree beside inner file tabs (`EditorPanel.tsx`, `FileTree.tsx`),
 with its own "Show ignored files", refresh, and a tree/file switch on narrow
 screens. The two share the store, the API client and `CodeEditor`.
+
+## The untitled tab
+
+An editor tab whose `ref` names no file (`UntitledView.tsx`).
+
+- **Files.** The left column is `FileTree` on the selected worktree (ignored
+  files hidden), listed again each time the tab comes back into view. A file
+  picked there opens through `openFile`: it takes the tab's place while the
+  buffer is empty, and opens in a tab beside it once something was typed. The
+  column is left out when the pane is narrower than 520px, and when no
+  worktree is selected.
+- **The buffer** starts empty and as plain text. The header says "Untitled"
+  and the language. Its text is kept in `untitled.ts` by workspace tab id,
+  and in `localStorage["editor.untitled"]` (texts up to 1 MB, the 20 newest),
+  so it survives a reload of the window as a file's unsaved text does. A tab
+  with text shows the unsaved dot, is not used up by `openFile`, and asks
+  before it closes (**Discard** or Cancel).
+- **Language detection** (`detect.ts`, `detectLanguage(text)`) runs 250 ms
+  after typing pauses, on the first 20,000 characters, and answers with one
+  of the keys of `language.ts` or null. JSON is told by parsing it (or by how
+  an unfinished object begins); HTML, SVG, XML and Vue by how the text
+  begins; Python, Rust, JavaScript, CSS and Markdown by a few line patterns
+  each, scored, with a floor under which the text stays plain. A script with
+  type annotations is TypeScript, one with tags in it JSX or TSX. It is a
+  guess: the name given on save decides from then on. `CodeEditor` takes the
+  answer as its `language` prop and swaps the highlighting in place.
+- **Saving.** "Save as…" (Mod+Shift+S), "Save file" (Mod+S) and the header's
+  **Save as…** button all turn the header into a path field, relative to the
+  selected worktree. It starts as `untitled.<ext>` with the name selected;
+  the extension is the detected language's (`txt` for plain text). Enter
+  saves, Escape cancels. The save is `POST /api/fs/create` (which makes any
+  missing folders) and then `PUT /api/fs/file` with the text; the tab's `ref`
+  is then set to the file (`updateTab`), so it is the same tab, now a file's.
+  If the path is already a file, a confirm asks **Replace** or Cancel first;
+  if that file is open in another tab, that tab is shown and refreshed, and
+  the untitled one closes. A refusal from the daemon is shown under the
+  header and the text stays. New text is written with `\n` line endings.
+- Without a selected worktree the buffer still takes text, but there is
+  nowhere to save it: no tree, no Save as.
 
 ## Opening a file from another feature
 
@@ -229,14 +272,16 @@ save that fails that way has the same effect. A change of daemon URL
 ## UI notes
 
 - `tab.tsx` is the tab kind; `EditorTab.tsx` has its view (header, banner,
-  code; the path field of a tab with no file), its label and its close guard.
+  code), its label and its close guard. `UntitledView.tsx` is the view of a
+  tab with no file, `untitled.ts` its text and `detect.ts` the language guess.
   `Background.tsx` is mounted once per workspace window: the
   `workspace:open-file` listener, the commands, the root checks. `open.ts` is
   what other features import.
 - `CodeEditor.tsx` is the only file that touches CodeMirror. It takes
   `path`, `initialValue` and `onChange`, plus optionally `value` + `revision`
-  (replace the text in place), `marks`, `visible`, `takeFocus` and `docId`
-  (so `reveal.ts` can move its cursor), and is
+  (replace the text in place), `language` (a key of `language.ts` or null,
+  used instead of the path's and followed when it changes), `marks`,
+  `visible`, `takeFocus` and `docId` (so `reveal.ts` can move its cursor), and is
   replaced by a textarea in the view tests. Tab views stay mounted and are
   hidden with `visibility`, so the editor keeps its size; it measures again
   when its tab is shown and whenever its box changes (a `ResizeObserver`: a
@@ -259,6 +304,12 @@ save that fails that way has the same effect. A change of daemon URL
 
 ## Not built yet
 
+- "Save as…" is for an untitled tab only: a file that has a name cannot be
+  saved under another. The older panel of an editor window of its own
+  (`?view=editor`) has no untitled buffer; its tree has a "new file" field.
+- The untitled tab's language cannot be chosen by hand, and the detector
+  knows only the languages the editor highlights.
+- Go to line does not reach an untitled tab.
 - Rename and delete have API routes but no buttons.
 - Change bars do not cover edits that are not saved yet.
 - No search across files, no side-by-side diff for conflicts.

@@ -37,6 +37,41 @@ describe("parseBlocks", () => {
     ]);
   });
 
+  it("reads a table: a row of cells over a rule, then rows until a line without a bar", () => {
+    const text = [
+      "Usage:",
+      "| Category | Tokens |",
+      "|----------|-------:|",
+      "| System prompt | 4.2k |",
+      "| a \\| b | 1 | extra |",
+      "| short |",
+      "After.",
+      "",
+      "a | b",
+      "not a rule | here",
+    ].join("\n");
+    expect(parseBlocks(text)).toEqual([
+      { type: "p", text: "Usage:" },
+      {
+        type: "table",
+        align: [null, "right"],
+        head: ["Category", "Tokens"],
+        // Every row is as wide as the head.
+        rows: [
+          ["System prompt", "4.2k"],
+          ["a | b", "1"],
+          ["short", ""],
+        ],
+      },
+      { type: "p", text: "After." },
+      { type: "p", text: "a | b\nnot a rule | here" },
+    ]);
+    // Still streaming: the head alone is a paragraph until its rule arrives.
+    expect(parseBlocks("| Category | Tokens |")).toEqual([
+      { type: "p", text: "| Category | Tokens |" },
+    ]);
+  });
+
   it("shows a fence that is still streaming as code to the end", () => {
     expect(parseBlocks("Look:\n```\nnpm te")).toEqual([
       { type: "p", text: "Look:" },
@@ -334,5 +369,20 @@ describe("Markdown", () => {
     expect(fetched).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
     expect(container.querySelector("iframe")).toBeNull();
+  });
+
+  it("draws a table with as many cells in each row as its head has", () => {
+    render(<Markdown text={"| Name | Size |\n|---|---|\n| **a** | 1 | 9 |\n| b |"} />);
+    expect(screen.getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Name",
+      "Size",
+    ]);
+    expect(screen.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "a",
+      "1",
+      "b",
+      "",
+    ]);
+    expect(screen.getByText("a").tagName).toBe("STRONG");
   });
 });

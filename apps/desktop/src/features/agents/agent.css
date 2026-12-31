@@ -144,6 +144,38 @@
   margin-top: 8px;
 }
 
+.ag-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.ag-table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+}
+
+.ag-table th,
+.ag-table td {
+  padding: 4px 14px 4px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.ag-table th {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ag-table tr:last-child td {
+  border-bottom: 0;
+}
+
 .ag-h {
   color: var(--text);
   font-size: inherit;
@@ -248,31 +280,6 @@
 .ag-details > summary {
   color: var(--text);
   cursor: pointer;
-}
-
-.ag-table-wrap {
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-.ag-table {
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-
-.ag-table th,
-.ag-table td {
-  padding: 4px 10px;
-  border: 1px solid var(--border-strong);
-  text-align: left;
-  vertical-align: top;
-}
-
-.ag-table th {
-  color: var(--text);
-  font-weight: 600;
-  background: var(--bg-sunken);
 }
 
 .ag-img {
@@ -1057,6 +1064,7 @@
 
 /* The thin "Ask anything" pill. One line is 44px; it grows with its text. */
 .ag-bar {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -1068,6 +1076,62 @@
   transition:
     background-color var(--fast) ease,
     border-radius var(--med) var(--ease);
+}
+
+/* ---------- slash commands ---------- */
+/* The list opens over the text bar, as wide as it is, while a command's name is typed. */
+.ag-slash {
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 6;
+  max-height: min(292px, 50vh);
+  overflow-y: auto;
+  cursor: default;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  transform-origin: bottom left;
+  animation-name: ag-pop-up;
+}
+
+.ag-slash-item {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  color: var(--text-soft);
+  font: 12.5px / 18px var(--font-ui);
+  cursor: pointer;
+}
+
+.ag-slash-item[aria-selected="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ag-slash-name {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-slash-hint {
+  color: var(--text-faint);
+}
+
+.ag-slash-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Files are being dragged over the bar: dropping them adds their paths. */

@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import type { ChatCommand } from "./chat";
+import {
+  APP_COMMANDS,
+  appCommand,
+  matchCommands,
+  needsArguments,
+  parseSlash,
+  slashCommands,
+  slashQuery,
+} from "./commands";
+
+const command = (name: string, more: Partial<ChatCommand> = {}): ChatCommand => ({
+  name,
+  description: "",
+  argument_hint: null,
+  aliases: [],
+  ...more,
+});
+const names = (commands: ChatCommand[]) => commands.map((each) => each.name);
+
+describe("slashQuery", () => {
+  it("is what is typed of the name, while the message is one word after a slash", () => {
+    expect(slashQuery("/")).toBe("");
+    expect(slashQuery("/Co")).toBe("co");
+    expect(slashQuery("/anthropic-skills:pdf")).toBe("anthropic-skills:pdf");
+  });
+
+  it("is null once arguments follow, and for a message that is not a command", () => {
+    expect(slashQuery("")).toBeNull();
+    expect(slashQuery("/compact ")).toBeNull();
+    expect(slashQuery("/model sonnet")).toBeNull();
+    expect(slashQuery("fix /etc/hosts")).toBeNull();
+    expect(slashQuery(" /compact")).toBeNull();
+    expect(slashQuery("/one\n/two")).toBeNull();
+  });
+});
+
+describe("matchCommands", () => {
+  const all = [
+    command("recap"),
+    command("compact"),
+    command("usage", { aliases: ["cost", "stats"] }),
+    command("context"),
+    command("co"),
+    command("clear", { aliases: ["reset", "new"] }),
+  ];
+
+  it("brings up everything for an empty query, in the order given", () => {
+    expect(names(matchCommands(all, ""))).toEqual(names(all));
+  });
+
+  it("puts the exact name first, then names that start so, aliases, and names that contain it", () => {
+    expect(names(matchCommands(all, "co"))).toEqual(["co", "compact", "context", "usage"]);
+    expect(names(matchCommands(all, "CA"))).toEqual(["recap"]);
+    expect(names(matchCommands(all, "new"))).toEqual(["clear"]);
+    expect(names(matchCommands(all, "re"))).toEqual(["recap", "clear"]);
+    expect(matchCommands(all, "zzz")).toEqual([]);
+  });
+});
+
+describe("the app's own commands", () => {
+  it("come first and stand in for a provider's of the same name", () => {
+    const listed = [command("compact"), command("clear", { description: "The agent's" })];
+    const merged = slashCommands(listed);
+    expect(names(merged)).toEqual([...names([...APP_COMMANDS]), "compact"]);
+    expect(merged.find((each) => each.name === "clear")?.app).toBe(true);
+  });
+
+  it("are found by name or alias, whatever follows", () => {
+    expect(appCommand("/clear")?.name).toBe("clear");
+    expect(appCommand("  /NEW  ")?.name).toBe("clear");
+    expect(appCommand("/reset the lot")?.name).toBe("clear");
+    expect(appCommand("/clearly")).toBeNull();
+    expect(appCommand("/compact")).toBeNull();
+    expect(appCommand("clear")).toBeNull();
+  });
+});
+
+describe("parseSlash", () => {
+  it("splits a command into its name and its arguments", () => {
+    expect(parseSlash("/model  sonnet ")).toEqual({ name: "model", args: "sonnet" });
+    expect(parseSlash("/Compact keep\nthe plan")).toEqual({
+      name: "compact",
+      args: "keep\nthe plan",
+    });
+    expect(parseSlash("/usage")).toEqual({ name: "usage", args: "" });
+    expect(parseSlash("/")).toBeNull();
+    expect(parseSlash("hello /usage")).toBeNull();
+  });
+});
+
+describe("needsArguments", () => {
+  it("is true only when the hint starts with a required argument", () => {
+    expect(needsArguments(command("model", { argument_hint: "<model>" }))).toBe(true);
+    expect(needsArguments(command("compact", { argument_hint: "[instructions]" }))).toBe(false);
+    expect(
+      needsArguments(command("compact", { argument_hint: "<optional custom instructions>" })),
+    ).toBe(false);
+    expect(needsArguments(command("usage"))).toBe(false);
+  });
+});

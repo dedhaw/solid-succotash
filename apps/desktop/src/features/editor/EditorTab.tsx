@@ -1,23 +1,24 @@
 /**
  * The editor tab: one tab is one file. The header names the file and says
  * whether it is saved; the body is the code. The file tree is not here: it is
- * the Environment tray's Files tab. After `design/prototype/js/editor.js`.
+ * the Environment tray's Files tab. A tab with no file yet is `UntitledView`. After `design/prototype/js/editor.js`.
  */
 
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CodeIcon } from "../../app/icons/ws";
 import { confirm } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { findTab } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
-import { DaemonError } from "../../lib/daemon";
 import type { TabLabelProps, TabViewProps } from "../tabs";
-import { createEntry, fileDiff } from "./api";
+import { fileDiff } from "./api";
 import { CodeEditor } from "./CodeEditor";
-import { languageName } from "./language";
+import { languageLabel, languageName } from "./language";
 import { type LineMark, marksFromDiff } from "./marks";
-import { fileRef, openFile, parseFileRef } from "./open";
+import { fileRef, parseFileRef } from "./open";
 import { type Tab as Doc, isDirty, rootName, sameRoot, tabId, useEditor } from "./store";
+import { UntitledView } from "./UntitledView";
+import { dropUntitled, untitledText } from "./untitled";
 import "./editor.css";
 import { Loader } from "../../app/ui/Loader";
 
@@ -38,32 +39,6 @@ const WORDS: Record<Status, string> = {
   saving: "Saving…",
   conflict: "Not saved",
   updated: "Updated from disk",
-};
-
-/** What the header calls each language `language.ts` knows. */
-const LANGUAGE_LABELS: Record<string, string> = {
-  js: "JavaScript",
-  mjs: "JavaScript",
-  cjs: "JavaScript",
-  jsx: "JSX",
-  ts: "TypeScript",
-  mts: "TypeScript",
-  cts: "TypeScript",
-  tsx: "TSX",
-  json: "JSON",
-  jsonc: "JSON",
-  css: "CSS",
-  html: "HTML",
-  htm: "HTML",
-  svg: "SVG",
-  xml: "XML",
-  vue: "Vue",
-  md: "Markdown",
-  markdown: "Markdown",
-  mdx: "MDX",
-  py: "Python",
-  pyi: "Python",
-  rs: "Rust",
 };
 
 const findDoc = (id: string) => useEditor.getState().tabs.find((doc) => doc.id === id);
@@ -90,21 +65,23 @@ export function saveDoc(id: string): Promise<boolean> {
 
 /**
  * The close guard of the editor kind (docs/ui-shell.md): a file with unsaved
- * changes asks before its tab closes.
+ * changes, or an untitled tab with text in it, asks before its tab closes.
  */
 export function guardClose(tab: { id: string; ref?: string }, paneId: string): boolean {
   const file = parseFileRef(tab.ref);
   const doc = file && findDoc(tabId(file.root, file.path));
-  if (!doc || !isDirty(doc)) return true;
+  const untitled = !file && untitledText(tab.id) !== "";
+  if (!untitled && (!doc || !isDirty(doc))) return true;
   useWorkspace.getState().activateTab(paneId, tab.id);
   void confirm({
-    title: `Close ${doc.name}?`,
-    body: "It has unsaved changes.",
+    title: `Close ${doc ? doc.name : "Untitled"}?`,
+    body: doc ? "It has unsaved changes." : "Its text has not been saved to a file.",
     confirmLabel: "Discard",
     danger: true,
   }).then((discard) => {
     if (!discard) return;
-    useEditor.getState().close(doc.id, true);
+    if (doc) useEditor.getState().close(doc.id, true);
+    else dropUntitled(tab.id);
     // The tab may have moved to another pane while the question was open.
     const workspace = useWorkspace.getState();
     const hit = findTab(workspace, (candidate) => candidate.id === tab.id);
@@ -393,9 +370,7 @@ function FileView({
           <span className="ed-file">{name}</span>
         </div>
         {doc?.status === "ready" ? <StatusWord status={status} /> : null}
-        {language ? (
-          <span className="ed-lang ws-mono">{LANGUAGE_LABELS[language] ?? language}</span>
-        ) : null}
+        {language ? <span className="ed-lang ws-mono">{languageLabel(language)}</span> : null}
       </div>
 
       {doc ? <Banner doc={doc} onDiscard={discard} /> : null}
@@ -433,73 +408,9 @@ function FileView({
   );
 }
 
-/** An editor tab with no file yet: name one to open or create it. */
-function BlankView({ paneId, visible, focused }: TabViewProps) {
-  const worktree = useShell((state) => state.activeWorktree);
-  const [path, setPath] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const input = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const idle = !document.activeElement || document.activeElement === document.body;
-    if (visible && focused && idle) input.current?.focus({ preventScroll: true });
-  }, [visible, focused]);
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    const wanted = path.trim().replace(/^\.?\/+/, "");
-    if (!wanted || busy || !worktree) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const entry = await createEntry(worktree, wanted, "file");
-      openFile(worktree, entry.path, paneId);
-    } catch (failure) {
-      // It is there already: open it.
-      if (failure instanceof DaemonError && /already exists$/.test(failure.message)) {
-        openFile(worktree, wanted, paneId);
-        return;
-      }
-      setError(failure instanceof Error ? failure.message : String(failure));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="ed-root ed-blank">
-      {worktree ? (
-        <form className="ed-new" onSubmit={submit}>
-          <input
-            ref={input}
-            className="ed-new-input ws-mono"
-            aria-label="File path"
-            value={path}
-            placeholder="folder/name.ext"
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            onChange={(event) => setPath(event.target.value)}
-          />
-          <button type="submit" className="ed-btn ed-primary" disabled={busy || !path.trim()}>
-            Open
-          </button>
-          {error ? (
-            <p className="ed-new-error" role="alert">
-              {error}
-            </p>
-          ) : null}
-        </form>
-      ) : (
-        <p className="ed-note">No workspace</p>
-      )}
-    </div>
-  );
-}
-
 export function EditorTabView(props: TabViewProps) {
   const file = parseFileRef(props.tab.ref);
-  if (!file) return <BlankView {...props} />;
+  if (!file) return <UntitledView {...props} />;
   // Keyed: a tab shows one file for its whole life, but be safe if a ref changes.
   return <FileView key={props.tab.ref} {...props} root={file.root} path={file.path} />;
 }
@@ -510,7 +421,7 @@ export function EditorTabLabel({ tab }: TabLabelProps) {
   const doc = useDoc(tab.ref);
   const worktree = useShell((state) => state.activeWorktree);
   const foreign = file !== null && (doc?.gone != null || !sameRoot(file.root, worktree));
-  const name = file ? file.path.split("/").pop() || file.path : "Editor";
+  const name = file ? file.path.split("/").pop() || file.path : "Untitled";
   return (
     <>
       <span className="st-tab-icon">

@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -43,9 +44,19 @@ import {
   sendChatMessage,
   setChatMode,
   startChat,
+  stopChat,
   watchChat,
 } from "./chat";
+import {
+  appCommand,
+  matchCommands,
+  needsArguments,
+  type SlashCommand,
+  slashCommands,
+  slashQuery,
+} from "./commands";
 import { HarnessMenu } from "./HarnessMenu";
+import { SlashMenu, slashOptionId, useChatCommands } from "./SlashMenu";
 import { TerminalAgent } from "./TerminalAgent";
 import { Transcript } from "./Transcript";
 import type { Provider } from "./types";
@@ -253,6 +264,24 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const ready = worktree !== null && !loading;
   const canSend = ready && !busy && text.trim() !== "";
 
+  // The slash menu: open while a command's name is being typed, until Escape.
+  const slashId = useId();
+  const slash = chatMode ? slashQuery(text) : null;
+  /** The text the menu was closed at with Escape: it stays closed until the text changes. */
+  const [slashClosed, setSlashClosed] = useState<string | null>(null);
+  const slashWanted = slash !== null && focus && slashClosed !== text;
+  const listed = useChatCommands(providerId, worktree, slashWanted);
+  const matches = useMemo(
+    () => (slashWanted ? matchCommands(slashCommands(listed), slash ?? "") : []),
+    [slashWanted, listed, slash],
+  );
+  const [slashAt, setSlashAt] = useState({ query: slash, index: 0 });
+  // Other letters, other rows: the highlight starts at the best one again.
+  if (slashAt.query !== slash) setSlashAt({ query: slash, index: 0 });
+  const slashIndex = Math.min(slashAt.index, Math.max(matches.length - 1, 0));
+  /** The highlighted command; none when the menu is closed. */
+  const chosen = matches[slashIndex];
+
   const fitInput = useCallback(() => {
     const node = input.current;
     if (!node) return;
@@ -323,9 +352,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * message waits in the queue for the turn to end; `now` (Control+Enter)
    * puts it first and stops the turn, so it goes as soon as the agent lets go.
    */
-  const submit = async (now = false) => {
-    const value = text.trim();
+  const submit = async (now = false, typed?: string) => {
+    const value = (typed ?? text).trim();
     if (!ready || value === "") return;
+    // The app's own commands act on the tab at once and are never sent.
+    if (appCommand(value)) {
+      setText("");
+      newChat();
+      return;
+    }
     setHeld(false);
     if (!busy && queue.length === 0) {
       setText("");
@@ -353,12 +388,62 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     });
   }, [next, busy, ready, held]);
 
+  /**
+   * `/clear`: the tab is an empty chat again, with the same harness. The chat
+   * it showed stays on the daemon; its agent is stopped unless it is in the
+   * middle of a turn, which it finishes.
+   */
+  const newChat = () => {
+    setError(null);
+    setPending(null);
+    setQueue([]);
+    setHeld(false);
+    if (!session || !worktree) return;
+    // Already gone is as good as stopped.
+    if (session.running && !turn) stopChat(session.id).catch(() => {});
+    setFresh(tab.id, worktree, true);
+    updateTab(tab.id, { ref: undefined });
+  };
+
+  /**
+   * A row of the slash menu was chosen. `complete` (Tab) writes its name
+   * into the text bar for its arguments to follow; otherwise it runs, unless
+   * it cannot do without arguments.
+   */
+  const pickSlash = (command: SlashCommand, complete: boolean, now = false) => {
+    if (complete || needsArguments(command)) {
+      setText(`/${command.name} `);
+      input.current?.focus({ preventScroll: true });
+      return;
+    }
+    void submit(now, `/${command.name}`);
+  };
+
   const stopTurn = () => {
     if (!session) return;
     interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (chosen && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+      const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+      if (step !== 0) {
+        event.preventDefault();
+        const index = (slashIndex + step + matches.length) % matches.length;
+        setSlashAt({ query: slash, index });
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSlashClosed(text);
+        return;
+      }
+      if ((event.key === "Tab" || event.key === "Enter") && !event.shiftKey) {
+        event.preventDefault();
+        pickSlash(chosen, event.key === "Tab", event.ctrlKey || event.metaKey);
+        return;
+      }
+    }
     if (event.key === "Tab" && event.shiftKey && hasModes) {
       event.preventDefault();
       cycleMode();
@@ -578,6 +663,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               input.current?.focus();
             }}
           >
+            {chosen ? (
+              <SlashMenu
+                id={slashId}
+                commands={matches}
+                active={slashIndex}
+                onHover={(index) => setSlashAt({ query: slash, index })}
+                onPick={(command) => pickSlash(command, false)}
+              />
+            ) : null}
             <textarea
               ref={input}
               className="ag-input"
@@ -590,6 +684,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                   : undefined
               }
               aria-label="Message"
+              aria-autocomplete="list"
+              aria-controls={chosen ? slashId : undefined}
+              aria-activedescendant={chosen ? slashOptionId(slashId, slashIndex) : undefined}
               autoComplete="off"
               spellCheck={false}
               onChange={(event) => setText(event.target.value)}
