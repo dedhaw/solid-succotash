@@ -175,6 +175,10 @@ pub enum Update {
         error: Option<String>,
         duration_ms: Option<u64>,
         cost_usd: Option<f64>,
+        /// What started the turn, when it was not a user message: the
+        /// provider's word for it (`task-notification`: a background task
+        /// ended and woke the agent). `None`: a user message did.
+        origin: Option<String>,
     },
     /// Something the harness or a hook says to the person. `once`: not said
     /// again if the transcript already has it (a start hook runs again each
@@ -191,6 +195,10 @@ pub enum Update {
     Send(String),
     /// The line could not be understood. It is counted and skipped.
     Malformed,
+    /// The agent is working on a turn. Said for every turn, also for one the
+    /// agent starts by itself (a background task ended and woke it), and more
+    /// than once in a turn.
+    TurnStart,
 }
 
 /// One provider's chat dialect.
@@ -543,6 +551,9 @@ struct State {
     /// Lines for the agent's standard input. `None` once it is closed.
     stdin: Option<mpsc::UnboundedSender<String>>,
     turn_active: bool,
+    /// User messages the agent has not yet ended a turn for. A turn the
+    /// agent started by itself can end while one is still owed an answer.
+    owed: u32,
     interrupting: bool,
     stopping: bool,
     /// Status when no turn is running: idle, done or failed.
@@ -771,6 +782,7 @@ impl Service {
                 quiet: false,
                 stdin: Some(lines),
                 turn_active: false,
+                owed: 0,
                 interrupting: false,
                 stopping: false,
                 resting: ChatStatus::Idle,
@@ -1373,6 +1385,7 @@ impl State {
         };
         self.write(line);
         self.turn_active = true;
+        self.owed += 1;
         self.interrupting = false;
         self.publish_session();
         let index = self.index_of(number).expect("the item was just added");
@@ -1545,6 +1558,12 @@ impl State {
                 diff,
                 diff_truncated,
             } => {
+                // What ends in an error once the user has asked the turn or
+                // the chat to stop was stopped: it did not fail by itself.
+                let status = match status {
+                    ToolStatus::Failed if self.interrupting || self.stopping => ToolStatus::Stopped,
+                    other => other,
+                };
                 if let Some(index) = self.index_of_key(&key) {
                     if let ChatItemBody::Tool {
                         output: printed,
@@ -1611,13 +1630,17 @@ impl State {
                 error,
                 duration_ms,
                 cost_usd,
+                origin,
             } => {
                 let interrupted = self.interrupting;
                 let ok = ok && !interrupted;
                 // A sub-agent can outlive a turn that went well (it may run in
-                // the background); nothing else can.
+                // the background), and so can what it is doing; nothing else
+                // can. A call cut short by the user did not fail.
                 self.settle(
-                    if ok {
+                    if interrupted {
+                        ToolStatus::Stopped
+                    } else if ok {
                         ToolStatus::Done
                     } else {
                         ToolStatus::Failed
@@ -1628,7 +1651,12 @@ impl State {
                     self.session.cost_usd = cost_usd;
                 }
                 self.unproven = false;
-                self.turn_active = false;
+                // A turn the agent started by itself answers no message: the
+                // chat goes on working while a user message waits for its own.
+                if origin.is_none() {
+                    self.owed = self.owed.saturating_sub(1);
+                }
+                self.turn_active = self.owed > 0;
                 self.interrupting = false;
                 self.resting = if interrupted {
                     ChatStatus::Idle
@@ -1654,6 +1682,12 @@ impl State {
                 }
             }
             Update::Send(line) => self.write(line),
+            Update::TurnStart => {
+                // Not for an agent that is leaving: its end settles the chat.
+                if self.session.running && !self.stopping {
+                    self.turn_active = true;
+                }
+            }
             Update::Malformed => {
                 self.malformed += 1;
                 // The line itself is not logged: it is the agent's output and
@@ -1731,7 +1765,8 @@ impl State {
 
     /// Closes whatever is still open: streamed text ends, unanswered requests
     /// are cancelled, running tools get `outcome`, and running sub-agents too
-    /// when `subagents_too`.
+    /// when `subagents_too`. Without it a sub-agent that still runs (in the
+    /// background) is left alone, and so are its own calls and text.
     fn settle(&mut self, outcome: ToolStatus, subagents_too: bool) {
         for request_id in self
             .session
@@ -1742,16 +1777,43 @@ impl State {
         {
             self.resolve_permission(&request_id, PermissionStatus::Cancelled);
         }
+        let still_running: Vec<String> = if subagents_too {
+            Vec::new()
+        } else {
+            self.items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.body,
+                        ChatItemBody::Subagent {
+                            status: ToolStatus::Running,
+                            ..
+                        }
+                    )
+                })
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        let goes_on = |subagent: &Option<String>| {
+            subagent
+                .as_ref()
+                .is_some_and(|id| still_running.contains(id))
+        };
         for index in 0..self.items.len() {
             match &mut self.items[index].body {
-                ChatItemBody::Assistant { streaming, .. } if *streaming => {
+                ChatItemBody::Assistant {
+                    streaming,
+                    subagent,
+                    ..
+                } if *streaming && !goes_on(subagent) => {
                     *streaming = false;
                     self.publish_item(index);
                 }
                 ChatItemBody::Tool {
                     status: ToolStatus::Running,
+                    subagent,
                     ..
-                } => self.end_tool(index, outcome, None, None),
+                } if !goes_on(subagent) => self.end_tool(index, outcome, None, None),
                 ChatItemBody::Subagent {
                     status: ToolStatus::Running,
                     ..
@@ -1772,7 +1834,15 @@ impl State {
     fn finish(&mut self, exit_code: Option<i32>, launcher: &Launcher) {
         self.stdin = None;
         self.session.running = false;
-        self.settle(ToolStatus::Failed, true);
+        // Ended by the user, what was running was stopped; else it failed.
+        self.settle(
+            if self.stopping {
+                ToolStatus::Stopped
+            } else {
+                ToolStatus::Failed
+            },
+            true,
+        );
         if self.unproven && !self.stopping {
             // It left before it answered anything: it will not carry this
             // conversation on, and is not asked to again.
@@ -1805,6 +1875,7 @@ impl State {
             self.push(ChatItemBody::Error { message });
         }
         self.turn_active = false;
+        self.owed = 0;
         self.interrupting = false;
         self.session.resumable = launcher.can_resume(self);
         self.publish_session();
@@ -1826,6 +1897,7 @@ impl State {
         self.session.resumable = false;
         self.unproven = false;
         self.turn_active = false;
+        self.owed = 0;
         self.interrupting = false;
         self.resting = ChatStatus::Failed;
         self.push(ChatItemBody::Error {
@@ -1837,7 +1909,7 @@ impl State {
 
 /// Puts a saved chat back in the list, as it was but with nothing left open:
 /// the process it talked to is gone, so its unanswered requests are cancelled
-/// and its running tools and sub-agents failed. Announces nothing. Also
+/// and its running tools and sub-agents stopped. Announces nothing. Also
 /// returns what [`carry_on`] needs if the agent was alive.
 fn restore(
     saved: Saved,
@@ -1885,6 +1957,7 @@ fn restore(
         // Messages sent before the agent is up again wait here.
         stdin: alive.then_some(lines),
         turn_active: false,
+        owed: 0,
         interrupting: false,
         stopping: false,
         resting: saved.resting,
@@ -1896,7 +1969,8 @@ fn restore(
         resume_refused: saved.resume_refused,
     };
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
-    state.settle(ToolStatus::Failed, true);
+    // Cut off by the restart, not by an error of their own.
+    state.settle(ToolStatus::Stopped, true);
     if mid_turn {
         state.push(ChatItemBody::Result {
             ok: false,
@@ -1982,7 +2056,7 @@ async fn carry_on(launcher: Arc<Launcher>, resume: Resume) {
     entry.state.lock().unwrap().greet();
     if mid_turn {
         let mut state = entry.state.lock().unwrap();
-        state.turn_active = false;
+        state.turn_active = state.owed > 0;
         // Stopped or interrupted by the user in the meantime: they do not
         // want it to go on.
         if state.stopping || state.interrupting {
@@ -2027,6 +2101,7 @@ fn revive(launcher: &Arc<Launcher>, entry: &Arc<Entry>, state: &mut State) -> Re
     state.stop = Arc::new(Notify::new());
     state.stopping = false;
     state.interrupting = false;
+    state.owed = 0;
     state.stderr_tail.clear();
     state.unproven = true;
     state.session.running = true;

@@ -1464,7 +1464,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
                 tool: "Bash".into(),
                 kind: ToolKind::Command,
                 target: Some("npm install".into()),
-                status: ToolStatus::Failed,
+                status: ToolStatus::Stopped,
                 added: None,
                 removed: None,
                 description: None,
@@ -1538,7 +1538,7 @@ async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_clos
     let transcript = again.agents.chat.transcript(&session.id).unwrap();
     assert_eq!(transcript.session.status, ChatStatus::Working);
     assert!(!anything_open(&transcript));
-    assert_eq!(transcript.session.subagents[0].status, ToolStatus::Failed);
+    assert_eq!(transcript.session.subagents[0].status, ToolStatus::Stopped);
     // It is working: another message has to wait, as in any turn.
     assert!(again
         .agents
@@ -2585,4 +2585,181 @@ async fn a_restart_writes_again_only_the_chats_it_changed() {
         "a chat cut short in a turn was closed and picked up: that is written"
     );
     again.agents.chat.stop(&mid_turn.id).await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Turns the agent starts by itself, and what the user cut short.
+// ---------------------------------------------------------------------------
+
+fn results(transcript: &ChatTranscript) -> usize {
+    transcript
+        .items
+        .iter()
+        .filter(|item| matches!(item.body, ChatItemBody::Result { .. }))
+        .count()
+}
+
+/// The status of the sub-agent and of its one call.
+fn background_work(transcript: &ChatTranscript) -> (ToolStatus, ToolStatus) {
+    let subagent = transcript.items.iter().find_map(|item| match &item.body {
+        ChatItemBody::Subagent { status, .. } => Some((item.id.clone(), *status)),
+        _ => None,
+    });
+    let (id, subagent) = subagent.expect("a sub-agent");
+    let call = transcript.items.iter().find_map(|item| match &item.body {
+        ChatItemBody::Tool {
+            status,
+            subagent: Some(of),
+            ..
+        } if *of == id => Some(*status),
+        _ => None,
+    });
+    (subagent, call.expect("the sub-agent's call"))
+}
+
+impl Harness {
+    /// A chat whose turn ended while its sub-agent still runs in the
+    /// background.
+    async fn with_background_agent(&self) -> ChatSession {
+        let session = self.start(Some("background")).await;
+        self.until_status(&session.id, ChatStatus::Done)
+            .await
+            .session
+    }
+
+    /// Any line lets the fake go on; this one changes nothing that matters.
+    fn nudge(&self, id: &str) {
+        self.agents.chat.set_mode(id, ChatMode::Auto).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_turn_the_agent_starts_by_itself_shows_as_working_and_ends_like_any_other() {
+    let h = Harness::new();
+    let session = h.with_background_agent().await;
+    let transcript = h.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(texts(&transcript), vec!["Started"]);
+    assert_eq!(results(&transcript), 1);
+    // The turn is over; what the sub-agent is doing in the background is not.
+    assert_eq!(
+        background_work(&transcript),
+        (ToolStatus::Running, ToolStatus::Running)
+    );
+    assert_eq!(transcript.session.subagents[0].status, ToolStatus::Running);
+
+    // The sub-agent ends, which wakes the agent: nobody sent a message.
+    h.nudge(&session.id);
+    let transcript = h
+        .until(&session.id, |transcript| texts(transcript).len() == 2)
+        .await;
+    assert_eq!(transcript.session.status, ChatStatus::Working);
+    assert_eq!(
+        background_work(&transcript),
+        (ToolStatus::Done, ToolStatus::Done)
+    );
+    let busy = h.agents.chat.send(&session.id, "hello").await;
+    assert!(
+        matches!(&busy, Err(Error::Invalid(message)) if message.contains("still working")),
+        "{busy:?}"
+    );
+
+    h.nudge(&session.id);
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Started", "The agent finished"]);
+    assert_eq!(results(&transcript), 2);
+    assert_eq!(transcript.session.cost_usd, Some(0.75));
+    assert!(!anything_open(&transcript));
+}
+
+#[tokio::test]
+async fn a_turn_the_agent_started_by_itself_does_not_end_the_users_turn() {
+    let h = Harness::new();
+    let session = h.with_background_agent().await;
+    // The message arrives just as the sub-agent ends: the agent first runs
+    // the turn that woke it, then the user's.
+    h.agents.chat.send(&session.id, "hello").await.unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| results(transcript) == 2)
+        .await;
+    assert_eq!(texts(&transcript), vec!["Started", "The agent finished"]);
+    assert_eq!(
+        transcript.session.status,
+        ChatStatus::Working,
+        "the message has not been answered yet"
+    );
+    let busy = h.agents.chat.send(&session.id, "hello").await;
+    assert!(matches!(busy, Err(Error::Invalid(_))), "{busy:?}");
+
+    h.nudge(&session.id);
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(
+        texts(&transcript),
+        vec!["Started", "The agent finished", "Hello"]
+    );
+    assert_eq!(results(&transcript), 3);
+}
+
+#[tokio::test]
+async fn a_turn_the_agent_started_by_itself_can_be_interrupted() {
+    let h = Harness::new();
+    let session = h.with_background_agent().await;
+    h.nudge(&session.id);
+    h.until(&session.id, |transcript| {
+        transcript.session.status == ChatStatus::Working && texts(transcript).len() == 2
+    })
+    .await;
+
+    h.agents.chat.interrupt(&session.id).unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Idle).await;
+    assert_eq!(
+        bodies(&transcript).last(),
+        Some(&&ChatItemBody::Result {
+            ok: false,
+            interrupted: true,
+            error: None,
+            duration_ms: Some(7)
+        })
+    );
+    assert!(transcript.session.running);
+    assert!(!anything_open(&transcript));
+}
+
+#[tokio::test]
+async fn a_call_the_user_cut_short_is_stopped_not_failed() {
+    let h = Harness::new();
+    let call = |transcript: &ChatTranscript| {
+        transcript.items.iter().find_map(|item| match &item.body {
+            ChatItemBody::Tool { status, .. } => Some(*status),
+            _ => None,
+        })
+    };
+    // Interrupted: the CLI ends the call with an error of its own.
+    let session = h.start(Some("busy")).await;
+    h.until(&session.id, |transcript| {
+        call(transcript) == Some(ToolStatus::Running)
+    })
+    .await;
+    h.agents.chat.interrupt(&session.id).unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Idle).await;
+    assert_eq!(call(&transcript), Some(ToolStatus::Stopped));
+
+    // Stopped: the agent is gone before it says anything about the call.
+    let session = h.start(Some("crash now")).await;
+    let crashed = h
+        .until(&session.id, |transcript| !transcript.session.running)
+        .await;
+    assert_eq!(
+        call(&crashed),
+        Some(ToolStatus::Failed),
+        "a crash is a failure"
+    );
+    let session = h.start(Some("busy")).await;
+    h.until(&session.id, |transcript| {
+        call(transcript) == Some(ToolStatus::Running)
+    })
+    .await;
+    h.agents.chat.stop(&session.id).await.unwrap();
+    let transcript = h.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(call(&transcript), Some(ToolStatus::Stopped));
+    assert!(!anything_open(&transcript));
 }

@@ -359,6 +359,17 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - A message that was sent at once and could not be sent goes back to the text
   bar. If something else was typed there meanwhile, it is put first in the
   queue, which pauses. It is never dropped.
+- **A turn the agent starts by itself** is a turn like any other. Claude
+  Code starts one when a task it left in the background ends (a sub-agent
+  started with `run_in_background`): the chat is `working` again though
+  nobody sent a message, text streams, a message is refused as "still
+  working", and `POST /interrupt` stops it. The turn ends with its own
+  `result` item. A user message that reached the agent just before such a
+  turn is answered after it: the chat stays `working` from the message until
+  the turn that answers it has ended, so the other turn's end does not look
+  like the answer. When a turn ends well while a sub-agent still runs in the
+  background, that sub-agent, its calls and its text stay `running`; they
+  end when the CLI says so.
 - `POST /interrupt` does nothing, and still answers `204`, when no turn is
   running. The turn's end arrives afterwards as events: a `result` item with
   `interrupted: true` and status `idle`.
@@ -474,7 +485,8 @@ chat was last saved:
 - In every restored chat nothing is left open: unanswered permission requests
   are `cancelled` and `pending` is empty (the process that asked is gone; the
   agent asks again if it still wants to), running tool calls and sub-agents
-  are `failed`, and streamed text is closed.
+  are `stopped` (the restart cut them off; they did not fail), and streamed
+  text is closed.
 - The CLI is started in the background, one task per chat, so a slow or
   missing CLI does not hold the daemon up. Until it is up the chat already
   shows `running: true`; a message sent in that time waits for it. A chat that
@@ -533,7 +545,7 @@ Status, derived by the daemon:
 | status | Means |
 |---|---|
 | `idle` | Nothing asked yet, or the last turn was interrupted or stopped |
-| `working` | A turn is running |
+| `working` | A turn is running: one a message started, or one the agent started by itself |
 | `needs` | A turn is running and waits for a person: `pending` is not empty |
 | `done` | The last turn finished; its answer is in the transcript |
 | `failed` | The last turn ended in an error, or the process died |
@@ -596,8 +608,12 @@ null, an empty list or false); a daemon from before the field never sends it:
   field existed (read it as null). It is cut at 2000 characters. A
   `permission` item has none: a person who answers sees the command itself.
 - Tool and sub-agent `status`: `running`, `done`, `failed` (it reported an
-  error, was interrupted while running, or the agent died first) or `denied`
-  (a person or a permission rule refused it; it did not run).
+  error, or the agent died first), `denied` (a person or a permission rule
+  refused it; it did not run) or `stopped` (it was cut short while it ran,
+  and not by an error: the user interrupted the turn or stopped the chat, or
+  the app restarted). A call that ends in an error after the user asked for
+  the interrupt or the stop is `stopped` too. A daemon older than `stopped`
+  says `failed` for all of these, and a transcript it saved keeps saying so.
 - `added` and `removed` are line counts, set when an `edit` or `write` is
   `done` (a new file counts every line as added). Null otherwise. For a
   sub-agent's own edit the provider may not say what changed; the counts are
@@ -828,8 +844,17 @@ What a Claude Code chat does and does not do:
   the agent gave them and the task itself (the `prompt` of the `Agent` call).
   What a sub-agent says is the `text` blocks of the `assistant` lines whose
   `parent_tool_use_id` is its call; its `stream_event` lines are not read.
-  A sub-agent sent to the background is expected to stay
-  `running` until the CLI reports its end; that path was not exercised.
+  A sub-agent sent to the background stays `running` until the CLI reports
+  its end (`system`/`task_notification`), and so do its own calls. Recorded
+  with Claude Code 2.1.352: the turn's `result` comes first; when the
+  sub-agent ends, the CLI wakes the agent with a turn of its own: `system`/
+  `init`, `system`/`status` with `status: "requesting"`, streamed text, and a
+  second `result` that carries `origin: { kind: "task-notification" }` (a
+  turn a message started has `origin: null`). The daemon takes `status:
+  "requesting"`, which the CLI prints before each request to the model, as
+  the sign that a turn is running, and a `result` with an `origin` as the end
+  of a turn that answers no message. A background sub-agent's own requests
+  print no such `status` line.
 - **Carried on after a restart**, see [After a restart](#after-a-restart).
   Claude Code's own `session_id` is kept for that. Checked by running Claude
   Code 2.1.352 by hand with the arguments above: `session_id` is on the
@@ -1190,7 +1215,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     through one call after another. The run folds whole once text or the end
     of the turn follows it.
   - Failed and denied calls fold with the rest and are counted in red on the
-    folded row ("2 failed"), whose dot is red too. A request that is pending,
+    folded row ("2 failed"), whose dot is red too. A `stopped` call (cut
+    short by Stop, an interrupt or a restart) reads "Stopped npm test" with
+    a plain dot, and is not counted as failed. A request that is pending,
     denied or withdrawn is never folded: it ends the run.
   - A sub-agent's calls are drawn under its row and fold there by the same
     rules while it works. Once it is over it folds with the calls around it

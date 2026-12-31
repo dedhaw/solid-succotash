@@ -328,9 +328,20 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `crash` | starts a tool, complains on stderr and exits with code 3 |
 /// | `quit` | exits with code 0 |
 /// | `bye` | answers "Bye", ends the turn, then exits with code 0 |
+/// | `busy` | starts `npm test` and waits; an interrupt ends the command with an error, then the turn |
+/// | `background` | starts a sub-agent in the background, answers "Started" and ends the turn while the sub-agent runs a command. Then it waits for a line (see below) |
 /// | `mode` | answers "mode <name>": the permission mode it is in, as the CLI names it |
 /// | `which` | answers "resumed <id>" when started with `--resume <id>`, else "fresh" |
 /// | `app was closed` | answers "Carrying on" (the message a cut-short turn is continued with) |
+///
+/// After `background`, the next line it reads ends the sub-agent, which wakes
+/// the agent: a turn nobody asked for, as the CLI prints it (`init`,
+/// `status: requesting`, text, then a `result` with an `origin`). If that
+/// line was a request (a change of mode, say), it streams "The agent" and
+/// waits for one more line: an interrupt ends the turn as interrupted,
+/// anything else ends it with "The agent finished". If that line was a user
+/// message, the woken turn runs to its end without waiting, and after one
+/// more line the message is answered "Hello" in a turn of its own.
 ///
 /// Asked to `initialize`, it lists two slash commands, `compact` and `usage`.
 ///
@@ -497,6 +508,49 @@ while IFS= read -r line; do
     *bye*)
       text_start; text_end 'Bye'; ok
       exit 0 ;;
+    *busy*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm test","description":"Run the tests"}}]}}'
+      while IFS= read -r next; do
+        case "$next" in
+          *'"subtype":"interrupt"'*)
+            say '{"type":"control_response","response":{"subtype":"success","request_id":"interrupt-1","response":{"still_queued":[]}}}'
+            say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"interrupted","is_error":true}]}}'
+            say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":7}'
+            break ;;
+        esac
+      done ;;
+    *background*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"a1","name":"Agent","input":{"subagent_type":"Explore","description":"Wait a while","prompt":"...","run_in_background":true}}]}}'
+      say '{"type":"system","subtype":"task_started","tool_use_id":"a1","subagent_type":"Explore","is_backgrounded":true}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"a1","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"status":"async_launched","agentId":"x1"}}'
+      say '{"type":"assistant","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"sleep 6; echo finished"}}]}}'
+      say '{"type":"system","subtype":"status","status":"requesting"}'
+      text_start; text_end 'Started'
+      say '{"type":"result","subtype":"success","is_error":false,"result":"Started","duration_ms":12,"total_cost_usd":0.5,"origin":null}'
+      IFS= read -r gate || exit 0
+      say '{"type":"user","parent_tool_use_id":"a1","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"finished","is_error":false}]}}'
+      say '{"type":"system","subtype":"task_notification","tool_use_id":"a1","status":"completed","summary":"finished"}'
+      init
+      say '{"type":"system","subtype":"status","status":"requesting"}'
+      text_start; delta 'The agent'
+      case "$gate" in
+        *'"type":"user"'*) ;;
+        *) IFS= read -r gate || exit 0 ;;
+      esac
+      woke='{"type":"result","subtype":"success","is_error":false,"result":"The agent finished","duration_ms":9,"total_cost_usd":0.75,"origin":{"kind":"task-notification","producer":"session-task","runId":"r1"}}'
+      case "$gate" in
+        *'"subtype":"interrupt"'*)
+          say '{"type":"control_response","response":{"subtype":"success","request_id":"interrupt-1","response":{"still_queued":[]}}}'
+          say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":7,"origin":{"kind":"task-notification","producer":"session-task","runId":"r1"}}' ;;
+        *'"type":"user"'*)
+          text_end 'The agent finished'; say "$woke"
+          IFS= read -r gate || exit 0
+          init
+          say '{"type":"system","subtype":"status","status":"requesting"}'
+          text_start; text_end 'Hello'; ok ;;
+        *)
+          text_end 'The agent finished'; say "$woke" ;;
+      esac ;;
     *'"text":"mode"'*)
       text_start; text_end "mode $mode"; ok ;;
     *which*)
