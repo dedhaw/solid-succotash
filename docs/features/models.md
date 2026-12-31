@@ -206,8 +206,9 @@ Text-to-speech, completion and embeddings fit the same shape:
 - The app declares the microphone for iOS too (the same key ends up in the iOS
   app), but dictation has not been tried on a phone.
 - A build signed with the hardened runtime, which notarizing needs, also has to
-  carry the `com.apple.security.device.audio-input` entitlement. The app
-  declares no entitlements today, so in such a build macOS would refuse the
-  microphone. Builds made with `make build` are not signed that way.
+  carry the `com.apple.security.device.audio-input` entitlement, or macOS
+  refuses the microphone. It comes from
+  `apps/desktop/src-tauri/Entitlements.plist`. Builds made with `make build` are
+  not signed that way, and dictation in one that is has not been tried.
 - No streaming or live partial transcripts: one recording in, one text out.
 - No model downloads or management; you install and run the model yourself.
