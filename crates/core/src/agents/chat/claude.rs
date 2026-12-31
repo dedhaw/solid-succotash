@@ -42,6 +42,18 @@
 //!   full name in `response.model`, or `error` for a model it does not know
 //!   (checked by sending both, without a turn).
 //!
+//! - A tool's result is a `user` line with a `tool_result` block and, for
+//!   the agent's own calls, a `tool_use_result` beside it: `stdout` and
+//!   `stderr` for `Bash`, `structuredPatch` for `Edit`, `type: "create"` and
+//!   `content` for a new file. A sub-agent's own calls come with the block
+//!   only.
+//! - A `can_use_tool` request also has a `description` and
+//!   `permission_suggestions`: `addRules`, `addDirectories` and `setMode`
+//!   entries, each with a `destination`. One sent back in the answer's
+//!   `updatedPermissions` is applied; with `destination: "session"` it holds
+//!   for the conversation and nothing is written to a settings file (checked
+//!   for `addRules` and `setMode`).
+//!
 //! Only the fields named here are read. A line is never logged or stored
 //! whole: some carry account details.
 
@@ -50,7 +62,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use workspace_protocol::agents::{
-    ChatCommand, ChatMode, NoticeLevel, PermissionDecision, ToolKind, ToolStatus,
+    ChatCommand, ChatMode, DiffHunk, NoticeLevel, PermissionDecision, PermissionDetail,
+    PermissionSuggestion, ToolKind, ToolStatus,
 };
 
 use super::{ChatAdapter, ChatCodec, ToolCall, Update};
@@ -67,6 +80,30 @@ const MAX_COMMANDS: usize = 1000;
 const MAX_COMMAND_NAME_CHARS: usize = 120;
 const MAX_COMMAND_DESCRIPTION_CHARS: usize = 400;
 const MAX_COMMAND_HINT_CHARS: usize = 200;
+/// Longest one-line summary of a tool call's input, in characters.
+const MAX_SUMMARY_CHARS: usize = 200;
+/// Most of a tool call's output kept, in bytes: the start and the end.
+const MAX_OUTPUT_BYTES: usize = 8 * 1024;
+/// How much of one diff is kept.
+const MAX_DIFF_HUNKS: usize = 20;
+const MAX_DIFF_LINES: usize = 200;
+const MAX_DIFF_BYTES: usize = 16 * 1024;
+const MAX_DIFF_LINE_CHARS: usize = 400;
+/// Unchanged lines shown around a change that is worked out from the text an
+/// edit replaces.
+const DIFF_CONTEXT_LINES: usize = 3;
+/// How much of what a permission request asks for is kept, in bytes.
+const MAX_WRITE_BYTES: usize = 8 * 1024;
+const MAX_PLAN_BYTES: usize = 24 * 1024;
+const MAX_COMMAND_BYTES: usize = 16 * 1024;
+const MAX_JSON_BYTES: usize = 4 * 1024;
+const MAX_PERMISSION_DESCRIPTION_CHARS: usize = 500;
+/// Ways to "always allow" kept from one request, and how big one may be.
+const MAX_SUGGESTIONS: usize = 8;
+const MAX_SUGGESTION_BYTES: usize = 4 * 1024;
+const MAX_SUGGESTION_LABEL_CHARS: usize = 200;
+/// Tool calls remembered until their result arrives.
+const MAX_OPEN_TOOLS: usize = 2000;
 /// Longest name kept for what started a turn.
 const MAX_ORIGIN_CHARS: usize = 64;
 /// Id of the request [`ChatCodec::hello`] sends.
@@ -146,6 +183,11 @@ pub struct ClaudeCodec {
     subagents: HashSet<String>,
     /// Input of each unanswered permission request: allowing one echoes it.
     permission_inputs: HashMap<String, Value>,
+    /// The ways to "always allow" each unanswered request, by the id we gave
+    /// them, as they are sent back: scoped to this conversation.
+    permission_suggestions: HashMap<String, Vec<(String, Value)>>,
+    /// What is remembered of each tool call until its result arrives.
+    open_tools: HashMap<String, OpenTool>,
     interrupts: u64,
     /// The conversation's id as last reported.
     session: Option<String>,
@@ -174,6 +216,8 @@ impl ClaudeCodec {
             closed_text: None,
             subagents: HashSet::new(),
             permission_inputs: HashMap::new(),
+            permission_suggestions: HashMap::new(),
+            open_tools: HashMap::new(),
             interrupts: 0,
             session: None,
             mode_requests: 0,
@@ -283,7 +327,157 @@ impl ClaudeCodec {
             kind,
             target,
             description,
+            summary: self.summary(name, kind, input),
         }
+    }
+
+    /// One line more about a call than its target says. See
+    /// `ChatItemBody::Tool::summary`.
+    fn summary(&self, name: &str, kind: ToolKind, input: &Value) -> Option<String> {
+        let text = |key: &str| input[key].as_str().filter(|text| !text.trim().is_empty());
+        let place = |key: &str| text(key).map(|path| format!("in {}", self.relative(path)));
+        let said = match (name, kind) {
+            ("Read", _) => {
+                let (from, count) = (input["offset"].as_u64(), input["limit"].as_u64());
+                match (from, count, text("pages")) {
+                    (_, _, Some(pages)) => Some(format!("pages {pages}")),
+                    (Some(from), Some(count), _) => Some(format!(
+                        "lines {from}-{}",
+                        from.saturating_add(count.saturating_sub(1))
+                    )),
+                    (Some(from), None, _) => Some(format!("from line {from}")),
+                    (None, Some(count), _) => Some(format!("lines 1-{count}")),
+                    (None, None, None) => None,
+                }
+            }
+            ("Grep", _) => {
+                let parts: Vec<String> = [
+                    place("path"),
+                    text("glob").map(str::to_string),
+                    text("type").map(|kind| format!("{kind} files")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                (!parts.is_empty()).then(|| parts.join(", "))
+            }
+            ("Glob", _) => place("path"),
+            // The plan is in the request to carry it out.
+            ("EnterPlanMode" | "ExitPlanMode", _) => None,
+            ("Skill", _) => text("skill").map(str::to_string),
+            ("ToolSearch", _) => text("query").map(str::to_string),
+            ("AskUserQuestion", _) => input["questions"][0]["question"]
+                .as_str()
+                .map(str::to_string),
+            ("TodoWrite", _) => input["todos"].as_array().map(|todos| match todos.len() {
+                1 => "1 task".to_string(),
+                count => format!("{count} tasks"),
+            }),
+            (_, ToolKind::Other) => input_gist(input),
+            _ => None,
+        };
+        said.map(|text| one_line(&text, MAX_SUMMARY_CHARS))
+            .filter(|text| !text.is_empty())
+    }
+
+    /// What a permission request asks for, in full. `None` when the target
+    /// already says all of it.
+    fn permission_detail(&self, tool: &str, input: &Value) -> Option<PermissionDetail> {
+        let path = |key: &str| {
+            let path = input[key].as_str().unwrap_or("");
+            bounded_target(&self.relative(path))
+        };
+        match tool {
+            "Edit" | "MultiEdit" => {
+                let change = input_change(tool, input)?;
+                Some(PermissionDetail::Diff {
+                    path: path("file_path"),
+                    hunks: change.hunks,
+                    truncated: change.truncated,
+                })
+            }
+            "Write" => {
+                let (text, truncated) = head(input["content"].as_str()?, MAX_WRITE_BYTES);
+                Some(PermissionDetail::Content {
+                    path: path("file_path"),
+                    text,
+                    truncated,
+                })
+            }
+            "ExitPlanMode" if input["plan"].is_string() => {
+                let (text, truncated) = head(input["plan"].as_str()?, MAX_PLAN_BYTES);
+                Some(PermissionDetail::Plan { text, truncated })
+            }
+            "Bash" => {
+                let command = input["command"].as_str()?;
+                if command.chars().count() <= MAX_TARGET_CHARS {
+                    return None;
+                }
+                let (text, truncated) = head(command, MAX_COMMAND_BYTES);
+                Some(PermissionDetail::Command { text, truncated })
+            }
+            "Read" => None,
+            _ => {
+                if input.as_object().is_none_or(|fields| fields.is_empty()) {
+                    return None;
+                }
+                let pretty = serde_json::to_string_pretty(input).ok()?;
+                let (text, truncated) = head(&pretty, MAX_JSON_BYTES);
+                Some(PermissionDetail::Json { text, truncated })
+            }
+        }
+    }
+
+    /// The ways the CLI proposes to not be asked again, as we offer them:
+    /// each with an id, a label in our words and the entry to send back.
+    ///
+    /// Only what stays inside this conversation is offered. Where the CLI
+    /// would write a rule to a settings file (`localSettings` and the like),
+    /// the entry is sent back with `session` as its destination, so a click
+    /// in the app never changes the user's files. A change to a mode the app
+    /// does not have is not offered at all.
+    fn suggestions(&self, list: &Value) -> Vec<(PermissionSuggestion, Value)> {
+        let mut offered = Vec::new();
+        let entries = list.as_array().into_iter().flatten().take(MAX_SUGGESTIONS);
+        for (index, entry) in entries.enumerate() {
+            let label = match entry["type"].as_str() {
+                Some("addRules") if entry["behavior"] == "allow" => rules_label(&entry["rules"]),
+                Some("setMode") => match entry["mode"].as_str().and_then(mode_named) {
+                    Some(ChatMode::AcceptEdits) => {
+                        Some("Always allow edits in this chat".to_string())
+                    }
+                    Some(ChatMode::Auto) => Some("Switch this chat to auto mode".to_string()),
+                    _ => None,
+                },
+                Some("addDirectories") => {
+                    let folders: Vec<String> = entry["directories"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(|folder| format!("`{folder}`"))
+                        .collect();
+                    (!folders.is_empty()).then(|| {
+                        format!("Always allow access to {} in this chat", folders.join(", "))
+                    })
+                }
+                _ => None,
+            };
+            let Some(label) = label else { continue };
+            let mut entry = entry.clone();
+            entry["destination"] = json!("session");
+            if entry.to_string().len() > MAX_SUGGESTION_BYTES {
+                continue;
+            }
+            offered.push((
+                PermissionSuggestion {
+                    id: format!("s{index}"),
+                    label: cut(&label, MAX_SUGGESTION_LABEL_CHARS),
+                },
+                entry,
+            ));
+        }
+        offered
     }
 
     fn on_stream_event(&mut self, message: &Value, updates: &mut Vec<Update>) {
@@ -389,9 +583,18 @@ impl ClaudeCodec {
                                 .map(bounded_text),
                         });
                     } else {
+                        let call = self.tool_call(name, input);
+                        if self.open_tools.len() < MAX_OPEN_TOOLS {
+                            let open = OpenTool {
+                                name: name.to_string(),
+                                kind: call.kind,
+                                change: input_change(name, input),
+                            };
+                            self.open_tools.insert(id.to_string(), open);
+                        }
                         updates.push(Update::Tool {
                             key: id.to_string(),
-                            call: self.tool_call(name, input),
+                            call,
                             parent: parent.clone(),
                         });
                     }
@@ -439,12 +642,9 @@ impl ClaudeCodec {
                     }
                 }
             }
-            let (added, removed) = if failed {
-                (None, None)
-            } else {
-                line_counts(result)
-            };
-            updates.push(Update::ToolEnd {
+            let open = self.open_tools.remove(id);
+            let is_subagent = self.subagents.contains(id);
+            let mut end = Update::ToolEnd {
                 key: id.to_string(),
                 status: if failed && did_not_run {
                     ToolStatus::Denied
@@ -453,9 +653,43 @@ impl ClaudeCodec {
                 } else {
                     ToolStatus::Done
                 },
+                added: None,
+                removed: None,
+                output: None,
+                diff: None,
+                diff_truncated: false,
+            };
+            if let Update::ToolEnd {
                 added,
                 removed,
-            });
+                output,
+                diff,
+                diff_truncated,
+                ..
+            } = &mut end
+            {
+                if !failed {
+                    (*added, *removed) = line_counts(result);
+                    let shown = patch_hunks(result);
+                    // A sub-agent's own calls come without a structured
+                    // result: what the call asked for is all there is.
+                    let asked = open.as_ref().and_then(|open| open.change.clone());
+                    match (shown, asked) {
+                        (Some((hunks, truncated)), _) => {
+                            (*diff, *diff_truncated) = (Some(hunks), truncated);
+                        }
+                        (None, Some(change)) if added.is_none() && removed.is_none() => {
+                            (*added, *removed) = (Some(change.added), change.removed);
+                            (*diff, *diff_truncated) = (Some(change.hunks), change.truncated);
+                        }
+                        _ => {}
+                    }
+                }
+                if !is_subagent && keeps_output(open.as_ref(), failed) {
+                    *output = result_text(block, result);
+                }
+            }
+            updates.push(end);
         }
     }
 
@@ -537,6 +771,9 @@ impl ClaudeCodec {
                         },
                         added: None,
                         removed: None,
+                        output: None,
+                        diff: None,
+                        diff_truncated: false,
                     });
                 }
             }
@@ -555,10 +792,24 @@ impl ClaudeCodec {
             (Some("can_use_tool"), Some(tool)) => {
                 let input = request["input"].clone();
                 let call = self.tool_call(tool, &input);
+                let detail = self.permission_detail(tool, &input);
+                let (suggestions, entries): (Vec<_>, Vec<_>) = self
+                    .suggestions(&request["permission_suggestions"])
+                    .into_iter()
+                    .map(|(offered, entry)| (offered.clone(), (offered.id, entry)))
+                    .unzip();
                 self.permission_inputs.insert(request_id.to_string(), input);
+                self.permission_suggestions
+                    .insert(request_id.to_string(), entries);
                 updates.push(Update::Permission {
                     request_id: request_id.to_string(),
                     call,
+                    description: request["description"]
+                        .as_str()
+                        .map(|text| cut(text.trim(), MAX_PERMISSION_DESCRIPTION_CHARS))
+                        .filter(|text| !text.is_empty()),
+                    detail,
+                    suggestions,
                 });
             }
             // Anything else the CLI asks of its host is refused, so that it
@@ -634,6 +885,7 @@ impl ChatCodec for ClaudeCodec {
             "control_cancel_request" => {
                 if let Some(request_id) = message["request_id"].as_str() {
                     self.permission_inputs.remove(request_id);
+                    self.permission_suggestions.remove(request_id);
                     updates.push(Update::PermissionCancelled {
                         request_id: request_id.to_string(),
                     });
@@ -713,11 +965,27 @@ impl ChatCodec for ClaudeCodec {
         request_id: &str,
         decision: PermissionDecision,
         message: Option<&str>,
+        suggestion: Option<&str>,
     ) -> Option<String> {
         let input = self.permission_inputs.remove(request_id)?;
-        let response = match decision {
-            PermissionDecision::Allow => json!({ "behavior": "allow", "updatedInput": input }),
-            PermissionDecision::Deny => json!({
+        let suggestions = self
+            .permission_suggestions
+            .remove(request_id)
+            .unwrap_or_default();
+        let always = suggestions
+            .into_iter()
+            .find(|(id, _)| Some(id.as_str()) == suggestion)
+            .map(|(_, entry)| entry);
+        let response = match (decision, always) {
+            (PermissionDecision::Allow, Some(entry)) => json!({
+                "behavior": "allow",
+                "updatedInput": input,
+                "updatedPermissions": [entry],
+            }),
+            (PermissionDecision::Allow, None) => {
+                json!({ "behavior": "allow", "updatedInput": input })
+            }
+            (PermissionDecision::Deny, _) => json!({
                 "behavior": "deny",
                 "message": message.unwrap_or("The user denied this request."),
             }),
@@ -843,6 +1111,326 @@ fn bounded_target(text: &str) -> String {
 /// A sub-agent's task or words, cut at [`MAX_SUBAGENT_TEXT_CHARS`].
 fn bounded_text(text: &str) -> String {
     text.chars().take(MAX_SUBAGENT_TEXT_CHARS).collect()
+}
+
+/// What is remembered of a tool call until its result arrives.
+struct OpenTool {
+    name: String,
+    kind: ToolKind,
+    /// What an edit or a write asked to change.
+    change: Option<Change>,
+}
+
+/// A change to a file, cut to fit.
+#[derive(Debug, Clone, PartialEq)]
+struct Change {
+    hunks: Vec<DiffHunk>,
+    truncated: bool,
+    /// Lines added and removed, counted before anything was cut. `removed`
+    /// is `None` when it cannot be known (a file written whole).
+    added: u32,
+    removed: Option<u32>,
+}
+
+/// Collects the hunks of one diff within the limits.
+#[derive(Default)]
+struct Diff {
+    hunks: Vec<DiffHunk>,
+    lines: usize,
+    bytes: usize,
+    truncated: bool,
+}
+
+impl Diff {
+    fn hunk<'a>(&mut self, old_start: u32, new_start: u32, lines: impl Iterator<Item = &'a str>) {
+        if self.hunks.len() >= MAX_DIFF_HUNKS {
+            self.truncated = true;
+            return;
+        }
+        let mut kept = Vec::new();
+        for line in lines {
+            if self.lines >= MAX_DIFF_LINES || self.bytes >= MAX_DIFF_BYTES {
+                self.truncated = true;
+                break;
+            }
+            let short = cut(line, MAX_DIFF_LINE_CHARS);
+            self.truncated |= short.len() != line.len();
+            self.lines += 1;
+            self.bytes += short.len();
+            kept.push(short);
+        }
+        if !kept.is_empty() {
+            self.hunks.push(DiffHunk {
+                old_start,
+                new_start,
+                lines: kept,
+            });
+        }
+    }
+
+    /// The change from `old` to `new`, with a few unchanged lines around it.
+    /// Where it is in the file is not known. Returns the lines added and
+    /// removed.
+    fn replace(&mut self, old: &str, new: &str) -> (u32, u32) {
+        let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+        let shared = old.len().min(new.len());
+        let before = (0..shared).take_while(|&at| old[at] == new[at]).count();
+        let after = (0..shared - before)
+            .take_while(|&at| old[old.len() - 1 - at] == new[new.len() - 1 - at])
+            .count();
+        let (gone, come) = (
+            &old[before..old.len() - after],
+            &new[before..new.len() - after],
+        );
+        let lead = &old[before.saturating_sub(DIFF_CONTEXT_LINES)..before];
+        let trail = &old[old.len() - after..][..after.min(DIFF_CONTEXT_LINES)];
+        let signed = |sign: char, lines: &[&str]| -> Vec<String> {
+            lines.iter().map(|line| format!("{sign}{line}")).collect()
+        };
+        let lines = [
+            signed(' ', lead),
+            signed('-', gone),
+            signed('+', come),
+            signed(' ', trail),
+        ]
+        .concat();
+        self.hunk(0, 0, lines.iter().map(String::as_str));
+        (come.len() as u32, gone.len() as u32)
+    }
+
+    fn done(self, added: u32, removed: Option<u32>) -> Option<Change> {
+        (!self.hunks.is_empty()).then_some(Change {
+            hunks: self.hunks,
+            truncated: self.truncated,
+            added,
+            removed,
+        })
+    }
+}
+
+/// What a file tool asks to change, from its input alone: the text an edit
+/// replaces and what it puts there, or the whole of a written file.
+fn input_change(tool: &str, input: &Value) -> Option<Change> {
+    let mut diff = Diff::default();
+    match tool {
+        "Edit" => {
+            let (old, new) = (input["old_string"].as_str()?, input["new_string"].as_str()?);
+            let (added, removed) = diff.replace(old, new);
+            diff.done(added, Some(removed))
+        }
+        "MultiEdit" => {
+            let (mut added, mut removed) = (0, 0);
+            for edit in input["edits"].as_array()? {
+                let (Some(old), Some(new)) =
+                    (edit["old_string"].as_str(), edit["new_string"].as_str())
+                else {
+                    continue;
+                };
+                let (more, fewer) = diff.replace(old, new);
+                added += more;
+                removed += fewer;
+            }
+            diff.done(added, Some(removed))
+        }
+        "Write" => {
+            let content = input["content"].as_str()?;
+            let lines: Vec<String> = content.lines().map(|line| format!("+{line}")).collect();
+            diff.hunk(0, 1, lines.iter().map(String::as_str));
+            // Whether it replaced a file, and how long that was, is not said.
+            diff.done(lines.len() as u32, None)
+        }
+        _ => None,
+    }
+}
+
+/// The hunks of a file tool's structured result, cut to fit, and whether
+/// anything was cut. `None` when the result has no patch.
+fn patch_hunks(result: &Value) -> Option<(Vec<DiffHunk>, bool)> {
+    let patch = result["structuredPatch"].as_array()?;
+    let mut diff = Diff::default();
+    if patch.is_empty() {
+        // A new file has no patch: every line of it was added.
+        let (Some("create"), Some(content)) = (result["type"].as_str(), result["content"].as_str())
+        else {
+            return None;
+        };
+        let lines: Vec<String> = content.lines().map(|line| format!("+{line}")).collect();
+        diff.hunk(0, 1, lines.iter().map(String::as_str));
+    }
+    for hunk in patch {
+        let start = |key: &str| hunk[key].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+        let lines = hunk["lines"].as_array().into_iter().flatten();
+        diff.hunk(
+            start("oldStart"),
+            start("newStart"),
+            lines.filter_map(Value::as_str),
+        );
+    }
+    (!diff.hunks.is_empty()).then_some((diff.hunks, diff.truncated))
+}
+
+/// True if what a finished call answered is worth keeping. A failed call's
+/// answer says why. Otherwise: not a read's (the file itself), not an edit's
+/// or a write's ("updated": the diff says more), and not that of a call
+/// whose answer is shown another way.
+fn keeps_output(tool: Option<&OpenTool>, failed: bool) -> bool {
+    let Some(tool) = tool else { return true };
+    if failed {
+        return true;
+    }
+    !matches!(tool.kind, ToolKind::Read | ToolKind::Edit | ToolKind::Write)
+        && !matches!(tool.name.as_str(), "ExitPlanMode" | "AskUserQuestion")
+}
+
+/// What a call printed or answered: a command's output and error output from
+/// its structured result, else the text of the result block.
+fn result_text(block: &Value, result: &Value) -> Option<String> {
+    let printed = |key: &str| result[key].as_str().map(str::trim_end);
+    let text = match (printed("stdout"), printed("stderr")) {
+        (None, None) => match &block["content"] {
+            Value::String(text) => text.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => return None,
+        },
+        (out, err) => [out, err]
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    // What the CLI tells the agent when there was none.
+    if text.trim() == "(Bash completed with no output)" {
+        return None;
+    }
+    bounded_output(&text)
+}
+
+/// Output as it is kept: all of a short one; of a long one the start and the
+/// end, with a line between them that says how much is missing. `None` when
+/// there is nothing but white space.
+fn bounded_output(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    if text.trim().is_empty() {
+        return None;
+    }
+    if text.len() <= MAX_OUTPUT_BYTES {
+        return Some(text.to_string());
+    }
+    let half = MAX_OUTPUT_BYTES / 2;
+    let mut head_end = half;
+    while !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = text.len() - half;
+    while !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    // Whole lines, where that costs little.
+    if let Some(at) = text[..head_end].rfind('\n').filter(|at| *at >= half / 2) {
+        head_end = at;
+    }
+    if let Some(at) = text[tail_start..].find('\n').filter(|at| *at <= half / 2) {
+        tail_start += at + 1;
+    }
+    let left_out = &text[head_end..tail_start];
+    let lines = left_out.trim_matches('\n').lines().count();
+    let gap = if lines > 1 {
+        format!("[… {lines} lines not shown …]")
+    } else {
+        format!("[… {} bytes not shown …]", left_out.len())
+    };
+    Some(format!(
+        "{}\n{gap}\n{}",
+        &text[..head_end],
+        &text[tail_start..]
+    ))
+}
+
+/// The start of `text`, at most `limit` bytes, and whether anything was cut.
+fn head(text: &str, limit: usize) -> (String, bool) {
+    if text.len() <= limit {
+        return (text.to_string(), false);
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+/// `text` cut to `limit` characters.
+fn cut(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// `text` on one line, cut to `limit` characters with an ellipsis.
+fn one_line(text: &str, limit: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= limit {
+        return line;
+    }
+    let mut short: String = line.chars().take(limit.saturating_sub(1)).collect();
+    short.push('…');
+    short
+}
+
+/// Fields that most often say what a call is about, most telling first.
+const GIST_FIELDS: [&str; 14] = [
+    "description",
+    "title",
+    "subject",
+    "name",
+    "query",
+    "prompt",
+    "command",
+    "url",
+    "path",
+    "file_path",
+    "to",
+    "message",
+    "task_id",
+    "id",
+];
+
+/// The gist of a tool's input, for a tool we know nothing about: one of the
+/// fields that usually say it, else its first text field, else the input as
+/// compact JSON. `None` for an empty input.
+fn input_gist(input: &Value) -> Option<String> {
+    let fields = input.as_object().filter(|fields| !fields.is_empty())?;
+    let said = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .map(str::to_string)
+    };
+    GIST_FIELDS
+        .iter()
+        .find_map(|key| fields.get(*key).and_then(said))
+        .or_else(|| fields.values().find_map(said))
+        .or_else(|| Some(input.to_string()))
+}
+
+/// "Always allow `npm test *` in this chat" for the rules of an `addRules`
+/// suggestion. `None` when it names no rule we can word.
+fn rules_label(rules: &Value) -> Option<String> {
+    let mut names = Vec::new();
+    for rule in rules.as_array()? {
+        let tool = rule["toolName"].as_str().filter(|tool| !tool.is_empty())?;
+        let what = rule["ruleContent"]
+            .as_str()
+            .filter(|what| !what.trim().is_empty());
+        names.push(match (tool, what) {
+            ("Bash", Some(what)) => format!("`{what}`"),
+            (tool, Some(what)) => format!("{tool} `{what}`"),
+            (tool, None) => tool.to_string(),
+        });
+    }
+    (!names.is_empty()).then(|| format!("Always allow {} in this chat", names.join(", ")))
 }
 
 /// Lines added and removed by a file tool, from its structured result.
@@ -1079,6 +1667,840 @@ mod tests {
     }
 
     #[test]
+    fn a_call_says_in_one_line_what_its_target_does_not() {
+        let codec = codec();
+        let summary = |name: &str, input: Value| codec.tool_call(name, &input).summary;
+        let said = |text: &str| Some(text.to_string());
+
+        // The target of a read stays its path; the lines asked for are beside it.
+        let read = codec.tool_call(
+            "Read",
+            &json!({ "file_path": "/repo/wt/a.rs", "offset": 10, "limit": 50 }),
+        );
+        assert_eq!(read.target.as_deref(), Some("a.rs"));
+        assert_eq!(read.summary, said("lines 10-59"));
+        assert_eq!(
+            summary("Read", json!({ "file_path": "/repo/wt/a.rs" })),
+            None
+        );
+        assert_eq!(
+            summary("Read", json!({ "file_path": "a.rs", "offset": 7 })),
+            said("from line 7")
+        );
+        assert_eq!(
+            summary("Read", json!({ "file_path": "a.pdf", "pages": "1-5" })),
+            said("pages 1-5")
+        );
+        let grep = codec.tool_call(
+            "Grep",
+            &json!({ "pattern": "fn main", "path": "/repo/wt/src", "glob": "*.rs" }),
+        );
+        assert_eq!(grep.target.as_deref(), Some("fn main"));
+        assert_eq!(grep.summary, said("in src, *.rs"));
+        assert_eq!(summary("Grep", json!({ "pattern": "x" })), None);
+        assert_eq!(
+            summary(
+                "Glob",
+                json!({ "pattern": "**/*.ts", "path": "/repo/wt/apps" })
+            ),
+            said("in apps")
+        );
+        // A command and an edit say it all already.
+        assert_eq!(summary("Bash", json!({ "command": "ls" })), None);
+        assert_eq!(summary("Edit", json!({ "file_path": "a.rs" })), None);
+
+        // Tools with no target: the gist of the input. The names are those
+        // Claude Code 2.1.352 lists.
+        assert_eq!(
+            summary("Skill", json!({ "skill": "review", "args": "--fix" })),
+            said("review")
+        );
+        assert_eq!(
+            summary("ToolSearch", json!({ "query": "select:ExitPlanMode" })),
+            said("select:ExitPlanMode")
+        );
+        assert_eq!(
+            summary(
+                "AskUserQuestion",
+                json!({ "questions": [{ "question": "Which colour?", "options": [] }] })
+            ),
+            said("Which colour?")
+        );
+        assert_eq!(
+            summary(
+                "TodoWrite",
+                json!({ "todos": [{ "content": "a" }, { "content": "b" }] })
+            ),
+            said("2 tasks")
+        );
+        assert_eq!(summary("ExitPlanMode", json!({ "plan": "# Plan" })), None);
+        // Any other tool, one from an MCP server included: a field that
+        // usually says it, else the first text, else the input itself.
+        assert_eq!(
+            summary(
+                "mcp__gh__create_issue",
+                json!({ "body": "long", "title": "Fix  the\nbug" })
+            ),
+            said("Fix the bug")
+        );
+        assert_eq!(
+            summary(
+                "mcp__x__y",
+                json!({ "zeta": "last", "alpha": "first", "n": 1 })
+            ),
+            said("first")
+        );
+        assert_eq!(
+            summary("mcp__x__y", json!({ "n": 1, "deep": { "a": true } })),
+            said(r#"{"deep":{"a":true},"n":1}"#)
+        );
+        assert_eq!(summary("mcp__x__y", json!({})), None);
+        assert_eq!(summary("mcp__x__y", json!(null)), None);
+        let long = summary("mcp__x__y", json!({ "query": "x".repeat(900) })).unwrap();
+        assert_eq!(long.chars().count(), MAX_SUMMARY_CHARS);
+        assert!(long.ends_with('…'));
+    }
+
+    /// A finished tool call as `(status, added, removed, output, diff, cut)`.
+    type Ended = (
+        ToolStatus,
+        Option<u32>,
+        Option<u32>,
+        Option<String>,
+        Option<Vec<DiffHunk>>,
+        bool,
+    );
+
+    fn ended(updates: Vec<Update>) -> Ended {
+        let [Update::ToolEnd {
+            status,
+            added,
+            removed,
+            output,
+            diff,
+            diff_truncated,
+            ..
+        }] = <[Update; 1]>::try_from(updates).expect("one update")
+        else {
+            panic!("expected the end of a tool call");
+        };
+        (status, added, removed, output, diff, diff_truncated)
+    }
+
+    fn uses(codec: &mut ClaudeCodec, id: &str, name: &str, input: Value, parent: Option<&str>) {
+        decode(
+            codec,
+            json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "content": [
+                { "type": "tool_use", "id": id, "name": name, "input": input }] } }),
+        );
+    }
+
+    fn hunk(old_start: u32, new_start: u32, lines: &[&str]) -> DiffHunk {
+        DiffHunk {
+            old_start,
+            new_start,
+            lines: lines.iter().map(|line| line.to_string()).collect(),
+        }
+    }
+
+    // The lines below are those Claude Code 2.1.352 printed, shortened.
+
+    #[test]
+    fn a_command_ends_with_what_it_printed_and_a_failed_one_with_why() {
+        let mut codec = codec();
+        uses(
+            &mut codec,
+            "t1",
+            "Bash",
+            json!({ "command": "echo hi" }),
+            None,
+        );
+        let done = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "message": { "role": "user", "content": [
+                { "tool_use_id": "t1", "type": "tool_result", "content": "hi", "is_error": false }] },
+              "parent_tool_use_id": null,
+              "tool_use_result": { "stdout": "hi", "stderr": "warned\n", "interrupted": false,
+                                   "isImage": false, "noOutputExpected": false } }),
+        ));
+        assert_eq!(
+            done,
+            (
+                ToolStatus::Done,
+                None,
+                None,
+                Some("hi\nwarned".into()),
+                None,
+                false
+            )
+        );
+
+        // A failed command's structured result is only a string.
+        uses(
+            &mut codec,
+            "t2",
+            "Bash",
+            json!({ "command": "cat nope.txt" }),
+            None,
+        );
+        let failed = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "message": { "role": "user", "content": [
+                { "type": "tool_result", "is_error": true, "tool_use_id": "t2",
+                  "content": "Exit code 1\ncat: nope.txt: No such file or directory" }] },
+              "parent_tool_use_id": null,
+              "tool_use_result": "Error: Exit code 1\ncat: nope.txt: No such file or directory" }),
+        ));
+        assert_eq!(failed.0, ToolStatus::Failed);
+        assert_eq!(
+            failed.3.as_deref(),
+            Some("Exit code 1\ncat: nope.txt: No such file or directory")
+        );
+
+        // Nothing printed: nothing kept, not the CLI's words for it either.
+        uses(
+            &mut codec,
+            "t3",
+            "Bash",
+            json!({ "command": "touch x1" }),
+            None,
+        );
+        let quiet = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "message": { "content": [
+                { "tool_use_id": "t3", "type": "tool_result",
+                  "content": "(Bash completed with no output)", "is_error": false }] },
+              "tool_use_result": { "stdout": "", "stderr": "", "noOutputExpected": true } }),
+        ));
+        assert_eq!(quiet.3, None);
+        // A sub-agent's command has no structured result at all.
+        uses(
+            &mut codec,
+            "t4",
+            "Bash",
+            json!({ "command": "ls" }),
+            Some("a1"),
+        );
+        let inner = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "parent_tool_use_id": "a1", "message": { "content": [
+                { "tool_use_id": "t4", "type": "tool_result", "content": "a.txt",
+                  "is_error": false }] } }),
+        ));
+        assert_eq!(inner.3.as_deref(), Some("a.txt"));
+        uses(
+            &mut codec,
+            "t5",
+            "Bash",
+            json!({ "command": "touch x2" }),
+            Some("a1"),
+        );
+        let inner = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "parent_tool_use_id": "a1", "message": { "content": [
+                { "tool_use_id": "t5", "type": "tool_result",
+                  "content": "(Bash completed with no output)", "is_error": false }] } }),
+        ));
+        assert_eq!(inner.3, None);
+    }
+
+    #[test]
+    fn only_output_a_person_would_look_at_is_kept() {
+        let mut codec = codec();
+        let mut answered = |name: &str, content: Value, is_error: bool| {
+            uses(
+                &mut codec,
+                "t",
+                name,
+                json!({ "file_path": "/repo/wt/a.txt" }),
+                None,
+            );
+            ended(decode(
+                &mut codec,
+                json!({ "type": "user", "message": { "content": [
+                    { "tool_use_id": "t", "type": "tool_result", "content": content,
+                      "is_error": is_error }] } }),
+            ))
+            .3
+        };
+        // The file itself, and "updated": no.
+        assert_eq!(answered("Read", json!("1\tfoo\n2\tline two"), false), None);
+        assert_eq!(
+            answered("Edit", json!("The file a.txt has been updated"), false),
+            None
+        );
+        assert_eq!(
+            answered("Write", json!("File created successfully"), false),
+            None
+        );
+        assert_eq!(
+            answered("ExitPlanMode", json!("User has approved your plan"), false),
+            None
+        );
+        // Why it failed: always.
+        assert_eq!(
+            answered("Edit", json!("String to replace not found"), true).as_deref(),
+            Some("String to replace not found")
+        );
+        // Text blocks are joined; blocks that are not text say nothing.
+        assert_eq!(
+            answered(
+                "Skill",
+                json!([{ "type": "text", "text": "Launching" }, { "type": "text", "text": "skill" }]),
+                false
+            )
+            .as_deref(),
+            Some("Launching\nskill")
+        );
+        assert_eq!(
+            answered(
+                "ToolSearch",
+                json!([{ "type": "tool_reference", "tool_name": "CronList" }]),
+                false
+            ),
+            None
+        );
+        assert_eq!(answered("Grep", json!("  \n"), false), None);
+        assert_eq!(answered("Grep", json!(7), false), None);
+    }
+
+    #[test]
+    fn long_output_keeps_its_start_and_its_end() {
+        assert_eq!(bounded_output("short\n").as_deref(), Some("short"));
+        assert_eq!(bounded_output(" \n\n"), None);
+        let exact = "x".repeat(MAX_OUTPUT_BYTES);
+        assert_eq!(bounded_output(&exact).as_deref(), Some(exact.as_str()));
+
+        let lines: Vec<String> = (1..=2000).map(|n| format!("line {n}")).collect();
+        let kept = bounded_output(&lines.join("\n")).unwrap();
+        assert!(kept.len() <= MAX_OUTPUT_BYTES + 64, "{}", kept.len());
+        assert!(kept.starts_with("line 1\nline 2\n"));
+        assert!(kept.ends_with("line 1999\nline 2000"));
+        let gap = kept
+            .lines()
+            .find(|line| line.starts_with("[… "))
+            .expect("a line that says what is missing");
+        assert!(gap.ends_with(" lines not shown …]"), "{gap}");
+        // Only whole lines are shown, and none is lost or shown twice.
+        let shown = kept
+            .lines()
+            .filter(|line| line.starts_with("line "))
+            .count();
+        let missing: usize = gap
+            .trim_start_matches("[… ")
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(shown + missing, 2000);
+        assert!(kept
+            .lines()
+            .all(|line| line.starts_with("[… ") || lines.iter().any(|whole| whole == line)));
+
+        // One endless line, and characters of several bytes at the cuts.
+        let kept = bounded_output(&"é".repeat(MAX_OUTPUT_BYTES)).unwrap();
+        assert!(kept.len() <= MAX_OUTPUT_BYTES + 64);
+        assert!(kept.contains(" bytes not shown …]"));
+        assert!(kept.starts_with('é') && kept.ends_with('é'));
+    }
+
+    #[test]
+    fn an_edit_ends_with_the_hunks_it_changed() {
+        let mut codec = codec();
+        uses(
+            &mut codec,
+            "t1",
+            "Edit",
+            json!({ "file_path": "/repo/wt/a.txt",
+            "old_string": "foo", "new_string": "blue", "replace_all": false }),
+            None,
+        );
+        let edited = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "message": { "role": "user", "content": [
+                { "tool_use_id": "t1", "type": "tool_result",
+                  "content": "The file /repo/wt/a.txt has been updated successfully." }] },
+              "parent_tool_use_id": null,
+              "tool_use_result": { "filePath": "/repo/wt/a.txt", "oldString": "foo",
+                "newString": "blue", "originalFile": "foo\nline two\n",
+                "structuredPatch": [{ "oldStart": 1, "oldLines": 2, "newStart": 1, "newLines": 2,
+                                      "lines": ["-foo", "+blue", " line two"] }],
+                "userModified": false, "replaceAll": false } }),
+        ));
+        assert_eq!(
+            edited,
+            (
+                ToolStatus::Done,
+                Some(1),
+                Some(1),
+                None,
+                Some(vec![hunk(1, 1, &["-foo", "+blue", " line two"])]),
+                false
+            )
+        );
+
+        // A new file: all of it was added.
+        uses(
+            &mut codec,
+            "t2",
+            "Write",
+            json!({ "file_path": "/repo/wt/new.txt",
+            "content": "one\ntwo\n" }),
+            None,
+        );
+        let created = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "message": { "content": [
+                { "tool_use_id": "t2", "type": "tool_result",
+                  "content": "File created successfully at: /repo/wt/new.txt" }] },
+              "tool_use_result": { "type": "create", "filePath": "/repo/wt/new.txt",
+                "content": "one\ntwo\n", "structuredPatch": [], "originalFile": null } }),
+        ));
+        assert_eq!(
+            created,
+            (
+                ToolStatus::Done,
+                Some(2),
+                Some(0),
+                None,
+                Some(vec![hunk(0, 1, &["+one", "+two"])]),
+                false
+            )
+        );
+
+        // A failed edit changed nothing.
+        uses(
+            &mut codec,
+            "t3",
+            "Edit",
+            json!({ "file_path": "/repo/wt/a.txt",
+            "old_string": "nope", "new_string": "x" }),
+            None,
+        );
+        let failed = ended(decode(
+            &mut codec,
+            json!({ "type": "user", "message": { "content": [
+                { "tool_use_id": "t3", "type": "tool_result", "is_error": true,
+                  "content": "String to replace not found in file." }] },
+              "tool_use_result": "Error: String to replace not found in file." }),
+        ));
+        assert_eq!(
+            failed,
+            (
+                ToolStatus::Failed,
+                None,
+                None,
+                Some("String to replace not found in file.".into()),
+                None,
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_sub_agents_edit_is_worked_out_from_what_it_asked_for() {
+        let mut codec = codec();
+        // No structured result comes with a sub-agent's own calls.
+        let result = |id: &str| {
+            json!({ "type": "user", "parent_tool_use_id": "a1", "message": { "content": [
+                { "tool_use_id": id, "type": "tool_result", "content": "updated" }] } })
+        };
+        uses(
+            &mut codec,
+            "t1",
+            "Edit",
+            json!({ "file_path": "/repo/wt/a.rs",
+            "old_string": "fn a() {\n    one();\n    two();\n}",
+            "new_string": "fn a() {\n    one();\n    three();\n    four();\n}" }),
+            Some("a1"),
+        );
+        assert_eq!(
+            ended(decode(&mut codec, result("t1"))),
+            (
+                ToolStatus::Done,
+                Some(2),
+                Some(1),
+                None,
+                Some(vec![hunk(
+                    0,
+                    0,
+                    &[
+                        " fn a() {",
+                        "     one();",
+                        "-    two();",
+                        "+    three();",
+                        "+    four();",
+                        " }"
+                    ]
+                )]),
+                false
+            )
+        );
+        uses(
+            &mut codec,
+            "t2",
+            "Write",
+            json!({ "file_path": "/repo/wt/b.rs",
+            "content": "one\ntwo\nthree\n" }),
+            Some("a1"),
+        );
+        // Whether it replaced a file is not said: nothing is known removed.
+        assert_eq!(
+            ended(decode(&mut codec, result("t2"))),
+            (
+                ToolStatus::Done,
+                Some(3),
+                None,
+                None,
+                Some(vec![hunk(0, 1, &["+one", "+two", "+three"])]),
+                false
+            )
+        );
+        uses(
+            &mut codec,
+            "t3",
+            "MultiEdit",
+            json!({ "file_path": "/repo/wt/b.rs", "edits": [
+            { "old_string": "a", "new_string": "b" },
+            { "old_string": "c\nd", "new_string": "c" },
+            { "old_string": 7 }] }),
+            Some("a1"),
+        );
+        assert_eq!(
+            ended(decode(&mut codec, result("t3"))),
+            (
+                ToolStatus::Done,
+                Some(1),
+                Some(2),
+                None,
+                Some(vec![hunk(0, 0, &["-a", "+b"]), hunk(0, 0, &[" c", "-d"])]),
+                false
+            )
+        );
+        // Nothing is left of a call once it has ended, and a result nobody
+        // asked for is still the end of something.
+        assert!(codec.open_tools.is_empty());
+        assert_eq!(
+            ended(decode(&mut codec, result("t9"))),
+            (
+                ToolStatus::Done,
+                None,
+                None,
+                Some("updated".into()),
+                None,
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_diff_is_cut_to_fit_and_says_so() {
+        let lines: Vec<String> = (0..MAX_DIFF_LINES * 2).map(|n| format!("+{n}")).collect();
+        let hunks: Vec<Value> = lines
+            .chunks(10)
+            .map(|chunk| json!({ "oldStart": 1, "newStart": 1, "lines": chunk }))
+            .collect();
+        // Every line counts, shown or not.
+        let patch = json!({ "structuredPatch": hunks });
+        assert_eq!(
+            line_counts(&patch),
+            (Some((MAX_DIFF_LINES * 2) as u32), Some(0))
+        );
+        let (kept, truncated) = patch_hunks(&patch).unwrap();
+        assert!(truncated);
+        assert_eq!(kept.len(), MAX_DIFF_HUNKS);
+        assert_eq!(
+            kept.iter().map(|hunk| hunk.lines.len()).sum::<usize>(),
+            MAX_DIFF_LINES
+        );
+
+        let wide = json!({ "structuredPatch": [{ "oldStart": 3, "newStart": 4,
+            "lines": [format!("+{}", "w".repeat(MAX_DIFF_LINE_CHARS * 2)), " ok"] }] });
+        let (kept, truncated) = patch_hunks(&wide).unwrap();
+        assert!(truncated);
+        assert_eq!(kept[0].lines[0].chars().count(), MAX_DIFF_LINE_CHARS);
+        assert_eq!((kept[0].old_start, kept[0].new_start), (3, 4));
+
+        let big = "x".repeat(MAX_DIFF_LINE_CHARS - 1);
+        let many: Vec<String> = (0..MAX_DIFF_LINES).map(|_| format!("+{big}")).collect();
+        let change = input_change("Write", &json!({ "content": many.join("\n") })).unwrap();
+        assert!(change.truncated);
+        assert_eq!(change.added, MAX_DIFF_LINES as u32);
+        let bytes: usize = change
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .map(String::len)
+            .sum();
+        assert!(bytes <= MAX_DIFF_BYTES + MAX_DIFF_LINE_CHARS, "{bytes}");
+
+        // Whole and small: not cut.
+        let small =
+            json!({ "structuredPatch": [{ "oldStart": 1, "newStart": 1, "lines": ["+a"] }] });
+        assert_eq!(
+            patch_hunks(&small),
+            Some((vec![hunk(1, 1, &["+a"])], false))
+        );
+        assert_eq!(patch_hunks(&json!({ "stdout": "hi" })), None);
+        assert_eq!(patch_hunks(&json!({ "structuredPatch": [] })), None);
+        assert_eq!(patch_hunks(&json!("Error: no")), None);
+    }
+
+    fn asks(codec: &mut ClaudeCodec, request_id: &str, request: Value) -> Update {
+        let mut request = request;
+        request["subtype"] = json!("can_use_tool");
+        let mut updates = decode(
+            codec,
+            json!({ "type": "control_request", "request_id": request_id, "request": request }),
+        );
+        assert_eq!(updates.len(), 1, "{updates:?}");
+        updates.remove(0)
+    }
+
+    #[test]
+    fn a_permission_request_carries_what_is_asked() {
+        let mut codec = codec();
+        // An edit: the change, and the CLI's own word for it.
+        let Update::Permission {
+            call,
+            description,
+            detail,
+            suggestions,
+            ..
+        } = asks(
+            &mut codec,
+            "r1",
+            json!({ "tool_name": "Edit", "display_name": "Edit",
+                "input": { "file_path": "/repo/wt/a.txt", "old_string": "foo",
+                           "new_string": "blue", "replace_all": false },
+                "description": "a.txt",
+                "permission_suggestions": [
+                    { "type": "setMode", "mode": "acceptEdits", "destination": "session" }],
+                "tool_use_id": "toolu_01" }),
+        )
+        else {
+            panic!("expected a permission request");
+        };
+        assert_eq!(call.target.as_deref(), Some("a.txt"));
+        assert_eq!(description.as_deref(), Some("a.txt"));
+        assert_eq!(
+            detail,
+            Some(PermissionDetail::Diff {
+                path: "a.txt".into(),
+                hunks: vec![hunk(0, 0, &["-foo", "+blue"])],
+                truncated: false,
+            })
+        );
+        assert_eq!(
+            suggestions,
+            vec![PermissionSuggestion {
+                id: "s0".into(),
+                label: "Always allow edits in this chat".into()
+            }]
+        );
+
+        let detail_of = |codec: &mut ClaudeCodec, tool: &str, input: Value| {
+            let Update::Permission { detail, .. } =
+                asks(codec, "r", json!({ "tool_name": tool, "input": input }))
+            else {
+                panic!("expected a permission request");
+            };
+            detail
+        };
+        assert_eq!(
+            detail_of(
+                &mut codec,
+                "Write",
+                json!({ "file_path": "/repo/wt/new.txt",
+                "content": "one\ntwo\n" })
+            ),
+            Some(PermissionDetail::Content {
+                path: "new.txt".into(),
+                text: "one\ntwo\n".into(),
+                truncated: false,
+            })
+        );
+        // A plan, as Markdown.
+        assert_eq!(
+            detail_of(
+                &mut codec,
+                "ExitPlanMode",
+                json!({ "plan": "# Plan\n\n1. Do it\n",
+                "planFilePath": "/home/me/.claude/plans/plan.md" })
+            ),
+            Some(PermissionDetail::Plan {
+                text: "# Plan\n\n1. Do it\n".into(),
+                truncated: false,
+            })
+        );
+        // A command is its own target, unless it is too long for one.
+        assert_eq!(
+            detail_of(&mut codec, "Bash", json!({ "command": "touch x1" })),
+            None
+        );
+        let script = "echo line\n".repeat(MAX_TARGET_CHARS);
+        let Some(PermissionDetail::Command { text, truncated }) =
+            detail_of(&mut codec, "Bash", json!({ "command": script }))
+        else {
+            panic!("expected the whole command");
+        };
+        assert!(truncated);
+        assert_eq!(text.len(), MAX_COMMAND_BYTES);
+        assert_eq!(
+            detail_of(&mut codec, "Read", json!({ "file_path": "/etc/hosts" })),
+            None
+        );
+        // Anything else: its input, readable.
+        assert_eq!(
+            detail_of(
+                &mut codec,
+                "mcp__gh__create_issue",
+                json!({ "title": "Bug", "n": 1 })
+            ),
+            Some(PermissionDetail::Json {
+                text: "{\n  \"n\": 1,\n  \"title\": \"Bug\"\n}".into(),
+                truncated: false,
+            })
+        );
+        assert_eq!(detail_of(&mut codec, "EnterPlanMode", json!({})), None);
+
+        // Each is cut to fit.
+        let Some(PermissionDetail::Content {
+            text, truncated, ..
+        }) = detail_of(
+            &mut codec,
+            "Write",
+            json!({ "file_path": "big", "content": "é".repeat(MAX_WRITE_BYTES) }),
+        )
+        else {
+            panic!("expected the file's text");
+        };
+        assert!(truncated && text.len() <= MAX_WRITE_BYTES && text.ends_with('é'));
+        let Some(PermissionDetail::Plan { text, truncated }) = detail_of(
+            &mut codec,
+            "ExitPlanMode",
+            json!({ "plan": "p".repeat(MAX_PLAN_BYTES + 1) }),
+        ) else {
+            panic!("expected the plan");
+        };
+        assert!(truncated && text.len() == MAX_PLAN_BYTES);
+        let Some(PermissionDetail::Json { text, truncated }) = detail_of(
+            &mut codec,
+            "mcp__x__y",
+            json!({ "blob": "j".repeat(MAX_JSON_BYTES) }),
+        ) else {
+            panic!("expected the input");
+        };
+        assert!(truncated && text.len() == MAX_JSON_BYTES);
+    }
+
+    #[test]
+    fn always_allow_is_offered_for_this_chat_only_and_sent_back_that_way() {
+        let mut codec = codec();
+        // What the CLI proposed for `touch x1`.
+        let request = json!({ "tool_name": "Bash", "display_name": "Bash",
+            "input": { "command": "touch x1", "description": "Create file x1" },
+            "description": "Create file x1",
+            "permission_suggestions": [
+                { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "touch x1 *" }],
+                  "behavior": "allow", "destination": "localSettings" },
+                { "type": "addDirectories", "directories": ["/repo/wt"], "destination": "session" },
+                { "type": "setMode", "mode": "acceptEdits", "destination": "session" },
+                { "type": "setMode", "mode": "bypassPermissions", "destination": "session" },
+                { "type": "setMode", "mode": "dontAsk", "destination": "session" },
+                { "type": "setMode", "mode": "plan", "destination": "session" },
+                { "type": "addRules", "rules": [{ "toolName": "Bash" }], "behavior": "deny",
+                  "destination": "session" },
+                { "type": "something_new" }],
+            "blocked_path": "/repo/wt/x1", "tool_use_id": "toolu_01" });
+        let Update::Permission {
+            description,
+            suggestions,
+            ..
+        } = asks(&mut codec, "r1", request.clone())
+        else {
+            panic!("expected a permission request");
+        };
+        assert_eq!(description.as_deref(), Some("Create file x1"));
+        let offered: Vec<(&str, &str)> = suggestions
+            .iter()
+            .map(|one| (one.id.as_str(), one.label.as_str()))
+            .collect();
+        assert_eq!(
+            offered,
+            vec![
+                ("s0", "Always allow `touch x1 *` in this chat"),
+                ("s1", "Always allow access to `/repo/wt` in this chat"),
+                ("s2", "Always allow edits in this chat"),
+            ]
+        );
+
+        let answer = |codec: &mut ClaudeCodec, id: &str, suggestion: Option<&str>| -> Value {
+            let line = codec
+                .answer(id, PermissionDecision::Allow, None, suggestion)
+                .unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()["response"]["response"].clone()
+        };
+        // The rule goes back as the CLI gave it, but for this conversation:
+        // nothing is written to a settings file.
+        assert_eq!(
+            answer(&mut codec, "r1", Some("s0")),
+            json!({ "behavior": "allow",
+                "updatedInput": { "command": "touch x1", "description": "Create file x1" },
+                "updatedPermissions": [{ "type": "addRules", "behavior": "allow",
+                    "rules": [{ "toolName": "Bash", "ruleContent": "touch x1 *" }],
+                    "destination": "session" }] })
+        );
+        asks(&mut codec, "r2", request.clone());
+        assert_eq!(
+            answer(&mut codec, "r2", Some("s2"))["updatedPermissions"],
+            json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }])
+        );
+        // Without one, and with one that was never offered: allowed once.
+        asks(&mut codec, "r3", request.clone());
+        assert!(answer(&mut codec, "r3", None)
+            .get("updatedPermissions")
+            .is_none());
+        asks(&mut codec, "r4", request.clone());
+        assert!(answer(&mut codec, "r4", Some("s3"))
+            .get("updatedPermissions")
+            .is_none());
+        // A denial never carries one.
+        asks(&mut codec, "r5", request.clone());
+        let deny = codec
+            .answer("r5", PermissionDecision::Deny, None, Some("s0"))
+            .unwrap();
+        assert!(!deny.contains("updatedPermissions"), "{deny}");
+        // Nothing is kept of a request once it is answered or withdrawn.
+        asks(&mut codec, "r6", request);
+        decode(
+            &mut codec,
+            json!({ "type": "control_cancel_request", "request_id": "r6" }),
+        );
+        assert!(codec.permission_inputs.is_empty());
+        assert!(codec.permission_suggestions.is_empty());
+    }
+
+    #[test]
+    fn rules_are_worded_by_tool() {
+        let label = |rules: Value| rules_label(&rules);
+        assert_eq!(
+            label(json!([{ "toolName": "WebFetch", "ruleContent": "domain:example.com" }]))
+                .as_deref(),
+            Some("Always allow WebFetch `domain:example.com` in this chat")
+        );
+        assert_eq!(
+            label(json!([{ "toolName": "Edit" }, { "toolName": "Bash", "ruleContent": "ls *" }]))
+                .as_deref(),
+            Some("Always allow Edit, `ls *` in this chat")
+        );
+        assert_eq!(label(json!([])), None);
+        assert_eq!(label(json!([{ "ruleContent": "ls" }])), None);
+        assert_eq!(label(json!("Bash")), None);
+    }
+
+    #[test]
     fn edits_report_added_and_removed_lines() {
         let patch = json!({ "structuredPatch": [
             { "lines": [" one", "-two", "+three", "+four"] },
@@ -1152,12 +2574,19 @@ mod tests {
                     kind: ToolKind::Command,
                     target: Some("npm install".into()),
                     description: Some("Install".into()),
+                    summary: None,
                 },
+                description: None,
+                detail: None,
+                suggestions: vec![],
             }]
         );
-        let allow: Value =
-            serde_json::from_str(&codec.answer("r1", PermissionDecision::Allow, None).unwrap())
-                .unwrap();
+        let allow: Value = serde_json::from_str(
+            &codec
+                .answer("r1", PermissionDecision::Allow, None, None)
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(allow["type"], "control_response");
         assert_eq!(allow["response"]["request_id"], "r1");
         assert_eq!(allow["response"]["response"]["behavior"], "allow");
@@ -1166,7 +2595,10 @@ mod tests {
             "npm install"
         );
         // It can be answered once.
-        assert_eq!(codec.answer("r1", PermissionDecision::Deny, None), None);
+        assert_eq!(
+            codec.answer("r1", PermissionDecision::Deny, None, None),
+            None
+        );
     }
 
     #[test]
@@ -1179,7 +2611,7 @@ mod tests {
         );
         let deny: Value = serde_json::from_str(
             &codec
-                .answer("r2", PermissionDecision::Deny, Some("not now"))
+                .answer("r2", PermissionDecision::Deny, Some("not now"), None)
                 .unwrap(),
         )
         .unwrap();

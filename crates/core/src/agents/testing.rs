@@ -359,7 +359,8 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `hello` | streams "Hello", ends the turn |
 /// | `hooks` | a start hook and a prompt hook each say something to the person, then as `hello` |
 /// | `edit` | reads a file, edits it (+2 −1), ends the turn |
-/// | `permission` | asks to run `npm install`, waits for the answer, runs it or not |
+/// | `prints` | runs `echo hi`, a command that fails and a skill, ends the turn |
+/// | `permission` | asks to run `npm install` (and proposes to always allow `npm install *`, by a rule in a settings file), waits for the answer, runs it or not; allowed with that rule scoped to the session it answers "Installed, always" |
 /// | `subagent` | starts an Explore sub-agent that says "Looking around" and runs `ls`, ends the turn |
 /// | `worktree` | runs `git worktree add ../wt-new -b feat/new`, ends the turn |
 /// | `askwt` | asks to run `git worktree add ../wt-new -b feat/new`, waits for the answer, runs it |
@@ -468,13 +469,26 @@ while IFS= read -r line; do
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"'"$PWD"'/lib/auth.ts"}}]}}'
       say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]},"tool_use_result":{"type":"text"}}'
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"'"$PWD"'/lib/auth.ts","old_string":"a","new_string":"b"}}]}}'
-      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"updated"}]},"tool_use_result":{"structuredPatch":[{"lines":[" one","-two","+three","+four"]}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"updated"}]},"tool_use_result":{"filePath":"'"$PWD"'/lib/auth.ts","structuredPatch":[{"oldStart":7,"oldLines":2,"newStart":7,"newLines":3,"lines":[" one","-two","+three","+four"]}]}}'
       text_start; delta 'Edited'; text_end 'Edited'; ok ;;
+    *prints*)
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hi","description":"Say hi"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"hi","is_error":false}]},"tool_use_result":{"stdout":"hi","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false}}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"cat nope.txt"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","content":"Exit code 1\ncat: nope.txt: No such file or directory","is_error":true,"tool_use_id":"t2"}]},"tool_use_result":"Error: Exit code 1\ncat: nope.txt: No such file or directory"}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t3","name":"Skill","input":{"skill":"review","args":"must never be kept"}}]}}'
+      say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":[{"type":"text","text":"Launching skill: review"}]}]},"tool_use_result":{"success":true,"commandName":"review"}}'
+      text_start; delta 'Printed'; text_end 'Printed'; ok ;;
     *permission*)
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm install"}}]}}'
-      say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm install"},"tool_use_id":"t1"}}'
+      say '{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"npm install"},"description":"Install the packages","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm install *"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"bypassPermissions","destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"must never be kept","tool_use_id":"t1"}}'
       IFS= read -r answer || exit 0
       case "$answer" in
+        *'"behavior":"allow"'*'"command":"npm install"'*'"updatedPermissions":[{"behavior":"allow","destination":"session","rules":[{"ruleContent":"npm install *","toolName":"Bash"}],"type":"addRules"}]'*)
+          say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
+          text_start; delta 'Installed, always'; text_end 'Installed, always'; ok ;;
+        *'"updatedPermissions"'*)
+          say '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"unexpected permission update"}' ;;
         *'"behavior":"allow"'*'"command":"npm install"'*)
           say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"added 1 package","is_error":false}]}}'
           text_start; delta 'Installed'; text_end 'Installed'; ok ;;
