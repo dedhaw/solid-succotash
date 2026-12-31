@@ -664,11 +664,22 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   // The mode switch. A chat's mode is the daemon's, also once the chat has
   // ended; it is kept here too, so a press shows at once and the next chat of
   // this tab starts in it. An empty chat starts in the mode picked last.
-  const [chosenMode, setMode] = useState<ChatMode>(lastMode);
+  const [sharedMode, setSharedMode] = useState<ChatMode>(lastMode);
   const modes = chatModes(provider);
-  const mode = modeAmong(chosenMode, modes);
   const liveMode = alive ? session?.mode : undefined;
   const sessionMode = session?.mode ?? undefined;
+  /**
+   * An agent without the app's usual mode takes none that was picked for
+   * another: each chat starts in its first mode, the one that asks.
+   */
+  const startsAsking = !modes.includes(DEFAULT_CHAT_MODE);
+  const modeOf = `${providerId} ${chatId ?? ""}`;
+  const [ownMode, setOwnMode] = useState<{ of: string; mode: ChatMode } | null>(null);
+  const setMode = (next: ChatMode) =>
+    startsAsking ? setOwnMode({ of: modeOf, mode: next }) : setSharedMode(next);
+  const mode = !startsAsking
+    ? sharedMode
+    : modeAmong((ownMode?.of === modeOf ? ownMode.mode : sessionMode) ?? "ask", modes);
   /** Mode changes of this tab the daemon has not answered yet. */
   const modeChanges = useRef(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another chat in the same mode says it again
@@ -677,9 +688,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     // mode before it, and a second press would start from that one.
     if (sessionMode && modeChanges.current === 0) setMode(sessionMode);
   }, [sessionMode, chatId]);
+  /** Said before the first message too: the provider knows it then. */
+  const neverAsks = chatMode && (session ? session.never_asks : provider?.never_asks) === true;
   // A running chat without a mode: its provider has none, or the daemon is older.
   const hasModes =
-    chatMode && worktree !== null && (alive ? liveMode != null : provider?.modes !== false);
+    chatMode &&
+    !neverAsks &&
+    worktree !== null &&
+    (alive ? liveMode != null : provider?.modes !== false);
   /**
    * The agent is in a mode the app has no name for: `mode` is then out of
    * date. Not once a mode was picked here: the agent is on its way to that.
@@ -691,7 +707,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const pickMode = (next: ChatMode) => {
     if (!hasModes) return;
     setMode(next);
-    rememberMode(next);
+    if (!startsAsking) rememberMode(next);
     if (!session || !live) return;
     setError(null);
     setLeftMode(reportedMode);
@@ -2436,6 +2452,15 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             {chatMode && !noServers ? <McpNote servers={servers} onOpen={showServers} /> : null}
             {session && stillWorking ? (
               <StillWorking subagents={session.subagents} onStop={stopTurn} />
+            ) : null}
+            {neverAsks ? (
+              <span
+                className="ag-never-asks"
+                role="note"
+                title="Your own settings for this agent have it run commands and change files without asking. The chat cannot change that."
+              >
+                Acts without asking
+              </span>
             ) : null}
             {chatMode ? <LimitNote limits={session?.limits} /> : null}
             {chatMode ? <ContextNote context={session?.context} /> : null}

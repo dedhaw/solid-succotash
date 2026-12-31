@@ -582,6 +582,11 @@ export interface ChatSession {
    * show this instead. Missing while the agent is in a mode the app knows.
    */
   other_mode?: string;
+  /**
+   * The person's own settings for the provider have the agent run commands and
+   * change files without asking. The chat cannot change that.
+   */
+  never_asks?: boolean;
   /** The effort level that was asked for. Missing: the CLI's own default. */
   effort?: string;
   /** The effort level the agent says it works at. Missing until it has said so. */

@@ -24,6 +24,8 @@ export interface Provider {
   modes?: boolean;
   /** The modes its chats can be in. Missing: an older daemon, where those with one have all. */
   chat_modes?: ChatMode[];
+  /** The person's own settings for the CLI have it act without asking. */
+  never_asks?: boolean;
 }
 
 /** What an agent in a terminal says it is doing. Nothing here is guessed from its screen. */
