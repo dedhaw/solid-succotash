@@ -1694,16 +1694,6 @@ label.ag-choice:hover {
   padding-left: 142px;
 }
 
-/* Messages written while the agent works: they wait above the text bar. */
-.ag-queue {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0 0 8px;
-  padding: 0;
-  list-style: none;
-}
-
 /* The queue waits for the person: say so, with what can be done about it. */
 .ag-queue-paused {
   display: flex;
@@ -1749,46 +1739,77 @@ label.ag-choice:hover {
   font: 11.5px / 18px var(--font-ui);
 }
 
+/* Messages written while the agent works, at the end of the transcript: the
+   reader's bubbles, outlined with a dashed line and marked "Queued" until
+   they are sent. The one being changed in the text bar says "Editing". */
+.ag-queue {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .ag-queued {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 5px 6px 5px 12px;
-  border-radius: 12px;
-  background: var(--ag-chip);
-  font: 12.5px / 18px var(--font-ui);
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  max-width: 80%;
   animation: ws-rise var(--fast) var(--ease);
 }
 
-.ag-queued-tag {
-  flex: none;
-  color: var(--text-faint);
-  font-size: 11px;
+.ag-queued-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
 }
 
-/* A press on the text puts the message back in the text bar. */
+.ag-queued-tag {
+  margin-right: 4px;
+  color: var(--text-faint);
+  font: 500 10.5px / 18px var(--font-ui);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ag-queued[data-editing] .ag-queued-tag {
+  color: var(--text-soft);
+}
+
+/* A press on the bubble puts the message in the text bar to be changed. */
 .ag-queued-text {
-  flex: 1;
-  min-width: 0;
+  max-width: 100%;
+  max-height: 9em;
   margin: 0;
-  padding: 0;
+  padding: 8px 13px;
   overflow: hidden;
-  border: 0;
+  border: 1px dashed var(--border-strong);
+  border-radius: 16px 16px 4px 16px;
   background: none;
   color: var(--text-soft);
   font: inherit;
   text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   cursor: text;
 }
 
 .ag-queued-text:hover,
 .ag-queued-text:focus-visible {
+  border-color: var(--text-faint);
   color: var(--text);
 }
 
+.ag-queued[data-editing] .ag-queued-text {
+  border-color: var(--text-muted);
+  color: var(--text);
+}
+
+/* Send now and Remove: quiet until the bubble is pointed at. */
 .ag-queued-x {
   display: grid;
   flex: none;
@@ -1800,12 +1821,26 @@ label.ag-choice:hover {
   border-radius: 6px;
   background: none;
   color: var(--text-muted);
+  opacity: 0;
   cursor: pointer;
+  transition: opacity var(--fast) var(--ease);
+}
+
+.ag-queued:hover .ag-queued-x,
+.ag-queued[data-editing] .ag-queued-x,
+.ag-queued-x:focus-visible {
+  opacity: 1;
 }
 
 .ag-queued-x:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+@media (hover: none) {
+  .ag-queued-x {
+    opacity: 1;
+  }
 }
 
 .ag-row {
