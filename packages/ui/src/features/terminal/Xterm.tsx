@@ -13,6 +13,7 @@ import { isTouchOnly } from "../../lib/touch";
 import "@xterm/xterm/css/xterm.css";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
 import { useOptionKey } from "./optionKey";
+import { readableRows } from "./readableRows";
 import { isAnswer } from "./replay";
 import { followTouchKeyboard } from "./touchKeyboard";
 import { followTouch } from "./touchScreen";
@@ -294,7 +295,7 @@ export function Xterm({ ref, label, onInput, onResize, onLink, onClear, onSelect
     ];
 
     const touch = isTouchOnly()
-      ? [followTouchKeyboard(term, element), followTouch(term, element)]
+      ? [followTouchKeyboard(term, element), followTouch(term, element), readableRows(term)]
       : [];
 
     // A panel hidden with the `hidden` attribute (the pop-out's inner tabs)

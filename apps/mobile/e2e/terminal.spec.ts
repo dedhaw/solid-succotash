@@ -134,6 +134,24 @@ test("a command is typed and answered", async ({ phone }) => {
   await expect(phone.page.locator(".xterm-helper-textarea")).toBeFocused();
 });
 
+test("VoiceOver finds what the terminal shows, line by line, and where to type", async ({
+  phone,
+}) => {
+  const { page } = phone;
+  await openTerminal(phone);
+  await run(page, "clear; printf 'plain \\033[31mred\\033[0m end\\n'");
+  const terminal = page.getByRole("group", { name: /^Terminal: / });
+  await expect.poll(() => terminal.ariaSnapshot()).toContain("plain red end");
+  await expect(terminal.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  // Turned and back, it has new lines: they can be read too.
+  const lines = rowsOf(page).locator("> div");
+  await page.setViewportSize({ width: 852, height: 393 });
+  await expect.poll(() => lines.count()).toBeLessThan(15);
+  await page.setViewportSize({ width: 393, height: 659 });
+  await expect.poll(() => lines.count()).toBeGreaterThan(20);
+  await expect(rowsOf(page).locator("> div:not([role=text])")).toHaveCount(0);
+});
+
 test("the key row has what the keyboard lacks", async ({ phone }) => {
   const { page } = phone;
   const rows = await openTerminal(phone);

@@ -453,6 +453,10 @@ All of this is behind `isTouchOnly()`; a Mac has none of it.
   the keys that do the same. The field always holds one character, because iOS
   repeats a held delete only while there is something to delete. Capitals,
   corrections, curly quotes and long dashes are off.
+- **VoiceOver** (`readableRows.ts`) reads the lines on the screen, each as one
+  text. xterm's `screenReaderMode` is not used: it lets every key into the
+  hidden field as well, and speaks all output as it comes. New output is not
+  spoken by itself.
 - **Typing without a connection** (`unsent.ts`) waits for up to a minute and is
   sent when the connection is back. When the daemon was restarted meanwhile,
   or it took longer, it is dropped and a toast says so: the new shell may be in
