@@ -11,6 +11,8 @@
  * it stands.
  */
 import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
+import { openLink } from "../browser/link";
+import { useOffered } from "../offered";
 import { CopyButton } from "./Copy";
 import { openInEditor } from "./files";
 import { FilePreview, HtmlPreview } from "./HtmlPreview";
@@ -23,7 +25,6 @@ import {
   isHtmlPath,
   localPath,
   locateFile,
-  openLink,
   type RichContext,
   renderHtml,
   safeUrl,
@@ -471,6 +472,7 @@ function fileLink(
   key: string,
   position?: FilePosition,
 ) {
+  if (context.opens?.(path) === false) return <span key={key}>{children}</span>;
   return (
     <button
       key={key}
@@ -786,7 +788,12 @@ export const Markdown = memo(function Markdown({
     },
     [root],
   );
-  const context = useMemo<RichContext>(() => ({ root, openFile: openLocal }), [root, openLocal]);
+  // Without an editor only a page can be shown, as a preview here: other files are just named.
+  const editor = useOffered("editor");
+  const context = useMemo<RichContext>(
+    () => ({ root, openFile: openLocal, opens: (path) => editor || isHtmlPath(path) }),
+    [root, openLocal, editor],
+  );
   const blocks = useMemo(() => {
     const parsed = parseBlocks(text);
     const last = parsed[parsed.length - 1];

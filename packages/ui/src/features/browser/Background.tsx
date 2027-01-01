@@ -9,6 +9,7 @@ import { toast } from "../../app/overlays";
 import { useIsFront, useShell } from "../../app/store";
 import { focusedTab, type Pane, type Tab, tabTitle } from "../../app/workspace/model";
 import { useWorkspace } from "../../app/workspace/store";
+import { useOffered } from "../offered";
 import { browserTabLabel, browserTabUrl, navigateTab } from "./pages";
 import { normalizeUrl } from "./url";
 
@@ -54,6 +55,7 @@ export function BrowserBackground() {
   // is in front answers them. The welcome screen covers all three.
   const front = useIsFront("browser");
   const open = browserTabs(panes);
+  const offered = useOffered("browser");
 
   useEffect(() => {
     const onOpen = (event: Event) => {
@@ -80,6 +82,7 @@ export function BrowserBackground() {
       title: "New browser tab",
       group: "Browser",
       keywords: ["open", "page"],
+      enabled: offered,
       run: () => newTab(),
     },
     {

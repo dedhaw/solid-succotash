@@ -377,7 +377,7 @@ describe("views", () => {
     expect(workspace().trayMenuOpen).toBe(true);
   });
 
-  it("drops the menu down over an agent too on a narrow screen, and only there", async () => {
+  it("offers a narrow screen agents and terminals: no tray, no panes, no other tabs", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === NARROW_QUERY,
       addEventListener: () => {},
@@ -386,9 +386,19 @@ describe("views", () => {
     try {
       render(<Window />);
       await show(AGENT);
-      expect(await press({ key: "G", code: "KeyG", meta: true, shift: true })).toBe(true);
-      expect(workspace().trayTab).toBe("changes");
-      expect(workspace().trayMenuOpen).toBe(true);
+      const ids = () => listCommands().map(({ id }) => id);
+      expect(ids()).toEqual(expect.arrayContaining(["shell.show.agents", "shell.show.terminal"]));
+      for (const id of [
+        ...["shell.show.editor", "shell.show.browser", "shell.show.diagrams"],
+        ...["shell.tray", "shell.tray.files", "shell.tray.changes"],
+        ...["layout.toggleSplit", "layout.split.right", "layout.cols2"],
+      ]) {
+        expect(ids()).not.toContain(id);
+      }
+      // One that is open can still be gone to.
+      await show(AGENT, PAGE);
+      expect(ids()).toContain("shell.show.browser");
+      expect(ids()).not.toContain("shell.show.editor");
     } finally {
       vi.unstubAllGlobals();
     }

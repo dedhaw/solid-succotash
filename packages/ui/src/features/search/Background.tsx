@@ -4,11 +4,14 @@
  */
 import { openPalette, useCommands, usePaletteMode } from "../../app/commands";
 import { useShell } from "../../app/store";
+import { useOffered } from "../offered";
 import { SEARCH_PREFIX, searchMode } from "./mode";
 
 export function SearchBackground() {
   const worktree = useShell((state) => state.activeWorktree);
-  usePaletteMode(searchMode);
+  // What it finds opens in an editor tab.
+  const offered = useOffered("editor");
+  usePaletteMode(searchMode, offered);
   useCommands([
     {
       id: "search.inFiles",
@@ -18,7 +21,7 @@ export function SearchBackground() {
       over: ["palette"],
       keywords: ["find", "text", "grep"],
       // The search is over the selected worktree's files.
-      enabled: worktree !== null,
+      enabled: offered && worktree !== null,
       run: () => openPalette(SEARCH_PREFIX),
     },
   ]);

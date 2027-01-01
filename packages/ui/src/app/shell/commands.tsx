@@ -1,5 +1,6 @@
 /** Commands that belong to the shell itself: the palette, the repository, workspaces, tabs, layouts, settings. */
-import { NARROW_QUERY, useDrawerStore } from "../../features/mobile/drawer";
+import { isNarrow, useDrawerStore, useNarrow } from "../../features/mobile/drawer";
+import { isOffered } from "../../features/offered";
 import { useFeaturesIn } from "../../features/registry";
 import { tabKinds } from "../../features/tabKinds";
 import { canPickFolder } from "../../lib/native";
@@ -39,6 +40,8 @@ function releaseFocus(): void {
 
 export function ShellCommands() {
   const tray = useTray();
+  // No room for panes side by side: a layout that has them can only be undone.
+  const narrow = useNarrow();
   const settings = useFeaturesIn("settings");
   const repo = useWorkspace((state) => state.repo);
   const repos = useWorkspace((state) => state.repos);
@@ -52,6 +55,10 @@ export function ShellCommands() {
   const paneCount = useWorkspace((state) => state.panes.length);
   const tabCount = useWorkspace((state) =>
     state.panes.reduce((sum, pane) => sum + pane.tabs.length, 0),
+  );
+  // As one string, so the selector stays stable.
+  const openKinds = useWorkspace((state) =>
+    state.panes.flatMap((pane) => pane.tabs.map((tab) => tab.kind)).join(" "),
   );
   const canReopen = useWorkspace(selectCanReopen);
   // A name is typed in the tab strip, or in the sidebar when the pane is alone.
@@ -125,7 +132,7 @@ export function ShellCommands() {
       enabled: !inSettings,
       run: () => {
         // On a phone the sidebar is a drawer with its own open state.
-        if (window.matchMedia?.(NARROW_QUERY).matches) {
+        if (isNarrow()) {
           useDrawerStore.getState().setOpen(!useDrawerStore.getState().open);
         } else {
           useWorkspace.getState().toggleSidebar();
@@ -159,6 +166,7 @@ export function ShellCommands() {
         group: "Workspace",
         shortcut: SHOW_KEYS[kind],
         keywords: ["tab", "switch", "open"],
+        enabled: isOffered(kind) || openKinds.includes(kind),
         run: () => {
           useShell.getState().dismissWelcome();
           useWorkspace.getState().openTab(kind);
@@ -304,7 +312,7 @@ export function ShellCommands() {
       group: "Workspace",
       shortcut: "Mod+\\",
       keywords: ["layout", "panes", "columns"],
-      enabled: repo !== null,
+      enabled: repo !== null && (!narrow || layout !== "single"),
       run: () => {
         const state = useWorkspace.getState();
         state.setLayout(state.layout === "single" ? "cols2" : "single");
@@ -321,6 +329,7 @@ export function ShellCommands() {
         title,
         group: "Workspace",
         keywords: ["split", "pane", "layout"],
+        enabled: !narrow,
         run: () => {
           const state = useWorkspace.getState();
           const pane = focusedPane(state);
@@ -334,7 +343,7 @@ export function ShellCommands() {
         title: `Layout: ${LAYOUT_LABELS[id]}`,
         group: "Workspace",
         keywords: ["split", "panes"],
-        enabled: id !== layout,
+        enabled: id !== layout && (!narrow || id === "single"),
         run: () => useWorkspace.getState().setLayout(id),
       }),
     ),

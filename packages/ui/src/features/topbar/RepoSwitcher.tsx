@@ -4,7 +4,8 @@
  * sidebar is closed. The menu lists the open repositories, the one on screen
  * ticked. "Close repository" takes that one off the list and goes to the open
  * one used before it, else the welcome screen. The daemon still knows a closed
- * one: typing part of its name in the path field finds it.
+ * one: typing part of its name in the path field finds it. A phone, where
+ * typing is work and nothing says so, lists those too.
  * Settings has the bar's centre to itself: both are away while it is open.
  *
  * Label and switcher are both always in the DOM (the hidden one inert), so
@@ -20,7 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatShortcut, isComposing } from "../../app/commands";
+import { formatShortcut, isComposing, withKeys } from "../../app/commands";
 import { useCover } from "../../app/covers";
 import { CheckIcon, UpDownIcon, XIcon } from "../../app/icons/ws";
 import { useDismiss } from "../../app/shell/useDismiss";
@@ -34,6 +35,7 @@ import {
 } from "../../app/workspace/store";
 import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
 import { canPickFolder } from "../../lib/native";
+import { useNarrow } from "../mobile/drawer";
 import "./topbar.css";
 import { Loader } from "../../app/ui/Loader";
 
@@ -207,6 +209,9 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
   const picker = canPickFolder();
   const isOpen = (candidate: RepoRef) =>
     candidate.id === repo.id || openRepos.some((path) => samePath(path, candidate.path));
+  const closed = repos.filter((candidate) => !isOpen(candidate));
+  const narrow = useNarrow();
+  const listed = [...repos.filter(isOpen), ...(narrow ? closed : [])];
 
   useCover("menu", open, menu);
   // Opening puts the keyboard in the menu: on the path field when that was
@@ -254,7 +259,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
       onKeyDown={onKeyDown}
     >
       <div className="tb-repo-list">
-        {repos.filter(isOpen).map((candidate) => (
+        {listed.map((candidate) => (
           <button
             key={candidate.id}
             type="button"
@@ -291,10 +296,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
           </span>
         </button>
       ) : (
-        <OpenByPath
-          closed={repos.filter((candidate) => !isOpen(candidate))}
-          onOpened={() => close()}
-        />
+        <OpenByPath closed={narrow ? [] : closed} onOpened={() => close()} />
       )}
       <button
         type="button"
@@ -362,7 +364,7 @@ export function RepoSwitcher() {
           aria-label="Switch repository"
           aria-haspopup="menu"
           aria-expanded={open}
-          title={`Switch repository (${formatShortcut("Mod+O")})`}
+          title={withKeys("Switch repository", "Mod+O")}
           onClick={() => (open ? close() : setMenu(true))}
           onKeyDown={(event) => {
             if (event.key !== "ArrowDown" || open) return;

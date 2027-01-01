@@ -17,7 +17,7 @@
 import { useSyncExternalStore } from "react";
 import { DaemonError, getDaemon, onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
-import { openLink } from "../agents/html";
+import { openLink } from "../browser/link";
 import { fetchPulls, type PullRequest, type RepoPulls } from "./api";
 
 /** How often the pull requests are asked for again while the window shows. */

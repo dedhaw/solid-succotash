@@ -10,6 +10,7 @@
  * The key is a letter, a digit, a punctuation character, or a
  * `KeyboardEvent.key` name such as `Enter`, `Escape`, `ArrowLeft`, `Backspace`.
  */
+import { isTouchOnly } from "../../lib/touch";
 
 export function isMac(): boolean {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
@@ -138,4 +139,9 @@ export function formatShortcut(shortcut: string): string {
     return `${marks}${MAC_KEYS[key] ?? name}`;
   }
   return [(mod || ctrl) && "Ctrl", alt && "Alt", shift && "Shift", name].filter(Boolean).join("+");
+}
+
+/** A button's tooltip with its keys, "Toggle sidebar (⌘B)"; without them where there is no keyboard. */
+export function withKeys(label: string, shortcut: string): string {
+  return isTouchOnly() ? label : `${label} (${formatShortcut(shortcut)})`;
 }

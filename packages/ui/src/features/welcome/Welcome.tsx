@@ -4,7 +4,8 @@
  * else. Asking (a click, or Mod+O) shows the system's folder
  * dialog where there is one (`askForRepository`); elsewhere it turns the
  * prompt into a path field, with the repositories the daemon already knows
- * under it. On a narrow screen what is running comes first (Running.tsx).
+ * under it. On a narrow screen what is running comes first (Running.tsx), and
+ * the prompt says what a path is asked for.
  *
  * The welcome pull request owns this folder.
  */
@@ -18,7 +19,7 @@ import { Repositories, Running } from "./Running";
 import "./welcome.css";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
-import { focusForTyping } from "../../lib/touch";
+import { focusForTyping, useTouchOnly } from "../../lib/touch";
 
 /** "⌘O" as separate keys; "Ctrl+O" elsewhere. */
 function keys(): string[] {
@@ -32,6 +33,7 @@ export function Welcome() {
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const dismissed = useShell((state) => state.welcomeDismissed);
   const narrow = useNarrow();
+  const touch = useTouchOnly();
   const asking = useRepoPrompt((state) => state.open);
   const setAsking = useRepoPrompt((state) => state.setOpen);
   const [path, setPath] = useState("");
@@ -39,6 +41,7 @@ export function Welcome() {
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const errorId = useId();
+  const hintId = useId();
 
   useEffect(() => {
     if (asking) focusForTyping(input.current);
@@ -66,15 +69,23 @@ export function Welcome() {
       <section className="wl-welcome" aria-label="Welcome">
         <button type="button" className="wl-open" onClick={() => void askForRepository()}>
           <span>Open a repository</span>
-          <span className="wl-keys" aria-hidden="true">
-            {keys().map((key) => (
-              <kbd key={key} className="wl-key">
-                {key}
-              </kbd>
-            ))}
-          </span>
+          {touch ? null : (
+            <span className="wl-keys" aria-hidden="true">
+              {keys().map((key) => (
+                <kbd key={key} className="wl-key">
+                  {key}
+                </kbd>
+              ))}
+            </span>
+          )}
         </button>
         <div className="wl-under">
+          {narrow ? (
+            <p className="wl-hint">
+              Repositories opened in Workspace on your computer are listed here. Or open one by its
+              folder's path.
+            </p>
+          ) : null}
           <Logo />
         </div>
       </section>
@@ -103,11 +114,12 @@ export function Welcome() {
           onChange={(event) => setPath(event.target.value)}
           placeholder="/path/to/repository"
           aria-label="Path of the repository to open"
-          aria-describedby={error ? errorId : undefined}
+          aria-describedby={error ? errorId : narrow ? hintId : undefined}
           aria-invalid={error ? true : undefined}
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
+          enterKeyHint="go"
         />
         <button
           type="submit"
@@ -123,6 +135,24 @@ export function Welcome() {
           <p className="wl-error" id={errorId} role="alert">
             {error}
           </p>
+        ) : null}
+        {narrow && !error ? (
+          <p className="wl-hint" id={hintId}>
+            The folder's path on the computer Workspace is connected to.
+          </p>
+        ) : null}
+        {/* No Escape on a phone. */}
+        {narrow ? (
+          <button
+            type="button"
+            className="wl-more wl-cancel"
+            onClick={() => {
+              setError(null);
+              setAsking(false);
+            }}
+          >
+            Cancel
+          </button>
         ) : null}
         {repos.length > 0 ? (
           <Repositories
