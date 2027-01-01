@@ -6,8 +6,8 @@ control for a daemon on your Mac or server, reached over your mesh VPN
 `apps/mobile`, and shows the same React UI as the desktop app, `packages/ui`
 ([ADR-022](../adr/022-the-iphone-app-has-its-own-project.md)).
 
-Status: early. The iOS app builds, runs in the iPhone simulator and connects to
-a daemon with a token. It has not been run on a real iPhone, and **no Android
+Status: early. The iOS app builds and works in the iPhone simulator, where
+`make test-sim` uses it as a person does. It has not been run on a real iPhone, and **no Android
 build has been produced yet** (see [What is verified](#what-is-and-is-not-verified)).
 
 ## What is in this slot
@@ -112,8 +112,9 @@ Anything that opens a tab asks it (`isOffered`, or `useOffered` while drawing).
 - **A file an agent names** is plain text, not a link. An HTML file still shows
   its preview in the chat, and the row of an edit opens to what changed.
 - **Web addresses and pull requests** open outside the app
-  (`features/browser/link.ts`). Where the web view opens no windows, as in the
-  iPhone app, the address is copied and a message says so.
+  (`features/browser/link.ts`). The iPhone app's web view opens no windows, so
+  its shell opens Safari (`links_cmd`, `http` and `https` only). Where neither
+  works the address is copied and a message says so.
 
 ### With no repository open
 
@@ -328,39 +329,27 @@ express, such as an app extension.
 
 ## What is and is not verified
 
-Verified on a Mac:
+Two suites of tests use the app, described in
+[`apps/mobile/e2e/README.md`](../../apps/mobile/e2e/README.md):
 
-- UI tests (`npm test`): drawer behaviour at a narrow viewport, the connect
-  screen (success, unreachable, wrong token, missing token, not a daemon,
-  timeout), the Connection panel, and the mobile contract that a rejected
-  `daemon_info` leads to the connect screen. The existing `App.test.tsx` passes
-  unchanged.
-- The built UI in headless Chrome against a real `workspaced` with a token, at
-  390x844 (touch emulation), 844x390, 1280x820 and 720x480: first-run screen,
-  wrong token and unreachable errors, successful connect, drawer open and
-  close, bottom tabs, full-screen settings, 44px targets, no horizontal
-  overflow; and at desktop sizes the same geometry as before (260px sidebar,
-  38px top bar, 84px left padding, no drawer attribute).
-- In WebKit with a phone's screen and touch, against a real daemon:
-  `apps/mobile/e2e`. `layout.spec.ts` runs the checks of `audit.ts` (44px,
-  16px fields, names, contrast, sideways scrolling, covered controls) over the
-  main screens, upright and on its side, small and large, light and dark; and
-  with made-up safe-area insets that no control is under the island or the home
-  indicator.
-- The shell's Rust tests, compiled for the Mac: `make test-mobile`.
-- The `make` / `just` mobile targets print their help when Xcode, the Android
-  SDK, or the generated project is missing.
-- iOS, in the iPhone 17 simulator (iOS 27.3, Xcode 27.3): `make ios-init` and
-  `make ios-sim` from nothing, first-run screen, typing an address and a token
-  with the on-screen keyboard, connecting to a real `workspaced`, and plain
-  HTTP to a VPN address. Taps were real ones, sent by an XCUITest.
-- The same simulator with the app built from `apps/mobile`: `make ios-init` and
-  `make ios-sim`, a token moving from `localStorage` to the Keychain and found
-  there at the next launch, and iOS offering the app for a pairing link.
+- `make test-phone`: the built UI in WebKit with an iPhone's screen and touch,
+  against a real `workspaced`. Connecting and pairing, the agent chat, the
+  terminal, the drawer, the start screen, the bell and every page of Settings;
+  and on all of them, upright and on its side, on a small and a large phone,
+  light and dark: nothing wider than the screen, no control under 44px, no
+  field under 16px, a name for each control, and text that stands out.
+- `make test-sim`: the built app in an iPhone simulator. Connecting over plain
+  HTTP, the token in the Keychain and in none of the app's files, the on-screen
+  keyboard, a pairing link, coming back from the background, typing, deleting
+  and pasting in the terminal, a link that opens in Safari, and turning the
+  phone.
+
+The shell's Rust tests are compiled for the Mac: `make test-mobile`.
 
 Not verified:
 
 - The camera: the scanner has run only against a fake one.
+- Dictation, VoiceOver, and a keyboard for Japanese or Chinese.
 - A real iPhone or iPad, a signed or release build, and `make ios-dev`.
 - Any Android build.
 
@@ -386,9 +375,11 @@ Not verified:
   ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
   build would keep it in `localStorage`, as the desktop does, until
   `secrets_cmd` has a Keystore side.
-- **Links in the iPhone app are copied, not opened.** Opening one in Safari
-  needs a native command.
+- **No content security policy** in the iPhone app (`csp: null`). Code that got
+  into the page could read the tokens through `secrets_cmd`. One is worth
+  adding, and has to be tried in the simulator.
 - **Editor, browser and drawings by touch.** A phone does not offer them; an
   iPad does, and they have had no pass for touch there.
 - **Launch screen and store metadata**, and an Android icon.
-- **CI** does not build mobile targets.
+- **CI** runs `make test-phone` after a merge and before a release. It builds no
+  iOS app: run `make test-sim`.

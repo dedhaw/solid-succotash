@@ -18,7 +18,7 @@ const test = base.extend<{ native: Native; link: Link }, { other: Daemon }>({
     await native.install();
     await use(native);
   },
-  /** The way to the worker's daemon, which can be cut. */
+  /** The way to the test's daemon, which can be cut. */
   link: async ({ daemon }, use) => {
     const link = await Link.to(daemon.url);
     await use(link);

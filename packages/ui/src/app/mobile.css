@@ -66,10 +66,8 @@
   }
 
   /* What lies on the stage reads its width here (features/worktrees/setup.css). */
-  .shell,
-  .shell[data-tray="shown"] {
+  .shell {
     --stage-left: 0px;
-    --tray-room: 0px;
   }
 
   .tb-bar {
@@ -98,70 +96,6 @@
   .st-panes,
   .st-handles {
     inset: 0 env(safe-area-inset-right) var(--safe-bottom) env(safe-area-inset-left);
-  }
-
-  /* The Environment tray is always the top bar's menu here (useTray.ts), as wide as the screen. */
-  .shell[data-tray-place="menu"] .env-region {
-    top: calc(var(--topbar-h) + 4px);
-    right: max(8px, env(safe-area-inset-right));
-    bottom: calc(8px + var(--safe-bottom));
-    left: max(8px, env(safe-area-inset-left));
-    width: auto;
-  }
-
-  .tb-env {
-    justify-content: center;
-    width: 44px;
-    height: 44px;
-    margin-right: 0;
-    padding: 0;
-  }
-
-  .tb-env-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .tb-env-icon {
-    display: block;
-  }
-
-  .tb-env-caret {
-    display: none;
-  }
-
-  /* Its rows are buttons, 44px by the rule below, and their text is centred in that. */
-  .env-tabs {
-    padding-top: 4px;
-  }
-
-  .env-tab,
-  .env-tab[aria-selected="true"] {
-    height: 44px;
-    margin-bottom: 0;
-    font-size: 14px;
-  }
-
-  .env-ind {
-    height: 44px;
-  }
-
-  /* An agent's row is as tall as the buttons in it, which would stick out over the next. */
-  .env-arow {
-    min-height: 44px;
-  }
-
-  .env-atoggle,
-  .env-aclose {
-    min-width: 44px;
-    margin-right: 0;
-  }
-
-  .shell[data-tray="shown"] .st-strip {
-    padding-right: 0;
   }
 
   /* Touch targets: at least 44px in both directions. */

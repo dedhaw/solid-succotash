@@ -23,15 +23,6 @@ async function overlap(one: Locator, other: Locator): Promise<boolean> {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
-/** The daemon is the worker's: what one test leaves waiting would count in the next. */
-test.afterEach(async ({ daemon }) => {
-  const chats = await daemon.api<{ id: string }[]>("/api/agents/chats");
-  for (const { id } of chats) {
-    await daemon.api(`/api/agents/chats/${id}/stop`, { method: "POST" }).catch(() => {});
-    await daemon.api(`/api/agents/chats/${id}`, { method: "DELETE" });
-  }
-});
-
 test("the bell allows and denies what agents in another repository ask", async ({ phone }) => {
   const { page } = phone;
   await phone.openRepo();

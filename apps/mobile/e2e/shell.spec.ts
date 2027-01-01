@@ -30,14 +30,6 @@ async function knownRepo(daemon: Daemon) {
   return repo;
 }
 
-/** The daemon of a person who has opened nothing yet: it is shared by a worker's tests. */
-async function forgetRepos(daemon: Daemon): Promise<void> {
-  const known = await daemon.api<{ repo: { id: string } }[]>("/api/worktrees");
-  for (const { repo } of known) {
-    await daemon.api(`/api/worktrees/repos/${repo.id}`, { method: "DELETE" });
-  }
-}
-
 /** An agent started on the computer, not on the phone. */
 const startChat = (daemon: Daemon, worktree: string, prompt: string) =>
   daemon.api("/api/agents/chats", {
@@ -75,7 +67,6 @@ test.describe("the start screen", () => {
   test("with nothing known says what to do, and opens a repository by its path", async ({
     phone: { page, daemon },
   }) => {
-    await forgetRepos(daemon);
     const repo = daemon.makeRepo();
     await page.goto("/");
     await expect(page.getByText(/on your computer are listed here/)).toBeVisible();
@@ -109,7 +100,6 @@ test.describe("the start screen", () => {
   test("lists what needs a person, what works, what is done, then the repositories", async ({
     phone: { page, daemon },
   }) => {
-    await forgetRepos(daemon);
     const other = await knownRepo(daemon);
     const repo = await knownRepo(daemon);
     await startChat(daemon, repo.path, "please run make tea");
