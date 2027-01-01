@@ -8,6 +8,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import { isComposing } from "../../app/commands";
+import { pulseSelection } from "../../app/ui/copyPulse";
 import "@xterm/xterm/css/xterm.css";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
 import { useOptionKey } from "./optionKey";
@@ -229,7 +230,11 @@ export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermP
       if (event.type !== "keydown" || isComposing(event)) return false;
       if (override === "copy") {
         const selection = term.getSelection();
-        if (selection) void navigator.clipboard?.writeText(selection).catch(() => {});
+        if (selection) {
+          void navigator.clipboard?.writeText(selection).catch(() => {});
+          // No copy event comes of this one.
+          pulseSelection(term.element ?? null);
+        }
       } else {
         callbacks.current.onInput(encoder.encode(override));
       }

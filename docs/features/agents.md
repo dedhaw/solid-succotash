@@ -2848,12 +2848,17 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     conversation…" in place of the dots. The line shows for an `activity` also while a sub-agent or a
     command runs: it is the agent's own.
   - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
-    ("text" when none is given) and Copy; an agent's message that is
-    finished has Copy under it, for its markdown as written; a user bubble
-    has Copy under its right end (beside "Show more" on a long one), never
-    beside it, where a wide bubble leaves no room. The last two show when the message is pointed at
-    or has the keyboard (always, where there is no pointer). The button says
-    "Copied" for 1.5 seconds, or "Could not copy".
+    ("text" when none is given) and Copy; a user bubble has Copy under its
+    right end (beside "Show more" on a long one), never beside it, where a
+    wide bubble leaves no room. That one shows when the message is pointed at
+    or has the keyboard (always, where there is no pointer). An agent's
+    message has none: select the text. The button says "Copied" for 1.5
+    seconds, or "Could not copy".
+  - **Copying selected text** lights it up, here and in every view, the
+    terminal and the editor too (`app/ui/copyPulse.ts`): it swells a little
+    and a band of light runs over it. With reduced motion it is only tinted
+    for that moment. Text selected in a text field has no effect: the page
+    cannot ask where it is.
   - **A long user message** (more than 14 lines or 1400 characters) shows
     its first twelve lines, faded at the end, and "Show more" / "Show less".
 - **Tool activity** (`tools.ts`, `ToolRows.tsx`): the agent's words are the
