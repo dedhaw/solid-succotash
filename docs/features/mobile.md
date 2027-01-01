@@ -17,6 +17,7 @@ build has been produced yet** (see [What is verified](#what-is-and-is-not-verifi
 | One-column layout, drawer, tab strip, safe areas, touch targets | `packages/ui/src/app/mobile.css` |
 | Room for the on-screen keyboard | `features/mobile/keyboard.ts` |
 | Drawer state and its top-bar button | `packages/ui/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
+| Which kinds of tab can be opened here | `packages/ui/src/features/offered.ts` |
 | First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (in the feature's `Background`) |
 | Settings → Connection | `features/mobile/ConnectionPanel.tsx` |
 | The pre-save checks | `features/mobile/connect.ts` |
@@ -44,11 +45,11 @@ In that layout:
 - The sidebar is a drawer that slides over the page. The button at the left of
   the top bar opens it; tapping outside it, pressing Escape, picking a worktree,
   or anything that switches the main tab closes it. While closed it is `inert`.
+  What it holds is under [Agents and terminals only](#agents-and-terminals-only).
 - Panes keep their tab strip, 44px tall. More tabs than fit scroll with a swipe
   along the row. Only the tab in front has a close button: to close another,
   go to it first, or use its row in the drawer.
-- The Environment tray (Files, Agents, Changes) drops down from its button in
-  the top bar, over the page. Choosing a file or **Review changes** closes it.
+- There is no Environment tray, and no button for it.
 - Settings covers everything below the top bar, which says "Settings", with its
   sections in a scrolling row that ends before the close button.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
@@ -65,6 +66,11 @@ In that layout:
 On any touch device, at any width (`(hover: none) and (pointer: coarse)`, e.g.
 an iPad), the top bar drops the 84px it reserves for macOS window buttons.
 
+There, key hints ("⌘ O", "⌘1") are not shown either: `withKeys` and
+`useTouchOnly`. What a mouse finds by pointing or double-clicking has a button:
+each workspace's row in the sidebar has a "More" menu with Rename, Add a
+worktree and Close workspace.
+
 On a touch device the keyboard opens when you tap a field, not because a tab
 came to the front or an approval was answered: call `focusForTyping` from
 `lib/touch.ts` instead of `focus()` for a field the person did not tap.
@@ -74,9 +80,36 @@ on narrow screens and no such attribute on desktop; the sidebar is `#sidebar`.
 Style your own panel for small screens with the same media query in your own
 CSS. Do not import from `features/mobile`.
 
+### Agents and terminals only
+
+Decided 2026-12-31: on a phone a workspace has agents and terminals. Files,
+browser pages, drawings and reviews are for a bigger screen; a phone is for
+answering agents and looking at what runs. The rule follows the phone layout,
+so an iPad, or a desktop window that is wide enough, has everything.
+
+`features/offered.ts` is the one place that says which kinds can be opened.
+Anything that opens a tab asks it (`isOffered`, or `useOffered` while drawing).
+
+- **The drawer** lists workspaces, agents and terminals. Agents of the workspace
+  that have no tab here, such as one started on the computer, are listed too; a
+  tap opens them.
+- **The new-tab menu and the commands** offer an agent and a terminal. Split
+  layouts are not offered, only the way back to a single pane.
+- **A tab of another kind that is already open stays**, in the strip and in the
+  drawer, until the person closes it. A desktop window may be narrow for a
+  moment, and the tab may hold text nobody saved. Its list has no `+`, and goes
+  when its last tab closes.
+- **A file an agent names** is plain text, not a link. An HTML file still shows
+  its preview in the chat, and the row of an edit opens to what changed.
+- **Web addresses and pull requests** open outside the app
+  (`features/browser/link.ts`). Where the web view opens no windows, as in the
+  iPhone app, the address is copied and a message says so.
+
 ### With no repository open
 
-A narrow screen then lists what the daemon is busy with:
+The start screen says what to do and takes a repository's path, with the known
+repositories under it. Once there is something to list, a narrow screen lists
+what the daemon is busy with:
 agents that need you (Allow and Deny as in the bell), working, finished, then
 the repositories. A row opens the chat, or the agent's terminal, in its
 workspace.
@@ -324,7 +357,9 @@ Not verified:
   ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
   build would keep it in `localStorage`, as the desktop does, until
   `secrets_cmd` has a Keystore side.
-- **Features not designed for touch yet.** The editor and the browser panel (a
-  native child webview on desktop) each need their own small-screen pass.
+- **Links in the iPhone app are copied, not opened.** Opening one in Safari
+  needs a native command.
+- **Editor, browser and drawings by touch.** A phone does not offer them; an
+  iPad does, and they have had no pass for touch there.
 - **Launch screen and store metadata**, and an Android icon.
 - **CI** does not build mobile targets.

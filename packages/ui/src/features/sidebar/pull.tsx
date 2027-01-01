@@ -16,7 +16,7 @@ import {
 } from "../worktrees/feedback";
 import { PullIconMark } from "../worktrees/PullBadge";
 import { describePull, openPull, pullLink, usePull } from "../worktrees/pulls";
-import { RowMenu } from "./RowMenu";
+import { RowMenu, type RowMenuItem } from "./RowMenu";
 
 /** How much of a pull request's title the palette shows. */
 const TITLE_MAX = 80;
@@ -42,6 +42,27 @@ const FEEDBACK_ICON: Record<FeedbackKind, typeof Wrench> = {
   comments: MessageSquareText,
 };
 
+/** What can be done about a pull request: open it and, while it is open, hand what it says to an agent. */
+export function pullItems(pull: PullRequest, worktree: string, open: string): RowMenuItem[] {
+  return [
+    {
+      key: "open",
+      icon: <PullIconMark pull={pull} size={13} />,
+      label: open,
+      run: () => openPull(pull),
+    },
+    ...feedbackKinds(pull).map((kind) => {
+      const Icon = FEEDBACK_ICON[kind];
+      return {
+        key: kind,
+        icon: <Icon size={13} strokeWidth={1.7} aria-hidden="true" />,
+        label: FEEDBACK_LABEL[kind],
+        run: () => askFeedback({ worktree, pull, kind }),
+      };
+    }),
+  ];
+}
+
 /**
  * The hover button of a workspace row for its pull request. While that is open:
  * a menu to open it, or to hand its failed checks or comments to an agent.
@@ -57,31 +78,14 @@ export function PullAction({
   worktree: string;
 }) {
   const { label, status } = describePull(pull);
-  const kinds = feedbackKinds(pull);
-  if (kinds.length > 0) {
+  if (feedbackKinds(pull).length > 0) {
     return (
       <RowMenu
         label={`Pull request ${label} of ${branch}`}
         title={`Pull request ${label} (${status})`}
         menuLabel={`Pull request ${label}`}
         icon={<PullIconMark pull={pull} size={13} />}
-        items={[
-          {
-            key: "open",
-            icon: <PullIconMark pull={pull} size={13} />,
-            label: "Open on GitHub",
-            run: () => openPull(pull),
-          },
-          ...kinds.map((kind) => {
-            const Icon = FEEDBACK_ICON[kind];
-            return {
-              key: kind,
-              icon: <Icon size={13} strokeWidth={1.7} aria-hidden="true" />,
-              label: FEEDBACK_LABEL[kind],
-              run: () => askFeedback({ worktree, pull, kind }),
-            };
-          }),
-        ]}
+        items={pullItems(pull, worktree, "Open on GitHub")}
       />
     );
   }

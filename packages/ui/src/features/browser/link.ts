@@ -1,0 +1,39 @@
+/**
+ * Follows a web address the app shows: a link in an agent's answer or in a
+ * terminal, a pull request. It opens in a browser tab, or outside the app where
+ * there are none (`features/offered.ts`).
+ */
+import { toast } from "../../app/overlays";
+import { useShell } from "../../app/store";
+import { isOffered } from "../offered";
+
+export function openLink(url: string): void {
+  if (!isOffered("browser")) {
+    void openOutside(url);
+    return;
+  }
+  // The browser feature listens for this. If it is not there, nothing happens.
+  window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
+  useShell.getState().setActiveMain("browser");
+}
+
+/**
+ * In the system's browser. The iPhone app's web view cannot open one: there
+ * the address is copied, to be pasted into Safari.
+ */
+async function openOutside(url: string): Promise<void> {
+  // Not "noopener": with it the answer is null whether or not a page opened.
+  const opened = window.open(url, "_blank");
+  if (opened) {
+    opened.opener = null;
+    return;
+  }
+  try {
+    // Missing in a page that is not served safely.
+    if (!navigator.clipboard) throw new Error("no clipboard");
+    await navigator.clipboard.writeText(url);
+    toast("Link copied. Paste it in your browser to open it.");
+  } catch {
+    toast(`Open this in your browser: ${url}`);
+  }
+}

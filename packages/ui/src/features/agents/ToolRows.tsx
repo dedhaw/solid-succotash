@@ -12,6 +12,7 @@
  * arrow after it opens its detail in place.
  */
 import { type CSSProperties, memo, type ReactNode, useMemo, useRef, useState } from "react";
+import { useOffered } from "../offered";
 import { CopyButton } from "./Copy";
 import type { PermissionItem, SubagentItem, ToolItem, ToolKind, ToolStatus } from "./chat";
 import { DiffView } from "./Diff";
@@ -143,9 +144,13 @@ const ToolRow = memo(function ToolRow({
   const label = toolLabel(item);
   // The agent's own words need no verb, unless the call did not run.
   const verb = !label.described || item.status === "denied" || behind;
-  // "Read lib/auth.ts": the file opens from its row.
+  // "Read lib/auth.ts": the file opens from its row. With no editor here (a
+  // phone) the row opens to what happened, like any other.
+  const editor = useOffered("editor");
   const file =
-    FILE_KINDS.has(item.kind) && item.target !== null ? locateFile(item.target, root) : null;
+    editor && FILE_KINDS.has(item.kind) && item.target !== null
+      ? locateFile(item.target, root)
+      : null;
 
   const output = item.output?.trim() ? item.output : null;
   const diff = item.diff?.length ? item.diff : null;

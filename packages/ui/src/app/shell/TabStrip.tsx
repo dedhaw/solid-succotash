@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 import { newAgentTab } from "../../features/agents/show";
+import { isOffered } from "../../features/offered";
 import { tabKind, tabKinds } from "../../features/tabKinds";
 import { PlusIcon, XIcon } from "../icons/ws";
 import { type Pane, type Tab, type TabKind, tabTitle } from "../workspace/model";
@@ -211,7 +212,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
   );
 }
 
-/** The order the new-tab menu lists the kinds in; kinds not named here follow. */
+/** The order the new-tab menu lists the kinds in, of those offered here; kinds not named follow. */
 const MENU_ORDER: TabKind[] = ["agent", "term", "browser", "editor", "draw"];
 
 function menuKinds() {
@@ -219,7 +220,9 @@ function menuKinds() {
     const at = MENU_ORDER.indexOf(kind);
     return at < 0 ? MENU_ORDER.length : at;
   };
-  return [...tabKinds].sort((a, b) => place(a.kind) - place(b.kind));
+  return tabKinds
+    .filter(({ kind }) => isOffered(kind))
+    .sort((a, b) => place(a.kind) - place(b.kind));
 }
 
 /**

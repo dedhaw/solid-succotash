@@ -8,8 +8,6 @@ import { useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { isComposing } from "../../app/commands";
 import { useShell } from "../../app/store";
-import { activeTab } from "../../app/workspace/model";
-import { useWorkspace } from "../../app/workspace/store";
 
 /** Must match the media query in `app/mobile.css`. */
 export const NARROW_QUERY =
@@ -21,7 +19,12 @@ function media(): MediaQueryList | null {
     : null;
 }
 
-function subscribeNarrow(onChange: () => void): () => void {
+/** `useNarrow`, for code that is not drawing. */
+export function isNarrow(): boolean {
+  return media()?.matches ?? false;
+}
+
+export function subscribeNarrow(onChange: () => void): () => void {
   const query = media();
   query?.addEventListener("change", onChange);
   return () => query?.removeEventListener("change", onChange);
@@ -29,11 +32,7 @@ function subscribeNarrow(onChange: () => void): () => void {
 
 /** True when the shell is in its one-column (phone) layout. */
 export function useNarrow(): boolean {
-  return useSyncExternalStore(
-    subscribeNarrow,
-    () => media()?.matches ?? false,
-    () => false,
-  );
+  return useSyncExternalStore(subscribeNarrow, isNarrow, () => false);
 }
 
 interface DrawerState {
@@ -51,7 +50,7 @@ export const useDrawerStore = create<DrawerState>((set) => ({
  * column back elsewhere. For commands that put the keyboard in a sidebar form.
  */
 export function revealSidebar(): void {
-  if (window.matchMedia?.(NARROW_QUERY).matches) useDrawerStore.getState().setOpen(true);
+  if (isNarrow()) useDrawerStore.getState().setOpen(true);
   else if (useShell.getState().sidebarHidden) useShell.getState().toggleSidebar();
 }
 
@@ -94,28 +93,6 @@ export function useDrawer(): "open" | "closed" | undefined {
 
   if (!narrow) return undefined;
   return open ? "open" : "closed";
-}
-
-/** What is in front on the stage: the focused pane's tab and what it shows. */
-function inFront(state: ReturnType<typeof useWorkspace.getState>): string {
-  const pane = state.panes.find((one) => one.id === state.focusedPane) ?? state.panes[0];
-  const tab = pane && activeTab(pane);
-  return `${tab?.id} ${tab?.ref}`;
-}
-
-/**
- * Closes the Environment tray when something chosen in it (a file, an agent,
- * the review) comes to the front: on a narrow screen it covers the stage.
- */
-export function useTrayGivesWay(): void {
-  const narrow = useNarrow();
-  const open = useWorkspace((state) => state.trayMenuOpen);
-  useEffect(() => {
-    if (!narrow || !open) return;
-    return useWorkspace.subscribe((state, previous) => {
-      if (inFront(state) !== inFront(previous)) state.setTrayMenuOpen(false);
-    });
-  }, [narrow, open]);
 }
 
 /** Top-bar button that opens the sidebar drawer. Renders nothing at desktop widths. */

@@ -52,6 +52,14 @@ export function RowMenu({
     setOpen(true);
   };
 
+  // No room under the button, as for the last rows of a phone's drawer: over it.
+  useLayoutEffect(() => {
+    const box = open ? menu.current : null;
+    const rect = button.current?.getBoundingClientRect();
+    if (!box || !rect || rect.bottom + 4 + box.offsetHeight <= window.innerHeight - 8) return;
+    box.style.top = `${Math.max(8, rect.top - 4 - box.offsetHeight)}px`;
+  }, [open]);
+
   useLayoutEffect(() => {
     if (open) menu.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
   }, [open]);

@@ -1,6 +1,7 @@
 /**
  * Phones and tablets: a finger, and a keyboard that takes up the screen.
  */
+import { useSyncExternalStore } from "react";
 
 /** Must match the "touch" media query in `app/mobile.css`. */
 export const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
@@ -8,6 +9,17 @@ export const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
 /** True when the only way to point is a finger, so typing needs the on-screen keyboard. */
 export function isTouchOnly(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia(TOUCH_QUERY).matches;
+}
+
+function subscribeTouch(onChange: () => void): () => void {
+  const query = typeof window.matchMedia === "function" ? window.matchMedia(TOUCH_QUERY) : null;
+  query?.addEventListener?.("change", onChange);
+  return () => query?.removeEventListener?.("change", onChange);
+}
+
+/** `isTouchOnly`, kept current while drawing: a tablet can be given a mouse. */
+export function useTouchOnly(): boolean {
+  return useSyncExternalStore(subscribeTouch, isTouchOnly, () => false);
 }
 
 /**

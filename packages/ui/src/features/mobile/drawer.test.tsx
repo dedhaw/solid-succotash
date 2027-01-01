@@ -1,11 +1,9 @@
-import { act, render, renderHook, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../app/App";
 import { useShell } from "../../app/store";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
-import { openFile, openReview } from "../editor/open";
-import { useDrawerStore, useTrayGivesWay } from "./drawer";
+import { useDrawerStore } from "./drawer";
 import { stubViewport } from "./testing";
 
 beforeEach(() => {
@@ -95,34 +93,5 @@ describe("sidebar at desktop width", () => {
     expect(sidebar(container)).not.toHaveAttribute("inert");
     expect(screen.queryByRole("button", { name: "Sidebar" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
-  });
-});
-
-describe("the Environment tray over the page", () => {
-  beforeEach(() => resetWorkspace());
-
-  const drop = () => act(() => useWorkspace.getState().setTrayMenuOpen(true));
-  const isOpen = () => useWorkspace.getState().trayMenuOpen;
-
-  it("gives way to the file or the review chosen in it", () => {
-    stubViewport(true);
-    renderHook(() => useTrayGivesWay());
-    drop();
-    act(() => useWorkspace.getState().setTrayTab("changes"));
-    expect(isOpen()).toBe(true);
-    act(() => openReview("/code/app"));
-    expect(isOpen()).toBe(false);
-
-    drop();
-    act(() => openFile("/code/app", "README.md"));
-    expect(isOpen()).toBe(false);
-  });
-
-  it("stays on a wide screen, where it leaves the page in view", () => {
-    stubViewport(false);
-    renderHook(() => useTrayGivesWay());
-    drop();
-    act(() => openReview("/code/app"));
-    expect(isOpen()).toBe(true);
   });
 });

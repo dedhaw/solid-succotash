@@ -11,6 +11,7 @@
  */
 import { useEffect, useState } from "react";
 import { openFile } from "../editor/open";
+import { useOffered } from "../offered";
 import { readText } from "./files";
 
 /**
@@ -133,6 +134,7 @@ export function FilePreview({
   path: string;
   onClose: () => void;
 }) {
+  const editor = useOffered("editor");
   const [state, setState] = useState<{ html: string } | { error: string } | null>(null);
   useEffect(() => {
     let live = true;
@@ -169,7 +171,7 @@ export function FilePreview({
       html={state.html}
       label={path}
       start="page"
-      onEdit={() => openFile(root, path)}
+      onEdit={editor ? () => openFile(root, path) : undefined}
       onClose={onClose}
     />
   );

@@ -5,6 +5,7 @@ import { formatShortcut, listCommands, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { Overlays } from "../../app/overlays/Overlays";
 import { useShell } from "../../app/store";
+import { focusedTab } from "../../app/workspace/model";
 import {
   resetWorkspace,
   selectWorktree,
@@ -996,7 +997,20 @@ describe("Agents (on a narrow screen)", () => {
     render(<SidebarContents />);
     expect(
       screen.getAllByRole("region").map((region) => region.getAttribute("aria-label")),
-    ).toEqual(["Workspaces", "Agents", "Terminals", "Browsers", "Editors", "Drawings"]);
+    ).toEqual(["Workspaces", "Agents", "Terminals"]);
+  });
+
+  it("keep a tab of another kind in reach, and offer no more of them", async () => {
+    open();
+    act(() => store().openTab("editor", { ref: "/code/app\nnotes.txt" }));
+    act(() => store().openTab("term"));
+    render(<SidebarContents />);
+    expect(rows("Editors")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "New editor tab" })).toBeNull();
+    await userEvent.click(
+      (rows("Editors")[0] as HTMLElement).querySelector("button.sb-row") as HTMLElement,
+    );
+    expect(focusedTab(store())?.kind).toBe("editor");
   });
 });
 

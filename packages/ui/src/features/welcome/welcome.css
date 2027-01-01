@@ -332,6 +332,14 @@
   white-space: nowrap;
 }
 
+.wl-hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 13px;
+  text-align: center;
+  text-wrap: balance;
+}
+
 /* ---------- what is running, on a narrow screen (Running.tsx) ---------- */
 .wl-running {
   display: flex;
@@ -392,4 +400,36 @@
   background: none;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+/* A phone: the prompt is a button to tap, and a path is read in full. The query is mobile.css's. */
+@media (max-width: 700px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  .wl-open {
+    padding: 8px 18px;
+    background: var(--bg-active);
+    color: var(--text);
+  }
+
+  .wl-cancel {
+    align-self: center;
+  }
+
+  .wl-repo,
+  .wl-running .wl-repo {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    height: auto;
+    padding: 8px 10px;
+  }
+
+  .wl-repo-name {
+    max-width: none;
+    color: var(--text);
+  }
+
+  .wl-repo-path {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 }

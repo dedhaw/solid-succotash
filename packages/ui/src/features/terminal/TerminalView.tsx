@@ -12,11 +12,11 @@ import {
   useState,
 } from "react";
 import { toast } from "../../app/overlays";
-import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
 import { DIAL_LIMIT_MS, isStreamDown, onConnectionBack, onConnectionLost } from "../../lib/events";
 import { focusForTyping, isTouchOnly } from "../../lib/touch";
+import { openLink } from "../browser/link";
 import { clearTerminal, terminalSocketUrl } from "./api";
 import { KeyRow } from "./KeyRow";
 import { type ExtraKey, keyBytes, withCtrl } from "./keys";
@@ -58,12 +58,6 @@ function exitNotice(exitCode: number | null, shell: boolean): string {
       : `Process exited with code ${exitCode}.`;
   // Dim, on its own line.
   return `\r\n\x1b[2m[${text}]\x1b[0m\r\n`;
-}
-
-function openLink(url: string) {
-  // The browser feature listens for this. If it is not there, nothing happens.
-  window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
-  useShell.getState().setActiveMain("browser");
 }
 
 /** The daemon forgets the output and tells every view of the terminal, this one too. */
