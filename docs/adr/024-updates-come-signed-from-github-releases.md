@@ -50,7 +50,7 @@ asks. The updater plugin is used from Rust only.
 shut down as Quit does it, so chats and terminals come back
 ([ADR-001](001-daemon-owns-everything-with-a-lifetime.md)).
 
-**The version.** `X.Y.Z`, starting at `0.0.0`; the first number 0 means beta.
+**The version.** `X.Y.Z`, starting at `0.0.0`; the first number 0 means pre-alpha.
 It is written in `Cargo.toml` (`[workspace.package]`) and nowhere else by hand.
 A tag `vX.Y.Z` and a GitHub release exist for each version that was published,
 and a published version is never rebuilt or replaced.
@@ -142,7 +142,7 @@ and a published version is never rebuilt or replaced.
 - **Signing `latest.json` as well:** the plugin has no such check.
   `requireSignedVersion` covers what an unsigned `latest.json` could do.
 - **Waiting for a Developer ID before the first release:** turned down, to get
-  the beta to people now. The build takes the certificate from the environment
+  the pre-alpha to people now. The build takes the certificate from the environment
   when there is one.
 
 ## References

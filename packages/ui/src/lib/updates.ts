@@ -99,23 +99,23 @@ function parse(version: string): Parsed | null {
   return match ? { major: Number(match[1]), minor: Number(match[2]) } : null;
 }
 
-/** Major version 0 is the beta. */
-export function isBeta(version: string): boolean {
+/** Major version 0 is the pre-alpha. */
+export function isPreAlpha(version: string): boolean {
   return parse(version)?.major === 0;
 }
 
 /**
- * The short label for a semver: `v<major>.<minor>`, with `b` while it is a
- * beta. "0.0.3" is `v0.0b`, "1.2.0" is `v1.2`. Something that is not a
+ * The short label for a semver: `v<major>.<minor>`, with `p-a` while it is a
+ * pre-alpha. "0.0.3" is `v0.0p-a`, "1.2.0" is `v1.2`. Something that is not a
  * version is shown as it is.
  */
 export function versionLabel(version: string): string {
   const parsed = parse(version);
   if (!parsed) return version.trim();
-  return `v${parsed.major}.${parsed.minor}${parsed.major === 0 ? "b" : ""}`;
+  return `v${parsed.major}.${parsed.minor}${parsed.major === 0 ? "p-a" : ""}`;
 }
 
-/** The whole version, in words: "Workspace 0.0.3 (beta)". */
+/** The whole version, in words: "Workspace 0.0.3 (pre-alpha)". */
 export function versionName(version: string): string {
-  return `Workspace ${version.trim()}${isBeta(version) ? " (beta)" : ""}`;
+  return `Workspace ${version.trim()}${isPreAlpha(version) ? " (pre-alpha)" : ""}`;
 }
