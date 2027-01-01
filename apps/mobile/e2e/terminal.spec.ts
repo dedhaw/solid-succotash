@@ -290,6 +290,11 @@ test("a tap on an address asks for it", async ({ phone }) => {
       new Promise<string>((done) => {
         const listen = (event: Event) => done((event as CustomEvent).detail.url);
         window.addEventListener("workspace:open-url", listen, { once: true });
+        // Where there are no browser tabs it opens outside the app.
+        window.open = (url) => {
+          done(String(url));
+          return window;
+        };
       }),
   );
   await screenOf(page).tap({ position: await placeOf(page, "localhost") });
