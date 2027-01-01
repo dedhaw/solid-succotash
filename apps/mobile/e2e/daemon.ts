@@ -114,7 +114,8 @@ export class Daemon {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: join(this.work, "home"),
-      SHELL: "/bin/sh",
+      // Not sh: on Linux that is dash, which has no line editor.
+      SHELL: "/bin/bash",
       ENV: "",
       PATH: `${join(this.work, "bin")}${delimiter}${process.env.PATH ?? ""}`,
       WORKSPACE_TOKEN: this.token,

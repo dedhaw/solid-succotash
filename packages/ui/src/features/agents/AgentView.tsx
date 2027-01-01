@@ -203,8 +203,10 @@ interface Pending {
   from: string | null;
   /** The message's `user` item, once the daemon has answered with it. */
   id: string | null;
-  /** Until then: the transcript has it once it has more `user` items than this. */
+  /** How many `user` items its chat had before it: until then it is looked for after those. */
   after: number;
+  /** The daemon took it, and an older one did not say as which item. */
+  taken?: boolean;
 }
 
 /** No pictures, the same list every time, so that nothing is drawn again for it. */
@@ -652,18 +654,26 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     () => items.reduce((count, item) => count + (item.type === "user" ? 1 : 0), 0),
     [items],
   );
-  // The pending message shows until the transcript of its chat has it: by
-  // its item's id once the daemon has answered, by count until then (the
-  // item's event can come before the answer).
+  // The pending message shows until the transcript of its chat has it: by its
+  // item's id once the daemon has answered. The item's event can come before
+  // the answer: until then it is a new item that says the same, since another
+  // device can write in this chat too.
+  const cameSince = (after: number, text: string) =>
+    items
+      .filter((item) => item.type === "user")
+      .slice(after)
+      .some((item) => item.text === text);
   const pendingShown =
     pending !== null &&
     (pending.chat === null
       ? // The tab can show the chat being started before the daemon has answered.
-        (transcript?.session.id ?? pending.from) === pending.from || userCount === 0
+        (transcript?.session.id ?? pending.from) === pending.from || !cameSince(0, pending.text)
       : transcript?.session.id !== pending.chat ||
         (pending.id !== null
           ? !items.some((item) => item.id === pending.id)
-          : userCount <= pending.after));
+          : pending.taken
+            ? userCount <= pending.after
+            : !cameSince(pending.after, pending.text)));
   /** Messages the transcript had before the daemon's answer to them came. */
   const arrived = useRef(new WeakSet<Pending>());
   useEffect(() => {
@@ -1161,7 +1171,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       if (to) {
         const item = await sendChatMessage(to, value, named);
         const id = typeof item?.id === "string" ? item.id : null;
-        setPending((current) => (current === mine ? { ...mine, chat: to, id } : current));
+        setPending((current) =>
+          current === mine ? { ...mine, chat: to, id, taken: true } : current,
+        );
       } else {
         // The first message starts the chat. So does one after the agent has
         // gone for good: the chat it leaves stays on screen until the new one is there.
@@ -1170,13 +1182,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           ...(named.length > 0 ? { images: named } : {}),
         });
         setPending((current) =>
-          current === mine ? { ...mine, chat: started.id, after: 0 } : current,
+          current === mine ? { ...mine, chat: started.id, after: 0, taken: true } : current,
         );
       }
       return true;
     } catch (cause) {
       // Only the answer was lost (a phone that went to sleep): the chat has the message.
-      if (arrived.current.has(mine)) return true;
+      if (!(cause instanceof DaemonError) && arrived.current.has(mine)) return true;
       setPending((current) => (current === mine ? null : current));
       setError(message(cause));
       return false;

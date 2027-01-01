@@ -131,6 +131,8 @@ pub enum Output {
 /// What a client gets when it attaches: everything needed to catch up, then
 /// the live stream. Nothing is lost or duplicated between the two.
 pub struct Attachment {
+    /// Names the process in the terminal: another one after each start.
+    pub process: String,
     /// Recent output from before the client attached.
     pub scrollback: Vec<u8>,
     /// `Some` if the process had already ended: `Some(None)` means killed.
@@ -264,6 +266,8 @@ enum Input {
 /// The parts of a terminal its threads share with the service.
 struct Shared {
     id: String,
+    /// See [`Attachment::process`].
+    process: String,
     title: String,
     cwd: String,
     /// Creation order, for a stable list.
@@ -497,6 +501,7 @@ impl Service {
         }
         let (changed, _) = watch::channel(());
         let shared = Arc::new(Shared {
+            process: uuid::Uuid::new_v4().to_string(),
             id: meta.id.clone(),
             title: meta.title.clone(),
             cwd: meta.cwd.clone(),
@@ -625,6 +630,7 @@ impl Service {
             // byte is in exactly one of `scrollback` and `output`.
             let state = lock(&terminal.shared.state);
             Ok(Attachment {
+                process: terminal.shared.process.clone(),
                 scrollback: state.scrollback.replay(),
                 exit: state.exit,
                 output: LiveOutput {
@@ -701,6 +707,7 @@ impl Service {
         scrollback.push(&seeded);
         let (changed, _) = watch::channel(());
         let shared = Arc::new(Shared {
+            process: uuid::Uuid::new_v4().to_string(),
             id,
             title,
             cwd: cwd.to_string_lossy().into_owned(),

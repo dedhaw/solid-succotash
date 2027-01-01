@@ -134,6 +134,68 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("what is typed without a connection, on a phone", () => {
+  const type = (text: string) => act(() => xterm.props?.onInput(new TextEncoder().encode(text)));
+  const typedInto = (index: number) =>
+    socket(index)
+      .sent.filter((data) => typeof data !== "string")
+      .map((data) => new TextDecoder().decode(data as Uint8Array));
+  /** A terminal whose connection dropped, with `keys` typed since, and is open again. */
+  const back = (keys: string[]) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === TOUCH_QUERY }));
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    socket().message({ type: "attached", process: "first" });
+    socket().output("$ ");
+    socket().drop();
+    for (const key of keys) type(key);
+    act(() => vi.advanceTimersByTime(2000));
+    socket(1).accept();
+  };
+  const notSent = () =>
+    useOverlays.getState().toasts.filter(({ text }) => /was not sent/.test(text));
+
+  beforeEach(() => useOverlays.setState({ toasts: [] }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("goes to the process it was typed for", () => {
+    back(["l", "s", "\r"]);
+    socket(1).message({ type: "attached", process: "first" });
+    expect(typedInto(1)).toEqual(["l", "s", "\r"]);
+    expect(notSent()).toHaveLength(0);
+  });
+
+  it("never goes to another process, however long the daemon takes to say so", () => {
+    back(["rm x", "\r"]);
+    act(() => vi.advanceTimersByTime(3000));
+    expect(typedInto(1)).toEqual([]);
+    socket(1).message({ type: "attached", process: "second" });
+    socket(1).output("$ ");
+    expect(typedInto(1)).toEqual([]);
+    expect(notSent()).toHaveLength(1);
+    type("a");
+    expect(typedInto(1)).toEqual(["a"]);
+  });
+
+  it("is thrown away, and said to be, with a daemon that does not name the process", () => {
+    back(["rm x", "\r"]);
+    socket(1).output("$ ");
+    act(() => vi.advanceTimersByTime(5000));
+    expect(typedInto(1)).toEqual([]);
+    expect(notSent()).toHaveLength(1);
+    type("a");
+    expect(typedInto(1)).toEqual(["a"]);
+  });
+
+  it("does not count the focus xterm reports as typing", () => {
+    back(["\x1b[O", "\x1b[I"]);
+    socket(1).message({ type: "attached", process: "second" });
+    expect(typedInto(1)).toEqual([]);
+    expect(notSent()).toHaveLength(0);
+  });
+});
+
 describe("the key row", () => {
   const touch = () =>
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === TOUCH_QUERY }));
@@ -185,6 +247,8 @@ describe("the key row", () => {
     touch();
     render(<TerminalView id="t1" title="zsh" active={false} />);
     socket().accept();
+    const attached = { type: "attached", process: "one" };
+    socket().message(attached);
     socket().output("$ ");
     /** The connection drops, "ls" and Return are typed, and it is back after `ms`. */
     const typeThrough = (next: number, ms: number) => {
@@ -194,6 +258,7 @@ describe("the key row", () => {
       act(() => vi.advanceTimersByTime(ms));
       socket(next).accept();
       type("after");
+      socket(next).message(attached);
       socket(next).output("$ ");
       return socket(next)
         .sent.filter((data) => typeof data !== "string")
@@ -213,7 +278,7 @@ describe("the key row", () => {
     render(<TerminalView id="t1" title="cat" active={false} />);
     type("a");
     socket().accept();
-    act(() => vi.advanceTimersByTime(1000));
+    socket().message({ type: "attached", process: "one" });
     type("b");
     expect(sent()).toEqual(["a", "b"]);
   });

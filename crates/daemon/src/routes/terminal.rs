@@ -113,11 +113,16 @@ fn exit_frame(exit_code: Option<i32>) -> Message {
 
 async fn stream(core: AppState, id: String, attachment: Attachment, mut socket: WebSocket) {
     let Attachment {
+        process,
         scrollback,
         exit,
         mut output,
     } = attachment;
 
+    let attached = text_frame(ServerMessage::Attached { process });
+    if socket.send(attached).await.is_err() {
+        return;
+    }
     if !scrollback.is_empty()
         && socket
             .send(Message::Binary(scrollback.into()))

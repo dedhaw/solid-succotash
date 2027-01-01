@@ -80,7 +80,16 @@ export interface ResetMessage {
   type: "reset";
 }
 
-export type ServerMessage = ExitMessage | ResetMessage;
+/**
+ * The first text frame on the terminal WebSocket. `process` is another one after
+ * the daemon or the terminal was restarted. An older daemon does not send it.
+ */
+export interface AttachedMessage {
+  type: "attached";
+  process: string;
+}
+
+export type ServerMessage = AttachedMessage | ExitMessage | ResetMessage;
 
 /** `detail` of the `workspace:focus-terminal` window event. */
 export interface FocusTerminalDetail {

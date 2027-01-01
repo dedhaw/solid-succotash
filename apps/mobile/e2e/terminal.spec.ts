@@ -236,6 +236,8 @@ test("text is selected by a long press, copied, and pasted", async ({ phone }) =
   // A word is a whole path, also where the line breaks.
   const path = "/opt/a-rather/long-path/that-does/not-fit/on-one/line.txt";
   await run(page, `clear; echo ${path} end`);
+  // The command itself has the same words in it, until the screen is cleared.
+  await expect(rows.locator("> div").first()).toHaveText(/^\/opt/);
   await expect(rows).toContainText("line.txt end");
   await finger(page, await placeOf(page, "line.txt end"), [], 600);
   await key(page, "Copy").tap();

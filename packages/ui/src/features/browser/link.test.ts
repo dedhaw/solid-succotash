@@ -60,3 +60,18 @@ it("says the address when it cannot be copied either", async () => {
   openLink(URL);
   await vi.waitFor(() => expect(toasts()).toEqual([expect.stringContaining(URL)]));
 });
+
+it("leaves a link in a narrow pop-out of the Mac app to the main window", async () => {
+  stubViewport(true);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  // What a window is for is read from its address once, as it loads.
+  window.history.replaceState(null, "", "/?view=agents&widget=1");
+  vi.resetModules();
+  try {
+    (await import("./link")).openLink(URL);
+  } finally {
+    window.history.replaceState(null, "", "/");
+  }
+  expect(asked).toHaveBeenCalledOnce();
+  expect(open).not.toHaveBeenCalled();
+});

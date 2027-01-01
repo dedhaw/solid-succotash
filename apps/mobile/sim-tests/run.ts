@@ -65,9 +65,10 @@ const daemon = await Daemon.start();
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => void daemon.remove().finally(() => process.exit(130)));
 }
-const udid = simulator(option("--device", "iPhone 17"));
+let udid = "";
 let failed = false;
 try {
+  udid = simulator(option("--device", "iPhone 17"));
   const repo = daemon.makeRepo();
   await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
   simctl("install", udid, APP);
@@ -112,6 +113,6 @@ try {
   console.error(error instanceof Error ? error.message : error);
 } finally {
   await daemon.remove();
-  simctl("delete", udid);
+  if (udid) simctl("delete", udid);
 }
 process.exit(failed ? 1 : 0);

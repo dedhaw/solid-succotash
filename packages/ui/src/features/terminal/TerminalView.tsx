@@ -22,12 +22,12 @@ import { KeyRow } from "./KeyRow";
 import { type ExtraKey, keyBytes, withCtrl } from "./keys";
 import { setShown, wasShown } from "./replay";
 import type { ResizeMessage, ServerMessage } from "./types";
-import { restarts, Unsent } from "./unsent";
+import { Unsent } from "./unsent";
 import { Xterm, type XtermHandle } from "./Xterm";
 
 const RECONNECT_MS = 1500;
-/** The replay comes at once. After this long there is none. */
-const SILENT_MS = 1000;
+/** The daemon says at once which process this is. After this long it is one that does not. */
+const UNSAID_MS = 5000;
 const NOT_SENT = "What you typed without a connection was not sent";
 
 export interface TerminalViewProps {
@@ -144,8 +144,8 @@ export function TerminalView({
     let disposed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let limit: ReturnType<typeof setTimeout> | undefined;
-    /** How many restarts of the daemon the last replay told of. */
-    let restarted: number | null = null;
+    /** The process that was in the terminal at the last connection. */
+    let process: string | null = null;
 
     const connect = () => {
       const current = new WebSocket(terminalSocketUrl(id));
@@ -157,10 +157,11 @@ export function TerminalView({
       socket.current = current;
       // The next output is everything the terminal remembers, not news.
       let replay = true;
-      const sendUnsent = () => {
+      // Only to the process it was typed for: another shell may be in another folder.
+      const sendUnsent = (same: boolean) => {
         if (!unsent.current.waiting) return;
         const chunks = unsent.current.take();
-        if (chunks) chunks.forEach(sendInput);
+        if (chunks && same) chunks.forEach(sendInput);
         else toast(NOT_SENT);
       };
 
@@ -175,10 +176,10 @@ export function TerminalView({
         // size through `onResize` once the tab is shown.
         const size = xterm.current?.size();
         if (size) sendResize(size.cols, size.rows);
-        // A program that has printed nothing has nothing to replay.
+        // A daemon from before `attached` does not say which process this is.
         setTimeout(() => {
-          if (socket.current === current && replay) sendUnsent();
-        }, SILENT_MS);
+          if (socket.current === current) sendUnsent(false);
+        }, UNSAID_MS);
       };
       current.onmessage = (message) => {
         if (typeof message.data !== "string") {
@@ -191,13 +192,6 @@ export function TerminalView({
           if (wasShown(id)) xterm.current?.replay(output);
           else xterm.current?.write(output);
           setShown(id);
-          const before = restarted;
-          restarted = restarts(output);
-          if (before !== null && restarted > before && unsent.current.waiting) {
-            unsent.current.take();
-            toast(NOT_SENT);
-          }
-          sendUnsent();
           return;
         }
         let parsed: Partial<ServerMessage> | null;
@@ -206,7 +200,11 @@ export function TerminalView({
         } catch {
           return;
         }
-        if (parsed?.type === "exit") {
+        if (parsed?.type === "attached") {
+          const same = process === null || process === parsed.process;
+          process = parsed.process ?? null;
+          sendUnsent(same);
+        } else if (parsed?.type === "exit") {
           exited.current = true;
           xterm.current?.write(exitNotice(parsed.exit_code ?? null, isShell.current));
         } else if (parsed?.type === "reset") {

@@ -319,9 +319,10 @@ test.describe("answering the agent", () => {
     await expectNoSidewaysScroll(page);
     await button(page, "Allow").tap();
     await expect(log(page).getByText("Changed greeting", { exact: true })).toBeVisible();
-    const arrow = button(page, "Changes to greeting");
-    await expectFingerSized(arrow);
-    await arrow.tap();
+    // There is no editor to open it in: the row itself opens what changed.
+    const row = log(page).getByRole("button", { name: "greeting", exact: true });
+    await expectFingerSized(row);
+    await row.tap();
     await expect(log(page).getByText("good morning")).toBeVisible();
     expect(readFileSync(join(repo.path, "greeting"), "utf8")).toBe("good morning\n");
   });
@@ -385,8 +386,8 @@ test.describe("menus", () => {
       .locator(".ag-slash-what")
       .evaluateAll((all) => all.filter((each) => each.scrollWidth > each.clientWidth + 1).length);
     expect(cut).toBe(0);
-    // Beside the menu: it closes and what was typed stays.
-    await page.touchscreen.tap(200, 20);
+    // Beside the menu, where the header has no button: it closes and what was typed stays.
+    await page.touchscreen.tap(100, 24);
     await expect(menu).toHaveCount(0);
     await expect(box(page)).toHaveValue("/");
 
@@ -625,6 +626,32 @@ test.describe("a slow connection", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
     await expect(log(page).getByText("say it once", { exact: true })).toHaveCount(1);
   });
+
+  for (const how of ["is lost on the way", "is refused"]) {
+    test(`a message that ${how} is kept, though another came meanwhile`, async ({ phone }) => {
+      const { page } = phone;
+      const repo = await phone.openRepo();
+      await sayAndHear(page, "before");
+      const chat = await Chat.of(phone, repo.path);
+      let fail: () => void = () => {};
+      const held = new Promise<void>((settle) => {
+        fail = settle;
+      });
+      await page.route(/\/api\/agents\/chats\/[^/]+\/messages$/, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        await held;
+        if (how === "is refused")
+          await route.fulfill({ status: 500, json: { error: "broken", code: "internal" } });
+        else await route.abort();
+      });
+      await say(page, "mine from the train");
+      await chat.say("from the Mac");
+      await expect(log(page).getByText("Noted: from the Mac")).toBeVisible();
+      fail();
+      await expect(box(page)).toHaveValue("mine from the train");
+      await expect(page.getByRole("alert")).toBeVisible();
+    });
+  }
 });
 
 test.describe("away", () => {

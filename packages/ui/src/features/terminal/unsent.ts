@@ -11,6 +11,9 @@ export class Unsent {
   private since = 0;
 
   add(bytes: Uint8Array<ArrayBuffer>): void {
+    // Xterm tells a program that asked when it gains and loses the focus. Nobody typed that.
+    const text = String.fromCharCode(...bytes.subarray(0, 4));
+    if (text === "\x1b[I" || text === "\x1b[O") return;
     if (this.chunks.length === 0) this.since = Date.now();
     this.chunks.push(bytes);
   }
@@ -26,13 +29,4 @@ export class Unsent {
     const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
     return Date.now() - since > LONGEST_MS || size > MOST_BYTES ? null : chunks;
   }
-}
-
-/**
- * How often `output` says that the daemon started the terminal anew. The new
- * shell may be in another folder, so nothing typed for the old one goes to it.
- */
-export function restarts(output: Uint8Array | string): number {
-  const text = typeof output === "string" ? output : new TextDecoder().decode(output);
-  return text.split("\x1b[2m[restored: ").length - 1;
 }

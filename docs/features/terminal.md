@@ -209,6 +209,11 @@ scrollback, until it is deleted. A daemon holds at most 256 terminals.
 
 Daemon to client:
 
+0. A text frame `{ "type": "attached", "process": "..." }`. `process` names the
+   process in the terminal and is another one after each start, so what was
+   typed on a phone without a connection goes only to the process it was meant
+   for. An older daemon does not send it: then it is thrown away, and the app
+   says so.
 1. One binary frame with the scrollback (the most recent 256 KiB of output),
    if there is any. It starts with the modes that were set in output older than
    that (bracketed paste, mouse reports, the alternate screen, a hidden cursor

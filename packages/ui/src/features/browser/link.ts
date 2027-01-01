@@ -4,12 +4,13 @@
  * there are none (`features/offered.ts`).
  */
 import { toast } from "../../app/overlays";
-import { useShell } from "../../app/store";
+import { useShell, windowRole } from "../../app/store";
 import { isTauri } from "../../lib/daemon";
 import { isOffered } from "../offered";
 
 export function openLink(url: string): void {
-  if (!isOffered("browser")) {
+  // A pop-out of the Mac app can be as narrow as a phone. Its main window opens the link.
+  if (!isOffered("browser") && windowRole() !== "pop-out") {
     void openOutside(url);
     return;
   }
