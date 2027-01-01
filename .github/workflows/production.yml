@@ -3,7 +3,7 @@
 # hand from the Actions tab.
 #
 # There is no deploy step yet. When one is added, put it in this file and give
-# it `needs: [rust, web, desktop]` so nothing ships without these passing.
+# it `needs: [rust, web, desktop, phone]` so nothing ships without these passing.
 name: Production checks
 
 on:
@@ -86,3 +86,26 @@ jobs:
           cargo test -p workspace-desktop
           cargo clippy -p workspace-mobile --all-targets -- -D warnings
           cargo test -p workspace-mobile
+
+  # The iPhone app's UI in WebKit against a real daemon (apps/mobile/e2e).
+  phone:
+    name: iPhone app UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Browser
+        run: npx playwright install --with-deps webkit
+      - name: Tests
+        run: make test-phone
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: phone-report
+          path: apps/mobile/playwright-report

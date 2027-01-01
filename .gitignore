@@ -13,6 +13,10 @@ test-results/
 # Tauri generated mobile projects
 apps/*/src-tauri/gen/
 
+# The simulator tests' generated project and results
+apps/mobile/sim-tests/build/
+apps/mobile/sim-tests/*.xcodeproj/
+
 # OS / editors
 .DS_Store
 .idea/

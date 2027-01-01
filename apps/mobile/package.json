@@ -8,8 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check src e2e playwright.config.ts",
-    "fmt": "biome check --write src e2e playwright.config.ts",
+    "lint": "biome check src e2e sim-tests/run.ts playwright.config.ts",
+    "fmt": "biome check --write src e2e sim-tests/run.ts playwright.config.ts",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

@@ -92,7 +92,13 @@ test-mobile: build-web
 test-phone *args:
     cargo build -p workspace-daemon
     npm run build -w @workspace/mobile
+    npx playwright install webkit
     npm run test:e2e -w @workspace/mobile -- {{args}}
+
+# Build the iPhone app and test it in a simulator of its own (just test-sim --no-build; needs Xcode, just ios-init)
+test-sim *args: _need-xcode
+    cargo build -p workspace-daemon
+    node apps/mobile/sim-tests/run.ts {{args}}
 
 # Lint Rust and TypeScript
 lint:
@@ -113,7 +119,7 @@ fmt-check:
     cargo fmt --all -- --check
 
 # Everything CI runs anywhere: slow tests and the app shells too
-check-all: ci-guard version-check fmt-check lint typecheck test-all test-desktop test-mobile
+check-all: ci-guard version-check fmt-check lint typecheck test-all test-desktop test-mobile test-phone
 
 # Fail if CI runs a command no make check runs, or Rust code starts a program by itself
 ci-guard:
