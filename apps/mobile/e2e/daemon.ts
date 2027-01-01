@@ -146,7 +146,8 @@ export class Daemon {
 
   async remove(): Promise<void> {
     await this.down();
-    rmSync(this.work, { recursive: true, force: true });
+    // A shell or an agent it ran may still write a last file as it ends.
+    rmSync(this.work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 
   /** Calls the daemon's API as another client would. */
