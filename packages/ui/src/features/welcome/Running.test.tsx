@@ -12,6 +12,7 @@ import { resetAttention, useAttention } from "../attention/store";
 import { chatSession, waitingChat } from "../attention/testing";
 import { NARROW_QUERY } from "../mobile/drawer";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
+import { nextPlay, PLAYS, type Play } from "./Logo";
 import { runningAgents } from "./Running";
 import { Welcome } from "./Welcome";
 
@@ -165,19 +166,38 @@ describe("the welcome screen on a narrow screen", () => {
   });
 });
 
-it("offers to open a repository and nothing else on a wide screen", () => {
+it("offers to open a repository, and the mark to click, and nothing else on a wide screen", () => {
   show([working, waitingChat({ id: "n1" })], [], false);
-  expect(screen.getAllByRole("button")).toHaveLength(1);
+  const buttons = screen.getAllByRole("button").map((button) => button.className);
+  expect(buttons).toEqual(["wl-open", "wl-logo"]);
   expect(screen.queryByRole("heading")).toBeNull();
 });
 
-it("shows the app's mark over the prompt, hidden from screen readers", () => {
+it("plays an animation when the mark is clicked, another one each time", async () => {
   show([], [], false);
-  const welcome = section("Welcome");
-  const mark = welcome.querySelector(".ws-mark");
-  expect(mark).toHaveAttribute("aria-hidden", "true");
-  expect(welcome.firstElementChild).toBe(mark);
-  expect(screen.queryByRole("img")).toBeNull();
+  const logo = screen.getByRole("button", { name: "Animate the logo" });
+  expect(logo.querySelector(".ws-mark")).toHaveAttribute("aria-hidden", "true");
+  expect(logo).not.toHaveAttribute("data-play");
+  let last: string | undefined;
+  for (let click = 0; click < 12; click++) {
+    const drawn = logo.querySelector(".ws-mark");
+    await userEvent.click(logo);
+    expect(PLAYS).toContain(logo.dataset.play);
+    expect(logo.dataset.play).not.toBe(last);
+    // Drawn anew, so that the animation starts from its beginning.
+    expect(logo.querySelector(".ws-mark")).not.toBe(drawn);
+    last = logo.dataset.play;
+  }
+  expect(useRepoPrompt.getState().open).toBe(false);
+});
+
+it("can pick each animation but the one before", () => {
+  const picks = (last: Play | null) =>
+    new Set(Array.from({ length: 60 }, (_, n) => nextPlay(last, n / 60)));
+  expect([...picks(null)]).toEqual([...PLAYS]);
+  for (const play of PLAYS) {
+    expect([...picks(play)]).toEqual(PLAYS.filter((other) => other !== play));
+  }
 });
 
 it("keeps the mark while the path of a repository is asked for", () => {

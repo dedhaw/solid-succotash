@@ -862,7 +862,9 @@ See docs/features/updates-ui.md.
 
 `Welcome.tsx` (no props) + `welcome.css`. Always mounted in `.shell-welcome`;
 hidden by `.shell[data-welcome="hidden"]` (fade + scale, in `welcome.css`).
-The app's mark (`AppMark`, 64 px) sits over the prompt.
+The prompt is in the middle of the panel and the app's mark (`AppMark`, 64 px)
+under it. A click on the mark (`Logo.tsx`) plays one of six short animations,
+picked at random and never the same twice in a row.
 "Open a repository ⌘O" turns into a path field (the daemon may be another
 machine, so there is no native folder picker) with the known repositories
 under it.
@@ -1266,7 +1268,7 @@ Where it is shown:
 
 | Place | Size | File |
 |---|---|---|
-| Welcome screen, over "Open a repository" and over the path field | 64 px | `features/welcome/Welcome.tsx` (`.wl-mark`) |
+| Welcome screen, under "Open a repository" and under the path field; a click animates it | 64 px | `features/welcome/Logo.tsx` (`.wl-logo`) |
 | Connect screen ("Connect to your machine" and its other headings), over the heading | 56 px | `features/mobile/ConnectScreen.tsx` (`.connect-mark`) |
 | Pairing prompt ("Connect to this machine?"), over the heading | 56 px | `features/mobile/PairScreen.tsx` (`.connect-mark`) |
 
