@@ -8,7 +8,8 @@
  */
 import { useEffect } from "react";
 import { daemonReady, dropReads, onDaemonChange, PING_TIMEOUT_MS, pingDaemon } from "../lib/daemon";
-import { dialAgain, onStreamClosed } from "../lib/events";
+import { dialAgain, isStreamQuiet, onStreamClosed } from "../lib/events";
+import { isTouchOnly } from "../lib/touch";
 import { useShell } from "./store";
 
 /** Between checks while the daemon answers, or while nobody can see the window. */
@@ -39,7 +40,7 @@ export function useDaemonConnection() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let nudged = 0;
     let started = false;
-    /** Reads were ended, so whoever asked has to ask again. */
+    /** Reads were ended, or events were lost, so whoever asked has to ask again. */
     let missed = false;
     const online = () => useShell.getState().daemonStatus === "online";
 
@@ -83,6 +84,9 @@ export function useDaemonConnection() {
       }
     };
     const nudge = () => {
+      // iOS freezes an app that is not in front, and may end its connections
+      // without saying so. A stream that was quiet that long is not trusted.
+      if (!document.hidden && isTouchOnly() && isStreamQuiet()) missed = true;
       if (document.hidden || Date.now() - nudged < NUDGE_MS) return;
       nudged = Date.now();
       void check();

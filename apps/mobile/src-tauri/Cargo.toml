@@ -27,3 +27,8 @@ tauri-plugin-notification = "2"
 security-framework = "3"
 # The camera, for features/scan.rs. Its commands are not given to the UI.
 tauri-plugin-barcode-scanner = "2"
+# Opens a web address in Safari (features/links.rs). Tauri uses these already.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder", "block2"] }
+block2 = "0.6"

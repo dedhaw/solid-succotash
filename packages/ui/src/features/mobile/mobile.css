@@ -102,6 +102,42 @@
   margin-bottom: var(--space-3);
 }
 
+.connect-saved {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.connect-saved h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 500;
+}
+
+.connect-saved button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-m);
+  background: none;
+  text-align: left;
+}
+
+.connect-saved button .connect-target {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: var(--text-s);
+}
+
+.connect-card .connect-saved .connect-error {
+  margin: 0;
+}
+
 .connect-actions {
   display: flex;
   flex-wrap: wrap;

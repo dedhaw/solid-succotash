@@ -85,8 +85,8 @@ vi.mock("@xterm/xterm", () => {
     write(data: string) {
       this.calls.push(`write:${data}`);
     }
-    reset() {
-      this.calls.push("reset");
+    onSelectionChange() {
+      return subscription;
     }
     focus() {
       this.calls.push("focus");
@@ -280,7 +280,7 @@ describe("Xterm", () => {
     xterm?.write("hello");
     xterm?.paste("/tmp/a b.png");
     xterm?.focus();
-    const calls = ["reset", "write:hello", "paste:/tmp/a b.png", "focus"];
+    const calls = ["write:\x1bc", "write:hello", "paste:/tmp/a b.png", "focus"];
     expect(fake.term?.calls).toEqual(calls);
 
     unmount();

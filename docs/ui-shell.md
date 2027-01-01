@@ -24,7 +24,7 @@ All paths are under `packages/ui/src/`.
 ├─ header.topbar.tb-bar            40px, drags the window            app/shell/TopBar.tsx
 │   ├─ .tb-left                    sidebar toggle; drawer button (narrow screens)
 │   ├─ .tb-centre                  <RepoSwitcher/>                   features/topbar
-│   └─ .tb-right                   daemon status, Environment button (unless the tray is open beside a single pane's agent or file), <Bell/>
+│   └─ .tb-right                   daemon status, Environment button (not on narrow screens, nor while the tray is open beside a single pane's agent or file), <Bell/>
 ├─ .shell-main                     margin 0 8 8, radius 18
 │   ├─ .shell-welcome              <Welcome/>, always mounted        features/welcome
 │   └─ main.st-stage               left --stage-left: 272px, 0 when the sidebar is a pill or a drawer   app/shell/Stage.tsx
@@ -749,6 +749,9 @@ staggered rise.
   a nested row; Enter → `createWorktree({ workspace: id })`, waits until it
   is listed, then `selectWorktree` makes it current. A refusal is shown under
   the field; Escape, or leaving it empty, closes it.
+- **On a touch-only device** a row has one button, always there, in place of the
+  hover actions: "More for <name>", a menu with the pull request's entries,
+  Rename, Add a worktree and Close workspace. The Mod+n hint is not shown.
 - **Rename a workspace**: double-click its row, or F2 on it: the name becomes
   a field (`WorkspaceNameField`). Enter or leaving it keeps the name
   (`renameWorkspace`, then the list is asked again), Escape does not, and an
@@ -812,10 +815,11 @@ staggered rise.
   is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
   for a terminal, `openTab(kind, { fresh: true })` for the others. Agents are
   not listed here: they are in the Environment tray's Agents tab, with their
-  "New agent" button. Only a narrow screen, where the tray is
-  a menu over the stage, has an
+  "New agent" button. Only a narrow screen, which has no tray, has an
   **Agents** list too, above Terminals (`useNarrow()`; its `+` is
-  `newAgentTab()`).
+  `newAgentTab()`). It also has the workspace's agents that have no tab here.
+  Kinds that cannot be opened there (`features/offered.ts`) have a list only
+  while such a tab is open, without a `+`.
   The row of the tab in front in the focused pane is lit (`.sb-active`,
   `aria-current`).
   - **What a row says**: `tabTitle(tab)` (the name the user typed, else the
@@ -890,7 +894,8 @@ The centre always holds both the "Workspace" label and the switcher (the
 hidden one `aria-hidden`, the switcher also `inert`), so they cross-slide. The
 switcher keeps the last repository's name while it fades out. Its menu
 (`role="menu"`, "Repositories") lists the open repositories (those of `repos`
-in `openRepos`) with the one on screen checked, then "Open a repository…" (the
+in `openRepos`) with the one on screen checked (on a narrow screen every known one,
+the open ones first), then "Open a repository…" (the
 system folder dialog; where there is none, a path field, which Mod+O focuses,
 and which offers the repositories that are not open once part of a name or
 path is typed) and "Close repository" (to the open repository used before this
@@ -1079,7 +1084,8 @@ name" (`shell.resetTabName`) act on the tab in front. A kind with its own
 close x. Enter/Space show a tab, Left/Right move between tabs.
 
 The `+` opens the new-tab menu (hung from the pane, under the `+`; arrow
-keys, Escape): the kinds of `tabKinds`, Agent first. Agent always opens a new
+keys, Escape): the kinds of `tabKinds` that `features/offered.ts` allows here
+(on a phone, agents and terminals), Agent first. Agent always opens a new
 agent tab for the selected workspace (`newAgentTab(paneId)`, as the Environment
 tray's "New agent" and `Mod+N` do); Terminal and Editor always open a new
 tab (`openTab(kind, { fresh: true })`); the other kinds jump to their open tab,
@@ -1378,10 +1384,11 @@ docs/features/commands.md.
   the sidebar and the tray as they were. The bell stays, and drops down over
   Settings; going to an agent from it closes Settings. `Mod+O` closes Settings
   when there is no folder dialog, because the path is typed behind it.
-- Narrow screens (`app/mobile.css`): the sidebar is the drawer, the
-  Environment tray is always the menu, as wide as the screen, and its button is
-  an icon; it closes when something chosen in it comes to the front
-  (`useTrayGivesWay`). Panes keep their tab strips.
+- Narrow screens (`app/mobile.css`): the sidebar is the drawer, and there is no
+  Environment tray, button or command for it (`useTray().place` is null). Only
+  agents and terminals can be opened
+  ([mobile.md](features/mobile.md#agents-and-terminals-only)). Panes keep their
+  tab strips.
 - The Environment tray goes over the right side of a single pane with an agent
   or a file in front (`data-tray="shown"`: the view keeps clear of
   it; an editor's ends 12px to its left, level with its top edge and tabs).

@@ -13,6 +13,7 @@ import { useShell } from "../../app/store";
 import { Loader } from "../../app/ui/Loader";
 import { AgentLogo } from "./AgentLogo";
 import { useAgentData } from "./agentData";
+import { useMenuRoom } from "./menuRoom";
 import { type AgentModel, menuModels, type ProviderModels } from "./types";
 
 /** How long the menu stays in the document to fade out. */
@@ -90,6 +91,8 @@ export function ModelMenu({
       window.removeEventListener("keydown", onKey);
     };
   }, [open, tabId, closeMenu, loadProviders, loadModels]);
+
+  useMenuRoom(menu, shown && placement === "up");
 
   // Opened, or its rows have come: the keyboard starts on the current model,
   // which a long menu scrolls to.

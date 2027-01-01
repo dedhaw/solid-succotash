@@ -46,6 +46,11 @@
     top: env(safe-area-inset-top);
   }
 
+  /* Elsewhere offered on hover, which a finger cannot do. */
+  .wt-row .wt-icon {
+    opacity: 1;
+  }
+
   .shell-main {
     margin-right: max(var(--gap-shell), env(safe-area-inset-right));
     margin-bottom: max(var(--gap-shell), var(--safe-bottom));
@@ -61,10 +66,8 @@
   }
 
   /* What lies on the stage reads its width here (features/worktrees/setup.css). */
-  .shell,
-  .shell[data-tray="shown"] {
+  .shell {
     --stage-left: 0px;
-    --tray-room: 0px;
   }
 
   .tb-bar {
@@ -87,71 +90,12 @@
   .st-stage,
   .shell[data-sidebar="open"] .st-stage {
     left: 0;
-    padding-bottom: var(--safe-bottom);
   }
 
-  /* The Environment tray is always the top bar's menu here (useTray.ts), as wide as the screen. */
-  .shell[data-tray-place="menu"] .env-region {
-    top: calc(var(--topbar-h) + 4px);
-    right: max(8px, env(safe-area-inset-right));
-    bottom: calc(8px + var(--safe-bottom));
-    left: max(8px, env(safe-area-inset-left));
-    width: auto;
-  }
-
-  .tb-env {
-    justify-content: center;
-    width: 44px;
-    height: 44px;
-    margin-right: 0;
-    padding: 0;
-  }
-
-  .tb-env-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .tb-env-icon {
-    display: block;
-  }
-
-  .tb-env-caret {
-    display: none;
-  }
-
-  /* Its rows are buttons, 44px by the rule below, and their text is centred in that. */
-  .env-tabs {
-    padding-top: 4px;
-  }
-
-  .env-tab,
-  .env-tab[aria-selected="true"] {
-    height: 44px;
-    margin-bottom: 0;
-    font-size: 14px;
-  }
-
-  .env-ind {
-    height: 44px;
-  }
-
-  /* An agent's row is as tall as the buttons in it, which would stick out over the next. */
-  .env-arow {
-    min-height: 44px;
-  }
-
-  .env-atoggle,
-  .env-aclose {
-    min-width: 44px;
-    margin-right: 0;
-  }
-
-  .shell[data-tray="shown"] .st-strip {
-    padding-right: 0;
+  /* Its panes end at the phone's edges: they lie over its padding, if it had any. */
+  .st-panes,
+  .st-handles {
+    inset: 0 env(safe-area-inset-right) var(--safe-bottom) env(safe-area-inset-left);
   }
 
   /* Touch targets: at least 44px in both directions. */
@@ -162,11 +106,31 @@
     flex: none;
   }
 
-  /* iOS zooms the page when a focused field's text is under 16px. */
-  input,
-  select,
-  textarea {
+  /* iOS zooms the page when a focused field's text is under 16px. By id, to
+     win from each panel's own size. xterm.js sizes its hidden field itself. */
+  #root :is(input, select, textarea):not(.xterm-helper-textarea) {
     font-size: 16px;
+  }
+
+  /* As the system draws it, a list button ignores the height it is given. */
+  #root select {
+    padding-right: 32px;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238a8278' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+    background-position: right 11px center;
+    background-repeat: no-repeat;
+    text-overflow: ellipsis;
+  }
+
+  /* A box is ticked by its whole line. */
+  label:has(> :is([type="checkbox"], [type="radio"])) {
+    min-height: 44px;
+  }
+
+  label > :is([type="checkbox"], [type="radio"]) {
+    flex: none;
+    width: 20px;
+    height: 20px;
   }
 
   button,
@@ -255,6 +219,61 @@
     min-height: 0;
   }
 
+  .wt-button {
+    min-width: 44px;
+  }
+
+  .chats-row {
+    margin-bottom: 6px;
+  }
+
+  /* WebKit draws a fieldset's own border through the question at its top. */
+  .wt-confirm legend {
+    display: contents;
+  }
+
+  .wt-active .wt-ws {
+    color: var(--text-muted);
+  }
+
+  /* The microphone in the message box, beside Send. */
+  .ag-bar .models-voice-compact {
+    margin: 0;
+  }
+
+  .ag-bar .models-voice-icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* An empty section's heading is still there to be read. */
+  .sb-head-empty .sb-label {
+    opacity: 1;
+  }
+
+  /* Where a repository is tells two of one name apart: whole, under the name. */
+  .wl-running {
+    padding-right: max(16px, env(safe-area-inset-right));
+    padding-left: max(16px, env(safe-area-inset-left));
+  }
+
+  .wl-running .wl-repo {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    height: auto;
+    padding-block: 10px;
+  }
+
+  .wl-running .wl-repo-name {
+    max-width: 100%;
+  }
+
+  .wl-running .wl-repo-path {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
   /* On the bell, which is in the middle of a 44px button, and its list below that. */
   .at-badge {
     top: 5px;
@@ -263,6 +282,71 @@
 
   .at-pop {
     top: 46px;
+    width: min(420px, calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    /* Down to the home indicator, and no further: its last row has buttons too. */
+    max-height: calc(100vh - var(--topbar-h) - 8px - max(8px, var(--safe-bottom)));
+    overscroll-behavior: contain;
+  }
+
+  /* What an agent asks is read before it is allowed. */
+  .at-title,
+  .at-heading {
+    font-size: 15px;
+  }
+
+  .at-what {
+    font-size: 14px;
+  }
+
+  .at-target,
+  .at-more {
+    font-size: 13px;
+  }
+
+  .at-count,
+  .at-where,
+  .at-foot {
+    font-size: 12px;
+  }
+
+  .at-actions {
+    gap: 8px;
+  }
+
+  .at-actions .ws-btn {
+    min-width: 88px;
+    font-size: 14px;
+  }
+
+  /* Messages come in under the top bar: at the bottom are the message box, an
+     agent's Allow and Deny, and a terminal's keys. */
+  .ov-toasts {
+    top: calc(var(--topbar-h) + 8px);
+    bottom: auto;
+  }
+
+  .notify-toasts {
+    top: calc(var(--topbar-h) + 8px);
+    right: max(8px, env(safe-area-inset-right));
+    bottom: auto;
+    left: max(8px, env(safe-area-inset-left));
+    justify-content: flex-start;
+    width: auto;
+    max-width: 420px;
+    max-height: calc(100% - var(--topbar-h) - 16px);
+    margin-inline: auto;
+  }
+
+  /* Clear of the sections of Settings and its close button. */
+  .shell:has(.settings) :is(.ov-toasts, .notify-toasts) {
+    top: calc(var(--topbar-h) + 60px);
+  }
+
+  /* Here the top is where the Allow and Deny are. */
+  .shell:is([data-welcome="shown"], :has(.at-pop.at-open)):not(:has(.settings))
+    :is(.ov-toasts, .notify-toasts) {
+    top: auto;
+    bottom: calc(8px + var(--safe-bottom));
   }
 
   .drawer-button {
@@ -275,7 +359,7 @@
     position: fixed;
     inset: 0 auto 0 0;
     z-index: 8;
-    width: var(--side-w);
+    width: calc(var(--side-w) + env(safe-area-inset-left));
     height: auto;
     border-radius: 0 var(--radius-l) var(--radius-l) 0;
     overscroll-behavior: contain;
@@ -296,12 +380,14 @@
   .shell[data-sidebar="open"] .sb-content {
     top: env(safe-area-inset-top);
     bottom: calc(64px + var(--safe-bottom));
+    left: env(safe-area-inset-left);
     visibility: inherit;
     transition: none;
   }
 
   .sb-foot {
     bottom: calc(7px + var(--safe-bottom));
+    left: calc(7px + env(safe-area-inset-left));
     transition: none;
   }
 
@@ -375,6 +461,15 @@
     top: calc(var(--space-1) + var(--topbar-h));
     right: max(var(--space-1), env(safe-area-inset-right));
     background: var(--bg-raised);
+  }
+}
+
+/* Small print that can be read in daylight: 4.5 to 1, on the sidebar too. */
+@media (prefers-color-scheme: light) and (max-width: 700px),
+  (prefers-color-scheme: light) and (max-height: 500px) and (hover: none) and (pointer: coarse) {
+  :root {
+    --text-faint: #5f656c;
+    --warn: #85590c;
   }
 }
 

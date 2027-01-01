@@ -1,3 +1,4 @@
+import { notOnTouch } from "../../lib/touch";
 import type { FeatureModule } from "../types";
 import { WindowsCommands } from "./Background";
 import { startIntentBridge } from "./intents";
@@ -30,6 +31,7 @@ const feature: FeatureModule = {
   title: "Windows",
   area: "settings",
   order: 30,
+  available: notOnTouch,
   Panel: WindowsPanel,
   Background: WindowsCommands,
 };

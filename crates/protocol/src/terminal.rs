@@ -85,9 +85,13 @@ pub enum ClientMessage {
 
 /// A text frame sent by the daemon on `GET /api/terminal/{id}/ws`.
 /// (Binary frames from the daemon are raw output bytes.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
+    /// Always the first frame. `process` names the process in the terminal: it
+    /// is another one after the daemon or the terminal was restarted, so a
+    /// client knows whether what was typed offline was meant for this one.
+    Attached { process: String },
     /// The process ended. `exit_code` is `None` when it was killed.
     Exit { exit_code: Option<i32> },
     /// The client fell too far behind to be sent everything. The next binary

@@ -28,7 +28,7 @@ const plugin = () => import("@tauri-apps/plugin-notification");
  * macOS allows: it always answers "granted".
  */
 export function isMacDevBuild(): boolean {
-  return import.meta.env.DEV && isTauri() && /Mac/i.test(navigator.userAgent);
+  return import.meta.env.DEV && isTauri() && /Macintosh/i.test(navigator.userAgent);
 }
 
 /** Whether system notifications may be shown. Never prompts. */

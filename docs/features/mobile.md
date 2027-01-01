@@ -6,8 +6,8 @@ control for a daemon on your Mac or server, reached over your mesh VPN
 `apps/mobile`, and shows the same React UI as the desktop app, `packages/ui`
 ([ADR-022](../adr/022-the-iphone-app-has-its-own-project.md)).
 
-Status: early. The iOS app builds, runs in the iPhone simulator and connects to
-a daemon with a token. It has not been run on a real iPhone, and **no Android
+Status: early. The iOS app builds and works in the iPhone simulator, where
+`make test-sim` uses it as a person does. It has not been run on a real iPhone, and **no Android
 build has been produced yet** (see [What is verified](#what-is-and-is-not-verified)).
 
 ## What is in this slot
@@ -17,6 +17,7 @@ build has been produced yet** (see [What is verified](#what-is-and-is-not-verifi
 | One-column layout, drawer, tab strip, safe areas, touch targets | `packages/ui/src/app/mobile.css` |
 | Room for the on-screen keyboard | `features/mobile/keyboard.ts` |
 | Drawer state and its top-bar button | `packages/ui/src/features/mobile/drawer.tsx` (rendered by `App.tsx`) |
+| Which kinds of tab can be opened here | `packages/ui/src/features/offered.ts` |
 | First-run / "can't reach your machine" connect screen | `features/mobile/ConnectScreen.tsx` (in the feature's `Background`) |
 | Settings → Connection | `features/mobile/ConnectionPanel.tsx` |
 | The pre-save checks | `features/mobile/connect.ts` |
@@ -44,16 +45,26 @@ In that layout:
 - The sidebar is a drawer that slides over the page. The button at the left of
   the top bar opens it; tapping outside it, pressing Escape, picking a worktree,
   or anything that switches the main tab closes it. While closed it is `inert`.
+  What it holds is under [Agents and terminals only](#agents-and-terminals-only).
 - Panes keep their tab strip, 44px tall. More tabs than fit scroll with a swipe
   along the row. Only the tab in front has a close button: to close another,
   go to it first, or use its row in the drawer.
-- The Environment tray (Files, Agents, Changes) drops down from its button in
-  the top bar, over the page. Choosing a file or **Review changes** closes it.
+- There is no Environment tray, and no button for it.
 - Settings covers everything below the top bar, which says "Settings", with its
-  sections in a scrolling row that ends before the close button.
+  sections in a scrolling row that ends before the close button. Sections about
+  a keyboard or about windows (Keyboard shortcuts, Windows, Terminal's Option
+  key) are not listed on a touch device: `available: notOnTouch` from
+  `lib/touch.ts`. A problem a section reports is scrolled into view
+  (`app/alertsInView.ts`).
+- Notifications and other messages come in under the top bar, clear of the
+  message box, an agent's Allow and Deny, and a terminal's keys. On the start
+  screen, and while the bell's list is open, they come in at the bottom.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
-  so that what you type is easy to read.
+  so that what you type is easy to read. A box is ticked by its whole line.
+- A field for a path, an address or a name has `spellCheck={false}`, and with it
+  `autoCapitalize="off"` and `autoCorrect="off"`.
 - Safe-area insets (notch, home indicator) are padded on every edge.
+- Light mode has a darker `--text-faint` and `--warn` here, for 4.5 to 1.
 - The layout ends where the on-screen keyboard begins, so the message box, the
   end of a terminal and the top bar stay in view. iOS only lays the keyboard
   over the page; `features/mobile/keyboard.ts` measures what it covers and sets
@@ -65,18 +76,60 @@ In that layout:
 On any touch device, at any width (`(hover: none) and (pointer: coarse)`, e.g.
 an iPad), the top bar drops the 84px it reserves for macOS window buttons.
 
+There, key hints ("⌘ O", "⌘1") are not shown either: `withKeys` and
+`useTouchOnly`. What a mouse finds by pointing or double-clicking has a button:
+each workspace's row in the sidebar has a "More" menu with Rename, Add a
+worktree and Close workspace.
+
 On a touch device the keyboard opens when you tap a field, not because a tab
 came to the front or an approval was answered: call `focusForTyping` from
 `lib/touch.ts` instead of `focus()` for a field the person did not tap.
+
+In an agent's chat on a touch device, Return in the message box is a new line,
+as an on-screen keyboard has no Shift+Return; the button sends. (With a keyboard
+attached, Command+Return sends.) While the agent works and something is typed,
+a **Queue message** button stands beside Stop. On a narrow screen the model and
+effort menus end below the top bar however high the keyboard is
+(`features/agents/menuRoom.ts`), and the lists over the message box say all of
+each row on a second line. The lists of earlier chats and messages open without
+the keyboard, and their Rename and Delete always show.
 
 For other features: the shell element carries `data-drawer="open" | "closed"`
 on narrow screens and no such attribute on desktop; the sidebar is `#sidebar`.
 Style your own panel for small screens with the same media query in your own
 CSS. Do not import from `features/mobile`.
 
+### Agents and terminals only
+
+Decided 2026-12-31: on a phone a workspace has agents and terminals. Files,
+browser pages, drawings and reviews are for a bigger screen; a phone is for
+answering agents and looking at what runs. The rule follows the phone layout,
+so an iPad, or a desktop window that is wide enough, has everything.
+
+`features/offered.ts` is the one place that says which kinds can be opened.
+Anything that opens a tab asks it (`isOffered`, or `useOffered` while drawing).
+
+- **The drawer** lists workspaces, agents and terminals. Agents of the workspace
+  that have no tab here, such as one started on the computer, are listed too; a
+  tap opens them.
+- **The new-tab menu and the commands** offer an agent and a terminal. Split
+  layouts are not offered, only the way back to a single pane.
+- **A tab of another kind that is already open stays**, in the strip and in the
+  drawer, until the person closes it. A desktop window may be narrow for a
+  moment, and the tab may hold text nobody saved. Its list has no `+`, and goes
+  when its last tab closes.
+- **A file an agent names** is plain text, not a link. An HTML file still shows
+  its preview in the chat, and the row of an edit opens to what changed.
+- **Web addresses and pull requests** open outside the app
+  (`features/browser/link.ts`). The iPhone app's web view opens no windows, so
+  its shell opens Safari (`links_cmd`, `http` and `https` only). Where neither
+  works the address is copied and a message says so.
+
 ### With no repository open
 
-A narrow screen then lists what the daemon is busy with:
+The start screen says what to do and takes a repository's path, with the known
+repositories under it. Once there is something to list, a narrow screen lists
+what the daemon is busy with:
 agents that need you (Allow and Deny as in the bell), working, finished, then
 the repositories. A row opens the chat, or the agent's terminal, in its
 workspace.
@@ -89,7 +142,10 @@ adds the screens around it.
 **Connect screen.** A full-screen dialog, shown when the app has no embedded
 daemon (a phone, or a browser tab) and the current target is offline, or a
 connection attempt has been pending for more than 1.5 seconds. (A request to a
-mesh address with the VPN off does not fail quickly; it hangs.) It has an
+mesh address with the VPN off does not fail quickly; it hangs.) A machine that
+did answer also gets 1.5 seconds to come back before the dialog covers the app:
+a daemon restarts, and a phone wakes up before its VPN. It lists the other
+saved machines, each a tap away, and has an
 address field, a token field, and a reminder to turn on the VPN. If a machine
 was saved before, the dialog names it and offers "Keep waiting", which hides
 the dialog until the next time the connection drops. The shell keeps trying
@@ -97,7 +153,12 @@ every 1.5 seconds either way, and at once when the app comes back to the front,
 at a tap, or with **Try now**; the dialog goes away when the daemon answers.
 
 It also appears when the daemon answers but refuses the token this app has, or
-the lack of one: "This daemon needs its token", with the address filled in.
+the lack of one: "This daemon needs its token", with the address filled in. It
+looks again each time the event stream closes, so a daemon that restarts with a
+new token within seconds is noticed too.
+
+In the phone app a machine you connect to, with this form or by pairing, is also
+kept under **Saved machines** in Settings → Machines.
 
 When the daemon is expected on this very device (a loopback address was
 chosen, or a browser tab is still on the default `127.0.0.1:7433`) the dialog
@@ -115,9 +176,9 @@ connection is not touched until all pass:
    typed port is kept, including `:80`; a bare IPv6 address is accepted. URLs
    with a user, password, query or fragment are rejected, so a token cannot
    end up in the address.
-2. `GET <url>/health` answers within 6 seconds with `name: "workspaced"`.
+2. `GET <url>/health` answers, to the end, within 6 seconds with `name: "workspaced"`.
    Otherwise: "couldn't reach" (with the VPN hint, unless the address is this
-   device), or "something answered but it isn't a Workspace daemon".
+   device; on a phone, where no daemon runs, it then says that it is), or "something answered but it isn't a Workspace daemon".
 3. `GET <url>/api/terminal` with `Authorization: Bearer <token>` is not 401 or
    403. `/health` needs no token, so this is the step that catches a wrong
    one. Any other status counts as accepted: the daemon requires the token for
@@ -133,7 +194,8 @@ once. The scheme is registered in `Info.ios.plist`.
 **Scanner** (`Scanner.tsx`). In the phone app the same form has "Scan a pairing
 code". It reads the QR code with the camera and asks as for a link. The camera
 is reached through `scan_cmd` (`apps/mobile/src-tauri/src/features/scan.rs`), which hands
-over pairing links only. In a simulator, which has no camera, it says so.
+over pairing links only. In a simulator, which has no camera, it says so. A
+pairing link that arrives meanwhile ends the scan and is asked about.
 
 **Connection panel** (Settings → Connection). Shows the daemon URL, its kind,
 the status, and whether a token is set (never the token itself). The kind
@@ -141,8 +203,9 @@ comes from the address, not from how it was picked: "Built into this app",
 "This machine (local daemon)" for any loopback address, "Another machine"
 otherwise, with "none chosen" added for the unchosen default. The "turn on
 your VPN" hint shows only for a daemon on another machine. "Change" opens
-the same form. "Disconnect" forgets the saved machine: on desktop the app
-returns to its embedded daemon, on mobile the connect screen comes back.
+the same form. "Disconnect" forgets the chosen address: on desktop the app
+returns to its embedded daemon, on mobile the connect screen comes back. A
+machine under Saved machines stays there, with its token, until **Forget**.
 
 Saved machines and peer discovery belong to the `network` feature ("Machines"),
 not to this one.
@@ -275,33 +338,27 @@ express, such as an app extension.
 
 ## What is and is not verified
 
-Verified on a Mac:
+Two suites of tests use the app, described in
+[`apps/mobile/e2e/README.md`](../../apps/mobile/e2e/README.md):
 
-- UI tests (`npm test`): drawer behaviour at a narrow viewport, the connect
-  screen (success, unreachable, wrong token, missing token, not a daemon,
-  timeout), the Connection panel, and the mobile contract that a rejected
-  `daemon_info` leads to the connect screen. The existing `App.test.tsx` passes
-  unchanged.
-- The built UI in headless Chrome against a real `workspaced` with a token, at
-  390x844 (touch emulation), 844x390, 1280x820 and 720x480: first-run screen,
-  wrong token and unreachable errors, successful connect, drawer open and
-  close, bottom tabs, full-screen settings, 44px targets, no horizontal
-  overflow; and at desktop sizes the same geometry as before (260px sidebar,
-  38px top bar, 84px left padding, no drawer attribute).
-- The shell's Rust tests, compiled for the Mac: `make test-mobile`.
-- The `make` / `just` mobile targets print their help when Xcode, the Android
-  SDK, or the generated project is missing.
-- iOS, in the iPhone 17 simulator (iOS 27.3, Xcode 27.3): `make ios-init` and
-  `make ios-sim` from nothing, first-run screen, typing an address and a token
-  with the on-screen keyboard, connecting to a real `workspaced`, and plain
-  HTTP to a VPN address. Taps were real ones, sent by an XCUITest.
-- The same simulator with the app built from `apps/mobile`: `make ios-init` and
-  `make ios-sim`, a token moving from `localStorage` to the Keychain and found
-  there at the next launch, and iOS offering the app for a pairing link.
+- `make test-phone`: the built UI in WebKit with an iPhone's screen and touch,
+  against a real `workspaced`. Connecting and pairing, the agent chat, the
+  terminal, the drawer, the start screen, the bell and every page of Settings;
+  and on all of them, upright and on its side, on a small and a large phone,
+  light and dark: nothing wider than the screen, no control under 44px, no
+  field under 16px, a name for each control, and text that stands out.
+- `make test-sim`: the built app in an iPhone simulator. Connecting over plain
+  HTTP, the token in the Keychain and in none of the app's files, the on-screen
+  keyboard, a pairing link, coming back from the background, typing, deleting
+  and pasting in the terminal, a link that opens in Safari, and turning the
+  phone.
+
+The shell's Rust tests are compiled for the Mac: `make test-mobile`.
 
 Not verified:
 
 - The camera: the scanner has run only against a fake one.
+- Dictation, VoiceOver, and a keyboard for Japanese or Chinese.
 - A real iPhone or iPad, a signed or release build, and `make ios-dev`.
 - Any Android build.
 
@@ -317,14 +374,21 @@ Not verified:
   with a real certificate); the connect screen already accepts `https://`
   addresses.
 - **Background WebSockets.** iOS suspends the app, and its sockets, shortly
-  after it leaves the screen. On return the event stream reconnects, but events
-  in between are lost; features that keep state from events must refetch on
-  reconnect, and a terminal needs to replay its scrollback.
+  after it leaves the screen, sometimes without closing them. On return, an
+  event stream that was silent for more than 10 seconds by the clock is dialled
+  again as soon as the daemon answers, and every other WebSocket with it
+  (`isStreamQuiet` in `lib/events.ts`, touch devices only). Events in between are
+  lost; features that keep state from events must refetch on reconnect, and a
+  terminal needs to replay its scrollback.
 - **Token storage on Android.** On an iPhone the token is in the Keychain
   ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
   build would keep it in `localStorage`, as the desktop does, until
   `secrets_cmd` has a Keystore side.
-- **Features not designed for touch yet.** The editor and the browser panel (a
-  native child webview on desktop) each need their own small-screen pass.
+- **No content security policy** in the iPhone app (`csp: null`). Code that got
+  into the page could read the tokens through `secrets_cmd`. One is worth
+  adding, and has to be tried in the simulator.
+- **Editor, browser and drawings by touch.** A phone does not offer them; an
+  iPad does, and they have had no pass for touch there.
 - **Launch screen and store metadata**, and an Android icon.
-- **CI** does not build mobile targets.
+- **CI** runs `make test-phone` after a merge and before a release. It builds no
+  iOS app: run `make test-sim`.

@@ -83,3 +83,14 @@ does not have: the iPhone app says that it has no daemon, web views or windows
 ## References
 
 - [Mobile](../features/mobile.md), [Architecture](../architecture.md)
+
+## Amendment (2026-12-31)
+
+Writing the iPhone app again in React Native was considered and turned down.
+Only the code that talks to the daemon could be shared with the Mac app; the
+agent chat, the terminal and pairing would be written a second time, and every
+change after that made twice. The Tauri app already ran them. dedhaw asked for React Native at first, and then
+left the choice open: Tauri is fine if it is better.
+
+On a phone the shared UI offers agents and terminals only
+([Mobile](../features/mobile.md)).

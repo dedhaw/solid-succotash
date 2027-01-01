@@ -4,17 +4,20 @@
  * in the selected one: Terminals, Browsers, Editors and Drawings (its tabs of
  * those kinds, each with a close button and a name that can be typed). Its
  * agents are in the Environment tray (features/environment/AgentsTab.tsx);
- * only a narrow screen, whose tray is a menu, lists them here. The box around it
+ * only a narrow screen, which has no tray, lists them here, those no tab
+ * shows included. A kind that is not offered there (features/offered.ts) has
+ * its list only while a tab of it is open. The box around it
  * (pill <-> tray, Account, Settings) is app/shell/Sidebar.tsx.
  *
  * Motion follows design/prototype/js/sidebar.js: a highlight slides behind
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
  * hover actions slide in over the row's right edge.
  */
-import { ChevronDown, ChevronUp, GitBranchPlus } from "lucide-react";
+import { ChevronDown, ChevronUp, Ellipsis, GitBranchPlus, Pencil } from "lucide-react";
 import {
   type ComponentType,
   type CSSProperties,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -24,29 +27,39 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type Command, formatShortcut, useCommands } from "../../app/commands";
+import { type Command, formatShortcut, useCommands, withKeys } from "../../app/commands";
 import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind, tabTitle } from "../../app/workspace/model";
-import { everyTab, tabWorkspace, useWorkspace, type Workspace } from "../../app/workspace/store";
+import {
+  everyTab,
+  tabWorkspace,
+  useSelectedWorkspace,
+  useWorkspace,
+  type Workspace,
+} from "../../app/workspace/store";
 import { onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
 import { canReveal, fileManagerName } from "../../lib/native";
+import { useTouchOnly } from "../../lib/touch";
 import { AgentLogo } from "../agents/AgentLogo";
 import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
-import { NEW_AGENT_SHORTCUT, newAgentTab } from "../agents/show";
+import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
+import { type AgentRow, agentRows, useEnv } from "../environment/data";
 import { useDrawerStore, useNarrow } from "../mobile/drawer";
+import { useOffered } from "../offered";
 import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
-import { pullLink, usePull } from "../worktrees/pulls";
+import { describePull, pullLink, usePull } from "../worktrees/pulls";
 import { closeWorkspace, isGroup, nameDraft, revealWorkspace } from "./actions";
 import { NewWorkspace } from "./NewWorkspace";
-import { PullAction, rowTitle, usePullCommands } from "./pull";
+import { PullAction, pullItems, rowTitle, usePullCommands } from "./pull";
+import { RowMenu, type RowMenuItem } from "./RowMenu";
 import { type Presence, ROW_MS, Row, reducedMotion, sameRows, usePresence } from "./rows";
 import "./sidebar.css";
 import { WorkspaceNameField, WorktreeList } from "./worktreeRows";
@@ -201,11 +214,52 @@ function WorkspaceRow({
   const pull = usePull(workspace.path);
   // Only an address a browser tab can show gets the button that opens it.
   const openable = pull !== undefined && pullLink(pull) !== null;
-  const actions = Number(reveal) + Number(closable) + Number(openable) + Number(addable);
-  const acted = actions > 0;
   const rename = () => {
     if (grouped && !row.leaving) setRenaming(true);
   };
+  const touch = useTouchOnly();
+  // With no hover to bring buttons out, and no double-click, one button holds it all.
+  const more: RowMenuItem[] = touch
+    ? [
+        ...(pull && openable
+          ? pullItems(pull, workspace.path, `Open pull request ${describePull(pull).label}`)
+          : []),
+        ...(grouped
+          ? [
+              {
+                key: "rename",
+                icon: <Pencil size={13} strokeWidth={1.7} aria-hidden="true" />,
+                label: "Rename",
+                run: rename,
+              },
+            ]
+          : []),
+        ...(addable
+          ? [
+              {
+                key: "add",
+                icon: <PlusIcon size={13} />,
+                label: "Add a worktree",
+                run: () => setAdding(true),
+              },
+            ]
+          : []),
+        ...(closable
+          ? [
+              {
+                key: "close",
+                icon: <XIcon size={13} />,
+                label: "Close workspace",
+                run: () => void closeWorkspace(workspace),
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const actions = touch
+    ? Number(more.length > 0)
+    : Number(reveal) + Number(closable) + Number(openable) + Number(addable);
+  const acted = actions > 0;
 
   // Back on the row once the name was typed, or the field left, with the keyboard.
   useEffect(() => {
@@ -261,8 +315,12 @@ function WorkspaceRow({
             ref={button}
             className={selected ? "sb-row sb-row-ws sb-sel" : "sb-row sb-row-ws"}
             aria-current={selected ? "true" : undefined}
-            title={`${rowTitle(workspace, opener, pull)}${grouped ? "\nDouble-click to rename" : ""}`}
-            onClick={() => selectWorkspace(workspace.id)}
+            title={`${rowTitle(workspace, opener, pull)}${grouped && !touch ? "\nDouble-click to rename" : ""}`}
+            onClick={() => {
+              selectWorkspace(workspace.id);
+              // Also when it was selected already: the phone's drawer has done its job.
+              useDrawerStore.getState().setOpen(false);
+            }}
             onDoubleClick={rename}
             onKeyDown={(event) => {
               if (event.key !== "F2" || !grouped) return;
@@ -302,7 +360,18 @@ function WorkspaceRow({
             </span>
           </button>
         )}
-        {acted && !renaming ? (
+        {touch && acted && !renaming ? (
+          <div className="sb-acts">
+            <RowMenu
+              label={`More for ${workspace.name}`}
+              title="More"
+              menuLabel={workspace.name}
+              icon={<Ellipsis size={16} aria-hidden="true" />}
+              items={more}
+            />
+          </div>
+        ) : null}
+        {!touch && acted && !renaming ? (
           <div className="sb-acts">
             {pull && openable ? (
               <PullAction pull={pull} branch={workspace.branch} worktree={workspace.path} />
@@ -426,7 +495,12 @@ function DraftRow({
           className={selected ? "sb-row sb-row-ws sb-draft sb-sel" : "sb-row sb-row-ws sb-draft"}
           aria-current={selected ? "true" : undefined}
           title="This workspace has no worktree yet. Name it to create one, or ask an agent here: it creates one and names it."
-          onClick={() => selectWorkspace(workspace.id)}
+          onClick={(event) => {
+            selectWorkspace(workspace.id);
+            // In the field the name is typed: the phone's drawer stays for that.
+            if (!(event.target instanceof HTMLInputElement))
+              useDrawerStore.getState().setOpen(false);
+          }}
         >
           <span className="sb-ico">{busy ? <LoaderMark /> : <BranchIcon size={14} />}</span>
           <span className="sb-text">
@@ -446,7 +520,12 @@ function DraftRow({
                 setName(event.target.value);
                 setError(null);
               }}
-              onFocus={() => selectWorkspace(workspace.id)}
+              onFocus={() => {
+                const { open, setOpen } = useDrawerStore.getState();
+                selectWorkspace(workspace.id);
+                // Selecting closes the phone's drawer, and the field is in it.
+                setOpen(open);
+              }}
               onBlur={() => {
                 // Leaving for another app is not done naming.
                 if (document.hasFocus()) void commit();
@@ -803,6 +882,7 @@ function ToolRow({
   const refocus = useRef(false);
   const harness = useHarnessName(tab);
   const { Icon, Label, label } = tabKind(tab.kind);
+  const touch = useTouchOnly();
   /** The name the tab gives itself. */
   const automatic = tab.title ?? fallbackTitle(tab) ?? harness ?? label;
   const title = tabTitle(tab) ?? fallbackTitle(tab);
@@ -843,7 +923,7 @@ function ToolRow({
           ref={button}
           className={active ? "sb-row sb-active" : "sb-row"}
           aria-current={active ? "true" : undefined}
-          title={`${called}\nDouble-click to rename`}
+          title={touch ? called : `${called}\nDouble-click to rename`}
           onClick={() => {
             // Without a repository the welcome screen is over the tabs.
             useShell.getState().dismissWelcome();
@@ -929,6 +1009,7 @@ function ToolList({
   RowLabel,
   rows,
   from,
+  more,
 }: {
   kind: TabKind;
   title: string;
@@ -944,29 +1025,42 @@ function ToolList({
   RowLabel?: ComponentType<{ tab: Tab }>;
   rows: Presence<ToolTab>[];
   from: number;
+  /** Rows after the tabs'. */
+  more?: ReactNode;
 }) {
+  const offered = useOffered(kind);
   // The tab in front in the focused pane: its row is lit.
   const front = useWorkspace((state) => (state.repo ? focusedTab(state)?.id : undefined));
   const openTab = useWorkspace((state) => state.openTab);
 
+  if (!offered && rows.length === 0) return null;
   return (
     <section className="sb-tools" aria-label={title}>
       <div
         className={
-          rows.some((row) => !row.leaving) ? "sb-item sb-head" : "sb-item sb-head sb-head-empty"
+          more || rows.some((row) => !row.leaving)
+            ? "sb-item sb-head"
+            : "sb-item sb-head sb-head-empty"
         }
         style={order(from)}
       >
         <h2 className="sb-label">{title}</h2>
-        <button
-          type="button"
-          className="ws-iconbtn"
-          aria-label={add}
-          title={shortcut ? `${add} (${formatShortcut(shortcut)})` : add}
-          onClick={() => (onAdd ? onAdd() : openTab(kind, { fresh: true }))}
-        >
-          <PlusIcon size={14} />
-        </button>
+        {offered ? (
+          <button
+            type="button"
+            className="ws-iconbtn"
+            aria-label={add}
+            title={shortcut ? withKeys(add, shortcut) : add}
+            onClick={() => {
+              if (onAdd) onAdd();
+              else openTab(kind, { fresh: true });
+              // The new tab is in front, under the phone's drawer.
+              useDrawerStore.getState().setOpen(false);
+            }}
+          >
+            <PlusIcon size={14} />
+          </button>
+        ) : null}
       </div>
       <ul className="sb-list">
         {rows.map((row, index) => (
@@ -978,6 +1072,7 @@ function ToolList({
             RowLabel={RowLabel}
           />
         ))}
+        {more}
       </ul>
     </section>
   );
@@ -999,6 +1094,81 @@ function useToolTabs(kind: TabKind): Presence<ToolTab>[] {
   return usePresence(open, scope);
 }
 
+/**
+ * The agents of the selected workspace that no tab here shows: started on the
+ * computer, or left at work when their tab was closed. The Environment tray
+ * lists them; a phone has none.
+ */
+function useTablessAgents(): { workspaceId: string; agents: AgentRow[] } | null {
+  const workspace = useSelectedWorkspace();
+  const chats = useEnv((state) => state.chats);
+  const sessions = useEnv((state) => state.sessions);
+  const providers = useEnv((state) => state.providers);
+  const parked = useWorkspace((state) => state.parked);
+  const panes = useWorkspace((state) => state.panes);
+  return useMemo(() => {
+    if (!workspace) return null;
+    const shown = new Set(
+      [panes, ...Object.values(parked).map((stage) => stage.panes)]
+        .flat()
+        .flatMap((pane) => pane.tabs)
+        .filter((tab) => tab.kind === "agent")
+        .map((tab) => tab.ref),
+    );
+    const agents = agentRows({ chats, sessions, providers }, workspace);
+    return { workspaceId: workspace.id, agents: agents.filter((agent) => !shown.has(agent.id)) };
+  }, [workspace, chats, sessions, providers, parked, panes]);
+}
+
+const AGENT_WORDS: Record<AgentRow["status"], string> = {
+  idle: "",
+  working: ", working",
+  needs: ", needs you",
+  done: ", done",
+  failed: ", failed",
+};
+
+/** An agent with no tab. A press opens one. */
+function TablessAgent({
+  agent,
+  workspaceId,
+  at,
+}: {
+  agent: AgentRow;
+  workspaceId: string;
+  at: number;
+}) {
+  return (
+    <Row entering={false} leaving={false} order={at} className="sb-tool sb-tabless">
+      <button
+        type="button"
+        className="sb-row"
+        onClick={() => {
+          showAgentTab(workspaceId, agent);
+          useDrawerStore.getState().setOpen(false);
+        }}
+      >
+        <span className="sb-tab">
+          <span className="st-tab-icon">
+            <span
+              className="st-dot"
+              data-status={agent.status === "failed" ? "done" : agent.status}
+              data-unseen={agent.unseen || undefined}
+            />
+          </span>
+          <AgentLogo name={agent.name} />
+          <span className="st-tab-title">{agent.name}</span>
+          {agent.title ? <span className="ag-tab-chat">{agent.title}</span> : null}
+          <span className="sr-only">
+            {agent.kind === "terminal" ? ", in a terminal" : ""}
+            {AGENT_WORDS[agent.status]}
+          </span>
+        </span>
+      </button>
+    </Row>
+  );
+}
+
 /** One repository's lists. Keyed by repository, so switching does not animate every row. */
 function Lists() {
   const listed = useWorkspace((state) => state.workspaces);
@@ -1008,15 +1178,17 @@ function Lists() {
   const kept = useRef(listed);
   if (hasRepo) kept.current = listed;
   const workspaces = usePresence(kept.current);
-  // On a narrow screen the Environment tray is a menu: the drawer is where the agents are.
+  // A narrow screen has no Environment tray: the drawer is where the agents are.
   const narrow = useNarrow();
+  const tabless = useTablessAgents();
+  const others = narrow && tabless ? tabless.agents : [];
   const agents = useToolTabs("agent");
   const terminals = useToolTabs("term");
   const browsers = useToolTabs("browser");
   const editors = useToolTabs("editor");
   const drawings = useToolTabs("draw");
   const afterWorkspaces = 1 + workspaces.length;
-  const afterAgents = afterWorkspaces + (narrow ? 1 + agents.length : 0);
+  const afterAgents = afterWorkspaces + (narrow ? 1 + agents.length + others.length : 0);
   const afterTerminals = afterAgents + 1 + terminals.length;
   const afterBrowsers = afterTerminals + 1 + browsers.length;
   const afterEditors = afterBrowsers + 1 + editors.length;
@@ -1047,7 +1219,12 @@ function Lists() {
             aria-label="New workspace"
             title="New workspace: no name and no worktree until you name it or an agent creates one"
             disabled={!canAdd}
-            onClick={() => void newDraft()}
+            onClick={() => {
+              const { open, setOpen } = useDrawerStore.getState();
+              newDraft();
+              // Its name is typed here: the phone's drawer stays, though another workspace is selected.
+              setOpen(open);
+            }}
           >
             <PlusIcon size={14} />
           </button>
@@ -1064,6 +1241,18 @@ function Lists() {
           RowLabel={AgentName}
           rows={agents}
           from={afterWorkspaces}
+          more={
+            tabless && others.length > 0
+              ? others.map((agent, index) => (
+                  <TablessAgent
+                    key={agent.key}
+                    agent={agent}
+                    workspaceId={tabless.workspaceId}
+                    at={afterWorkspaces + 1 + agents.length + index}
+                  />
+                ))
+              : undefined
+          }
         />
       ) : null}
       <ToolList

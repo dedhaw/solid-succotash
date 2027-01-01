@@ -209,6 +209,11 @@ scrollback, until it is deleted. A daemon holds at most 256 terminals.
 
 Daemon to client:
 
+0. A text frame `{ "type": "attached", "process": "..." }`. `process` names the
+   process in the terminal and is another one after each start, so what was
+   typed on a phone without a connection goes only to the process it was meant
+   for. An older daemon does not send it: then it is thrown away, and the app
+   says so.
 1. One binary frame with the scrollback (the most recent 256 KiB of output),
    if there is any. It starts with the modes that were set in output older than
    that (bracketed paste, mouse reports, the alternate screen, a hidden cursor
@@ -233,7 +238,9 @@ Client to daemon:
 
 The socket stays open after the process ends, and is closed by the daemon when
 the terminal is removed. A client that reconnects gets the scrollback again, so
-it should clear its screen first. The app also dials again when the event
+it should clear its screen first. What old programs asked the terminal is in
+the scrollback too: the app does not answer it again in a terminal it has shown
+before (`replay.ts`), or the answers would be typed at the prompt. The app also dials again when the event
 stream was found dead, for example after sleep (`docs/architecture.md`, Event
 contract): a terminal's own connection says nothing when it is quiet.
 
@@ -416,10 +423,6 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   Command+Shift+P there. "Clear terminal" is also a command, on every
   platform; off the Mac it has no key, because Control+K is the shell's and
   Control+L already clears the screen there.
-- On a touch screen a row under the terminal has the keys the on-screen
-  keyboard lacks: Esc, Tab, Ctrl and the arrows (`KeyRow.tsx`). Ctrl goes with
-  the next key only, typed or from the row: Ctrl then `c` interrupts. Tapping
-  the row leaves the keyboard open.
 - Shift+Enter sends Escape then Return, which command-line agents read as a
   new line. A plain Return would send the prompt.
 - On a Mac, Command+Left and Right go to the ends of the line, Command+Delete
@@ -435,14 +438,48 @@ One terminal tab is one daemon terminal: the tab's `ref` is the terminal id.
   daemon (`POST /api/fs/drop`, see editor.md) and its path is typed at the
   prompt, quoted for the shell. Pasted text is pasted as text.
 
+## On a touch screen
+
+All of this is behind `isTouchOnly()`; a Mac has none of it.
+
+- **Key row** (`KeyRow.tsx`), under the terminal: the keys the on-screen
+  keyboard lacks (Esc, Tab, Ctrl and the arrows) and Paste. Ctrl goes with the
+  next key only, typed or from the row: Ctrl then `c` interrupts. Tapping the
+  row leaves the keyboard open.
+- **A finger** (`touchScreen.ts`; xterm itself knows a mouse only): a drag
+  scrolls and glides on. In a full-screen program it is the wheel, so `less`
+  and `vi` get arrow keys and a program that uses the mouse gets wheel turns. A
+  long press selects the word there (a path or an address is one word, also
+  over two lines), a drag after it selects more, and Paste is then **Copy**. A
+  tap is a click: it opens the keyboard or follows a link.
+- **Text without key presses** (`touchKeyboard.ts`): a suggested word,
+  dictation and its corrections, and delete held until it takes whole words
+  change xterm's hidden field and press no key. The difference is sent as
+  the keys that do the same. The field always holds one character, because iOS
+  repeats a held delete only while there is something to delete. Capitals,
+  corrections, curly quotes and long dashes are off.
+- **VoiceOver** (`readableRows.ts`) reads the lines on the screen, each as one
+  text. xterm's `screenReaderMode` is not used: it lets every key into the
+  hidden field as well, and speaks all output as it comes. New output is not
+  spoken by itself.
+- **Typing without a connection** (`unsent.ts`) waits for up to a minute and is
+  sent when the connection is back. When the daemon was restarted meanwhile,
+  or it took longer, it is dropped and a toast says so: the new shell may be in
+  another folder. What goes into a connection that is dead but still looks open
+  is lost: the daemon does not confirm input.
+
 ## Limits, on purpose for now
 
 - Scrollback is raw bytes, trimmed from the front. A replay can start in the
   middle of a character, which shows as one odd character. Modes are kept (see
   "How it works"); colours, the cursor's place and scroll margins set before
   the cut are not.
-- One size per terminal. Two windows of different sizes showing the same
-  terminal will fight; the most recently resized one wins.
+- One size per terminal: the last client to ask has it. A view asks when it
+  connects, when its size changes and when it gets the keyboard. So opening a
+  Mac's terminal on the phone makes it narrow on the Mac as well, until someone
+  clicks into it there.
+- Two clients on one terminal both answer a program that asks the terminal
+  something, so the program gets the answer twice.
 - A restart keeps a terminal's output, not its process: a restored shell is a
   new shell (no history of the old one's variables, jobs or directory
   changes: it starts where the terminal was created), and a command that was

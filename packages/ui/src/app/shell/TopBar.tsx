@@ -12,7 +12,7 @@ import { ChevronDown, FileDiff } from "lucide-react";
 import { DrawerButton, useNarrow } from "../../features/mobile/drawer";
 import { Bell } from "../../features/topbar/Bell";
 import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
-import { formatShortcut } from "../commands";
+import { withKeys } from "../commands";
 import { SidebarIcon } from "../icons/ws";
 import { useShell } from "../store";
 import { TryNow } from "../TryNow";
@@ -45,7 +45,7 @@ function Status() {
  * agent or a file in front, it drops the tray down as a menu under the bar's
  * right end, and the tray goes up into it when that begins. Such a pane has
  * the tray over it and no button while the tray shows; pushed away, the button
- * is how it comes back. The welcome screen has no button.
+ * is how it comes back. The welcome screen has no button, nor has a phone.
  */
 function EnvironmentButton() {
   const tray = useTray();
@@ -66,7 +66,7 @@ function EnvironmentButton() {
       aria-haspopup={tray.place === "menu" ? "true" : undefined}
       aria-expanded={tray.open}
       aria-controls="env-tray"
-      title={`${tray.open ? "Hide" : "Show"} environment (${formatShortcut("Mod+Alt+B")})`}
+      title={withKeys(tray.open ? "Hide environment" : "Show environment", "Mod+Alt+B")}
       onClick={tray.toggle}
     >
       <span className="tb-env-label">Environment</span>
@@ -89,7 +89,7 @@ function SidebarToggle({ hasRepo, away }: { hasRepo: boolean; away: boolean }) {
       aria-label="Toggle sidebar"
       aria-pressed={hasRepo && open}
       aria-controls="sidebar"
-      title={`Toggle sidebar (${formatShortcut("Mod+B")})`}
+      title={withKeys("Toggle sidebar", "Mod+B")}
       inert={!hasRepo || away}
       onClick={toggle}
     >

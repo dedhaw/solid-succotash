@@ -250,6 +250,16 @@ describe("event stream", () => {
       expect(lost).not.toHaveBeenCalled();
     });
 
+    it("knows by the clock that it was not heard, also when no timer ran", async () => {
+      const { isStreamQuiet } = await open();
+      vi.setSystemTime(Date.now() + 9000);
+      expect(isStreamQuiet()).toBe(false);
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(isStreamQuiet()).toBe(true);
+      FakeSocket.last.receive(BEAT);
+      expect(isStreamQuiet()).toBe(false);
+    });
+
     it("stops looking once nobody subscribes", async () => {
       const { stop, lost } = await open();
       FakeSocket.last.receive(BEAT);

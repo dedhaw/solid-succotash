@@ -38,7 +38,7 @@ import {
 } from "../../app/workspace/store";
 import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
-import { focusForTyping } from "../../lib/touch";
+import { focusForTyping, isTouchOnly } from "../../lib/touch";
 import { rankPaths } from "../editor/quickOpen";
 import { Dictation } from "../models/Dictation";
 import { StatusPills } from "../statusline/StatusPills";
@@ -199,10 +199,14 @@ interface Pending {
   images: MessageImage[];
   /** The chat it goes to. Null while that chat is being started. */
   chat: string | null;
+  /** The chat that was on screen when it was sent, if any. */
+  from: string | null;
   /** The message's `user` item, once the daemon has answered with it. */
   id: string | null;
-  /** Until then: the transcript has it once it has more `user` items than this. */
+  /** How many `user` items its chat had before it: until then it is looked for after those. */
   after: number;
+  /** The daemon took it, and an older one did not say as which item. */
+  taken?: boolean;
 }
 
 /** No pictures, the same list every time, so that nothing is drawn again for it. */
@@ -650,19 +654,38 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     () => items.reduce((count, item) => count + (item.type === "user" ? 1 : 0), 0),
     [items],
   );
-  // The pending message shows until the transcript of its chat has it: by
-  // its item's id once the daemon has answered, by count until then (the
-  // item's event can come before the answer).
+  // The pending message shows until the transcript of its chat has it: by its
+  // item's id once the daemon has answered. The item's event can come before
+  // the answer: until then it is a new item that says the same, since another
+  // device can write in this chat too.
+  const cameSince = (after: number, text: string) =>
+    items
+      .filter((item) => item.type === "user")
+      .slice(after)
+      .some((item) => item.text === text);
   const pendingShown =
     pending !== null &&
-    (pending.chat === null ||
-      transcript?.session.id !== pending.chat ||
-      (pending.id !== null
-        ? !items.some((item) => item.id === pending.id)
-        : userCount <= pending.after));
+    (pending.chat === null
+      ? // The tab can show the chat being started before the daemon has answered.
+        (transcript?.session.id ?? pending.from) === pending.from || !cameSince(0, pending.text)
+      : transcript?.session.id !== pending.chat ||
+        (pending.id !== null
+          ? !items.some((item) => item.id === pending.id)
+          : pending.taken
+            ? userCount <= pending.after
+            : !cameSince(pending.after, pending.text)));
+  /** Messages the transcript had before the daemon's answer to them came. */
+  const arrived = useRef(new WeakSet<Pending>());
   useEffect(() => {
-    if (pending !== null && !pendingShown) setPending(null);
+    if (pending === null || pendingShown) return;
+    arrived.current.add(pending);
+    setPending(null);
   }, [pending, pendingShown]);
+  /** The chats this tab has shown. */
+  const hasShown = useRef(new Set<string>());
+  useEffect(() => {
+    if (tab.ref) hasShown.current.add(tab.ref);
+  }, [tab.ref]);
 
   // The mode switch. A chat's mode is the daemon's, also once the chat has
   // ended; it is kept here too, so a press shows at once and the next chat of
@@ -761,11 +784,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const ready = worktree !== null && !loading;
   /** What is typed is a shell command of the person's own (`!git status`); null: a message. */
   const shell = chatMode && !editing && !holdsQuote(text) ? shellCommand(text) : null;
+  const written = text.trim() !== "" || images.length > 0;
   const canSend =
     worktree !== null &&
     (shell === null
       ? !busy &&
-        (text.trim() !== "" || images.length > 0) &&
+        written &&
         // A change to a queued message is only saved.
         (editing || blind === null || images.length === 0)
       : ready && shell !== "");
@@ -1045,13 +1069,16 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           }
         }
         noteChat(started);
+        const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id);
+        // Shown before the answer came, and left since (`/clear`): it stays left.
+        if (bound?.tab.ref !== started.id && hasShown.current.has(started.id)) return started;
         // The tab has its chat: "new chat" (`/clear`) is over for it here.
         setFresh(tab.id, at, false);
         updateTab(tab.id, { ref: started.id });
         return started;
       } finally {
         settled();
-        starting.current = null;
+        if (starting.current?.chat === chat) starting.current = null;
       }
     };
     if (!worktree) return Promise.reject(new Error("Open a repository to start."));
@@ -1134,6 +1161,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       text: value,
       images: going,
       chat: known,
+      from: session?.id ?? null,
       id: null,
       after: userCount,
     };
@@ -1143,7 +1171,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       if (to) {
         const item = await sendChatMessage(to, value, named);
         const id = typeof item?.id === "string" ? item.id : null;
-        setPending((current) => (current === mine ? { ...mine, chat: to, id } : current));
+        setPending((current) =>
+          current === mine ? { ...mine, chat: to, id, taken: true } : current,
+        );
       } else {
         // The first message starts the chat. So does one after the agent has
         // gone for good: the chat it leaves stays on screen until the new one is there.
@@ -1152,11 +1182,13 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           ...(named.length > 0 ? { images: named } : {}),
         });
         setPending((current) =>
-          current === mine ? { ...mine, chat: started.id, after: 0 } : current,
+          current === mine ? { ...mine, chat: started.id, after: 0, taken: true } : current,
         );
       }
       return true;
     } catch (cause) {
+      // Only the answer was lost (a phone that went to sleep): the chat has the message.
+      if (!(cause instanceof DaemonError) && arrived.current.has(mine)) return true;
       setPending((current) => (current === mine ? null : current));
       setError(message(cause));
       return false;
@@ -1343,6 +1375,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if ((!session && !terminal) || !worktree) return;
     // A terminal agent goes on in its terminal.
     stopLeft();
+    // Shown before the daemon's answer to its start came: the next message is not for it.
+    starting.current = null;
     setFresh(tab.id, worktree, true);
     if (scope) noteShown(tab.id, scope, undefined);
     updateTab(tab.id, { ref: undefined });
@@ -1506,7 +1540,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const showRewind = () => {
     const why =
       noCopy("rewind") ??
-      (busy ? "The agent is still working. Stop it first (Escape), then rewind." : null);
+      (busy
+        ? `The agent is still working. Stop it first${isTouchOnly() ? "" : " (Escape)"}, then rewind.`
+        : null);
     setError(why);
     if (why !== null) return;
     setMcpOf(null);
@@ -2061,6 +2097,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       return;
     }
     if (event.key !== "Enter" || event.shiftKey || composing) return;
+    // An on-screen keyboard has no Shift+Enter: Return is a new line there, and Send sends.
+    if (isTouchOnly() && !event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     // Control+Enter (Command+Enter too) does not wait for the agent to finish.
     void submit(event.ctrlKey || event.metaKey);
@@ -2672,6 +2710,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               disabled={worktree === null}
               shown={visible}
             />
+            {turn && shell === null && isTouchOnly() && (editing || written) ? (
+              // Return does not queue there (onKeyDown), so a button does, beside Stop.
+              <button
+                type="button"
+                className="ag-send"
+                aria-label={editing ? "Save change" : "Queue message"}
+                disabled={worktree === null}
+                onClick={() => void submit()}
+              >
+                <ArrowUp size={14} aria-hidden="true" />
+              </button>
+            ) : null}
             {turn && shell === null ? (
               <button
                 type="button"

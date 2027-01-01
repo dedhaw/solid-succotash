@@ -20,7 +20,7 @@ import {
   useEffect,
   useState,
 } from "react";
-import { useShell } from "../../app/store";
+import { openLink } from "../browser/link";
 import { readImage } from "./files";
 
 /** A place in a file. Both numbers count from 1. */
@@ -37,6 +37,8 @@ export interface RichContext {
    * with the cursor at `position` when one is given.
    */
   openFile: (path: string, position?: FilePosition) => void;
+  /** Whether `openFile` can show this file here. Absent: any file. */
+  opens?: (path: string) => boolean;
 }
 
 /** Tags that are drawn, and the attributes each may keep besides `title`. */
@@ -203,12 +205,6 @@ export function isHtmlPath(path: string): boolean {
   return /\.html?$/i.test(path);
 }
 
-export function openLink(url: string) {
-  // The browser feature listens for this, as it does for links in a terminal.
-  window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
-  useShell.getState().setActiveMain("browser");
-}
-
 /** Where an absolute or relative path is, as the daemon wants it. */
 export function locateFile(
   path: string,
@@ -338,7 +334,7 @@ function link(
   const title = bounded(attr("title"));
   const url = safeUrl(target);
   const path = url ? null : localPath(target);
-  if (!url && !path) {
+  if (!url && (!path || context.opens?.(path) === false)) {
     // Nowhere this app goes: the words stay, the link does not.
     return <span key={key}>{children}</span>;
   }

@@ -1,7 +1,9 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { LoaderMark } from "../../app/ui/Loader";
 import { setDaemon } from "../../lib/daemon";
-import { checkDaemon } from "./connect";
+import { focusForTyping } from "../../lib/touch";
+import { rememberMachine } from "../network/machines";
+import { checkDaemon, isPhoneApp } from "./connect";
 import { ScanButton } from "./Scanner";
 
 export interface ConnectFormProps {
@@ -12,7 +14,7 @@ export interface ConnectFormProps {
   /** Shows a second button when given. */
   onCancel?: () => void;
   cancelLabel?: string;
-  /** Put the cursor in the address field when the form appears. */
+  /** Put the cursor in the address field when the form appears, unless that opens a keyboard. */
   focusOnMount?: boolean;
 }
 
@@ -39,7 +41,7 @@ export function ConnectForm({
 
   useEffect(() => {
     alive.current = true;
-    if (focusOnMount) addressInput.current?.focus();
+    if (focusOnMount) focusForTyping(addressInput.current);
     return () => {
       alive.current = false;
     };
@@ -68,6 +70,8 @@ export function ConnectForm({
       setError(result.message);
       return;
     }
+    // On a phone this form is how one gets to a machine. The Mac has the Machines page for it.
+    if (isPhoneApp()) rememberMachine(result.url, secret);
     setDaemon({ url: result.url, token: secret || undefined });
     onConnected?.(result.url);
   };

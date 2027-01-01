@@ -5,10 +5,11 @@ import { useDaemonConnection } from "./connection";
 import { useShell } from "./store";
 import { TryNow } from "./TryNow";
 
-const stream = vi.hoisted(() => ({ closed: () => {}, dialAgain: vi.fn() }));
+const stream = vi.hoisted(() => ({ closed: () => {}, dialAgain: vi.fn(), quiet: false }));
 vi.mock("../lib/events", async (original) => ({
   ...(await original<typeof import("../lib/events")>()),
   dialAgain: stream.dialAgain,
+  isStreamQuiet: () => stream.quiet,
   onStreamClosed: (listener: () => void) => {
     stream.closed = listener;
     return () => {};
@@ -25,6 +26,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   daemon = "up";
   asked = 0;
+  stream.quiet = false;
   stream.dialAgain.mockClear();
   vi.stubGlobal(
     "fetch",
@@ -241,4 +243,20 @@ it("leaves a slow read alone while the daemon answers its checks", async () => {
   void api("/api/worktrees");
   await pass(20_000);
   expect(ended).toBe(false);
+});
+
+it.each([
+  ["a phone", true],
+  ["a computer", false],
+])("back in front with a stream that went quiet, on %s", async (_, touch) => {
+  vi.stubGlobal("matchMedia", () => ({ matches: touch }));
+  stream.quiet = true;
+  stream.dialAgain.mockClear();
+  fireEvent(document, new Event("visibilitychange"));
+  await pass(0);
+  expect(stream.dialAgain).toHaveBeenLastCalledWith(touch);
+  // Once: the next check finds a new stream.
+  stream.quiet = false;
+  await pass(5000);
+  expect(stream.dialAgain).toHaveBeenLastCalledWith(false);
 });

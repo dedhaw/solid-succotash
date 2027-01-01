@@ -74,6 +74,18 @@ test-mobile: build-web ## Lint and test the iPhone app's shell, built for this c
 	cargo clippy -p workspace-mobile --all-targets -- -D warnings
 	cargo test -p workspace-mobile
 
+.PHONY: test-phone test-sim
+test-phone: ## Run the iPhone app's UI tests in WebKit, against a real daemon (ARGS="agent.spec.ts")
+	cargo build -p workspace-daemon
+	npm run build -w @workspace/mobile
+	npx playwright install webkit
+	npm run test:e2e -w @workspace/mobile -- $(ARGS)
+
+test-sim: ## Build the iPhone app and test it in a simulator of its own (ARGS="--no-build"; needs Xcode, make ios-init)
+	@$(NEED_XCODE)
+	cargo build -p workspace-daemon
+	node apps/mobile/sim-tests/run.ts $(ARGS)
+
 lint: ## Lint Rust and TypeScript
 	cargo clippy --all-targets -- -D warnings
 	npm run lint
@@ -88,7 +100,7 @@ fmt: ## Format Rust and TypeScript
 fmt-check: ## Fail if anything is unformatted
 	cargo fmt --all -- --check
 
-check-all: ci-guard version-check fmt-check lint typecheck test-all test-desktop test-mobile ## Everything CI runs anywhere: slow tests and the app shells too
+check-all: ci-guard version-check fmt-check lint typecheck test-all test-desktop test-mobile test-phone ## Everything CI runs anywhere: slow tests and the app shells too
 
 ci-guard: ## Fail if CI runs a command no make check runs, or Rust code starts a program by itself
 	@scripts/ci-guard.sh

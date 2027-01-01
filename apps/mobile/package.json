@@ -8,11 +8,13 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check src",
-    "fmt": "biome check --write src"
+    "lint": "biome check src e2e sim-tests/run.ts playwright.config.ts",
+    "fmt": "biome check --write src e2e sim-tests/run.ts playwright.config.ts",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
+    "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
     "@vitejs/plugin-react": "^6.4.0",

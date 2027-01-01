@@ -73,3 +73,14 @@ or renamed without changing the rule that requires it.
   [#28](https://github.com/dedhaw/solid-succotash/pull/28) the single check,
   [#32](https://github.com/dedhaw/solid-succotash/pull/32) only the tests a
   change needs
+
+## Amendment (2026-12-31)
+
+The iPhone app has two suites of its own
+([their README](../../apps/mobile/e2e/README.md)):
+
+- `make test-phone`, its UI in WebKit against a real daemon, runs on a push to
+  `main` and in `production.yml`, and is part of `make check-all`. Not on a pull
+  request: it has to compile the daemon and takes minutes. Whoever changes the
+  phone's layout MUST run it.
+- `make test-sim`, the built app in a simulator, runs on a Mac by hand only.

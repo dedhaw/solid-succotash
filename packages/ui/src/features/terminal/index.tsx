@@ -1,4 +1,5 @@
 import { isMac } from "../../app/commands";
+import { notOnTouch } from "../../lib/touch";
 import type { FeatureDef, FeatureModule } from "../types";
 import { TerminalBackground } from "./Background";
 import { SettingsPanel } from "./SettingsPanel";
@@ -22,6 +23,7 @@ const settings: FeatureDef = {
   // After Chats (17).
   order: 18,
   keywords: ["option", "meta", "alt", "keyboard", "accents"],
+  available: notOnTouch,
   Panel: SettingsPanel,
 };
 

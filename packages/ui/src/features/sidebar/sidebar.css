@@ -771,3 +771,42 @@
     padding-right: 58px;
   }
 }
+
+/* A finger: no keys to hint at, and no hover to bring a row's button out. It is
+   always there, 44px, and the row keeps clear of it. */
+@media (hover: none) and (pointer: coarse) {
+  .sb-hint {
+    display: none;
+  }
+
+  .sb-ws-main > .sb-acts {
+    top: 2px;
+    right: 0;
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+
+  .sb-ws-main > .sb-acts .sb-act {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sb-ws-main.sb-acted > .sb-row {
+    padding-right: 46px;
+  }
+
+  .sb-ws-main.sb-acted .sb-meta {
+    opacity: 1;
+  }
+
+  .sb-ws-main.sb-acted .sb-row .sb-text {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* An agent no tab shows has no close button to keep clear of. */
+.sb-tool.sb-tabless > .sb-row {
+  padding-right: 10px;
+}

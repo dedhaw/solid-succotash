@@ -28,9 +28,12 @@ vi.mock("./Xterm", () => ({
           xterm.calls.push(
             `write:${typeof data === "string" ? data : new TextDecoder().decode(data)}`,
           ),
+        replay: (data) => xterm.calls.push(`replay:${new TextDecoder().decode(data)}`),
         reset: () => xterm.calls.push("reset"),
         focus: () => xterm.calls.push("focus"),
         paste: (text) => xterm.calls.push(`paste:${text}`),
+        type: (keys) => xterm.props?.onInput(new TextEncoder().encode(keys)),
+        copy: async () => xterm.calls.push("copy") > 0,
         applicationCursor: () => xterm.applicationCursor,
         fit: () => xterm.calls.push("fit"),
         size: () => xterm.size,
@@ -117,6 +120,7 @@ function socket(index = 0): FakeSocket {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   FakeSocket.instances = [];
   xterm.calls = [];
   xterm.props = null;
@@ -128,6 +132,68 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("what is typed without a connection, on a phone", () => {
+  const type = (text: string) => act(() => xterm.props?.onInput(new TextEncoder().encode(text)));
+  const typedInto = (index: number) =>
+    socket(index)
+      .sent.filter((data) => typeof data !== "string")
+      .map((data) => new TextDecoder().decode(data as Uint8Array));
+  /** A terminal whose connection dropped, with `keys` typed since, and is open again. */
+  const back = (keys: string[]) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === TOUCH_QUERY }));
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    socket().message({ type: "attached", process: "first" });
+    socket().output("$ ");
+    socket().drop();
+    for (const key of keys) type(key);
+    act(() => vi.advanceTimersByTime(2000));
+    socket(1).accept();
+  };
+  const notSent = () =>
+    useOverlays.getState().toasts.filter(({ text }) => /was not sent/.test(text));
+
+  beforeEach(() => useOverlays.setState({ toasts: [] }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("goes to the process it was typed for", () => {
+    back(["l", "s", "\r"]);
+    socket(1).message({ type: "attached", process: "first" });
+    expect(typedInto(1)).toEqual(["l", "s", "\r"]);
+    expect(notSent()).toHaveLength(0);
+  });
+
+  it("never goes to another process, however long the daemon takes to say so", () => {
+    back(["rm x", "\r"]);
+    act(() => vi.advanceTimersByTime(3000));
+    expect(typedInto(1)).toEqual([]);
+    socket(1).message({ type: "attached", process: "second" });
+    socket(1).output("$ ");
+    expect(typedInto(1)).toEqual([]);
+    expect(notSent()).toHaveLength(1);
+    type("a");
+    expect(typedInto(1)).toEqual(["a"]);
+  });
+
+  it("is thrown away, and said to be, with a daemon that does not name the process", () => {
+    back(["rm x", "\r"]);
+    socket(1).output("$ ");
+    act(() => vi.advanceTimersByTime(5000));
+    expect(typedInto(1)).toEqual([]);
+    expect(notSent()).toHaveLength(1);
+    type("a");
+    expect(typedInto(1)).toEqual(["a"]);
+  });
+
+  it("does not count the focus xterm reports as typing", () => {
+    back(["\x1b[O", "\x1b[I"]);
+    socket(1).message({ type: "attached", process: "second" });
+    expect(typedInto(1)).toEqual([]);
+    expect(notSent()).toHaveLength(0);
+  });
 });
 
 describe("the key row", () => {
@@ -176,6 +242,47 @@ describe("the key row", () => {
     expect(sent()).toEqual(["\x1bOA", "\x1b"]);
   });
 
+  it("keeps what is typed without a connection, in order, for a minute", () => {
+    vi.useFakeTimers();
+    touch();
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    const attached = { type: "attached", process: "one" };
+    socket().message(attached);
+    socket().output("$ ");
+    /** The connection drops, "ls" and Return are typed, and it is back after `ms`. */
+    const typeThrough = (next: number, ms: number) => {
+      socket(next - 1).drop();
+      type("ls");
+      type("\r");
+      act(() => vi.advanceTimersByTime(ms));
+      socket(next).accept();
+      type("after");
+      socket(next).message(attached);
+      socket(next).output("$ ");
+      return socket(next)
+        .sent.filter((data) => typeof data !== "string")
+        .map((data) => new TextDecoder().decode(data as Uint8Array));
+    };
+    expect(typeThrough(1, 2000)).toEqual(["ls", "\r", "after"]);
+    useOverlays.setState({ toasts: [] });
+    expect(typeThrough(2, 61_000)).toEqual([]);
+    expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
+      "What you typed without a connection was not sent",
+    ]);
+  });
+
+  it("does not wait for a replay of a program that has printed nothing", () => {
+    vi.useFakeTimers();
+    touch();
+    render(<TerminalView id="t1" title="cat" active={false} />);
+    type("a");
+    socket().accept();
+    socket().message({ type: "attached", process: "one" });
+    type("b");
+    expect(sent()).toEqual(["a", "b"]);
+  });
+
   it("leaves the focus in the terminal, so the keyboard stays", () => {
     touch();
     render(<TerminalView id="t1" title="zsh" active={false} />);
@@ -184,6 +291,14 @@ describe("the key row", () => {
 });
 
 describe("TerminalView", () => {
+  it("keeps nothing typed without a connection where there is a real keyboard", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    act(() => xterm.props?.onInput(new TextEncoder().encode("ls\r")));
+    socket().accept();
+    socket().output("$ ");
+    expect(socket().sent.filter((data) => typeof data !== "string")).toEqual([]);
+  });
+
   it("attaches to its terminal with the token and replays what the daemon sends", () => {
     render(<TerminalView id="t 1" title="zsh" active={false} />);
     expect(screen.getByLabelText("Terminal: zsh")).toBeInTheDocument();
@@ -238,7 +353,7 @@ describe("TerminalView", () => {
       "reset",
       "write:line 1\r\nline 2\r\n",
       "reset",
-      "write:line 9\r\nline 10\r\n",
+      "replay:line 9\r\nline 10\r\n",
     ]);
 
     // Still the same connection, still taking input.
@@ -300,7 +415,7 @@ describe("TerminalView", () => {
     socket(1).output("before");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     // The replay replaces what was on screen rather than repeating it.
-    expect(xterm.calls).toEqual(["reset", "write:before", "reset", "write:before"]);
+    expect(xterm.calls).toEqual(["reset", "write:before", "reset", "replay:before"]);
   });
 
   it("does not dial a daemon that is away, and goes at once when it is back", () => {

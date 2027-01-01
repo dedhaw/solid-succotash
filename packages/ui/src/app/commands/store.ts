@@ -99,8 +99,9 @@ export function openPalette(text: string = COMMANDS_PREFIX): void {
 }
 
 /** Adds a palette mode while the calling component is mounted. Keep `mode` stable (a module constant). */
-export function usePaletteMode(mode: PaletteMode): void {
+export function usePaletteMode(mode: PaletteMode, enabled = true): void {
   useEffect(() => {
+    if (!enabled) return;
     useCommandStore.setState((state) => ({
       modes: [...state.modes.filter((other) => other.id !== mode.id), mode],
     }));
@@ -108,7 +109,7 @@ export function usePaletteMode(mode: PaletteMode): void {
       useCommandStore.setState((state) => ({
         modes: state.modes.filter((other) => other !== mode),
       }));
-  }, [mode]);
+  }, [mode, enabled]);
 }
 
 /** Runs a command by id. False when there is no such enabled command. */

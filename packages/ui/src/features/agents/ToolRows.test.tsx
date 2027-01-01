@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { stubViewport } from "../mobile/testing";
 import type { ChatItem, SubagentItem, ToolItem } from "./chat";
 
 const openInEditor = vi.fn();
@@ -9,6 +10,8 @@ vi.mock("./files", () => ({ openInEditor: (...args: unknown[]) => openInEditor(.
 const { runRows } = await import("./ToolRows");
 
 import { blocks } from "./tools";
+
+afterEach(() => vi.unstubAllGlobals());
 
 const tool = (id: string, more: Partial<ToolItem> = {}): ToolItem => ({
   id,
@@ -357,6 +360,22 @@ describe("a row that opens to what happened", () => {
     expect(openInEditor).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "lib/a.ts" }));
     expect(openInEditor).toHaveBeenCalledWith("/repo/wt", "lib/a.ts");
+  });
+
+  it("opens to the diff from its path on a phone, which has no editor", async () => {
+    const user = userEvent.setup();
+    openInEditor.mockClear();
+    stubViewport(true);
+    const edit = tool("a", {
+      tool: "Edit",
+      kind: "edit",
+      target: "lib/a.ts",
+      diff: [{ old_start: 3, new_start: 3, lines: ["-old", "+new"] }],
+    });
+    show([edit], true, undefined, "/repo/wt");
+    await user.click(screen.getByRole("button"));
+    expect(document.querySelector(".ag-diff-add")).toHaveTextContent("+new");
+    expect(openInEditor).not.toHaveBeenCalled();
   });
 
   it("shows a search's hits, and says where it looked", async () => {

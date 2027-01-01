@@ -196,6 +196,7 @@ async fn screen_until_exit(socket: &mut Socket) -> (String, usize) {
                             resets += 1;
                         }
                         Some("exit") => return,
+                        Some("attached") => {}
                         other => panic!("unexpected message type {other:?}"),
                     }
                 }
@@ -465,6 +466,26 @@ async fn websocket_resets_a_client_that_fell_behind_instead_of_leaving_gaps() {
     daemon
         .call("DELETE", &format!("/api/terminal/{id}"), None)
         .await;
+}
+
+#[tokio::test]
+async fn the_first_frame_names_the_process() {
+    let daemon = daemon().await;
+    let id = daemon.sh("printf hello; read line").await;
+    let other = daemon.sh("read line").await;
+    let mut names = Vec::new();
+    for id in [&id, &id, &other] {
+        let mut socket = daemon.attach(id).await;
+        let first = timeout(PATIENCE, socket.next()).await.unwrap().unwrap();
+        let Message::Text(text) = first.unwrap() else {
+            panic!("the first frame is not text");
+        };
+        let message: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(message["type"], "attached");
+        names.push(message["process"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(names[0], names[1]);
+    assert_ne!(names[0], names[2]);
 }
 
 #[tokio::test]

@@ -10,6 +10,7 @@ import { findTab, focusedPane, focusedTab, type Pane, type Tab } from "../../app
 import { useWorkspace } from "../../app/workspace/store";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
+import { useOffered } from "../offered";
 import { saveDoc } from "./EditorTab";
 import { isUntitled, openFileAt, parseFileRef } from "./open";
 import { filesMode, lineMode, setFrontFile } from "./quickOpen";
@@ -37,6 +38,7 @@ export function EditorBackground() {
   // The shortcuts are shared with the other tab kinds: whichever is in the
   // focused pane answers them. The welcome screen covers them all.
   const front = useIsFront("editor");
+  const offered = useOffered("editor");
   const panes = useWorkspace((state) => state.panes);
   const focused = useWorkspace((state) => focusedTab(state));
 
@@ -87,7 +89,7 @@ export function EditorBackground() {
   const untitled = focused && isUntitled(focused) && worktree !== null ? focused.id : null;
 
   // "Go to file" and "Go to line" are modes of the command palette.
-  usePaletteMode(filesMode);
+  usePaletteMode(filesMode, offered);
   usePaletteMode(lineMode);
   const frontFile = front ? docId : null;
   useEffect(() => {
@@ -164,7 +166,7 @@ export function EditorBackground() {
       shortcut: "Mod+P",
       over: ["palette"],
       keywords: ["quick open", "find", "search", "open"],
-      enabled: worktree !== null,
+      enabled: offered && worktree !== null,
       run: () => openPalette(""),
     },
     {
@@ -182,7 +184,7 @@ export function EditorBackground() {
       title: "New file",
       group: "Editor",
       keywords: ["create", "add", "open"],
-      enabled: worktree !== null,
+      enabled: offered && worktree !== null,
       run: () => {
         // An editor tab with no file: an untitled buffer, named when it is saved.
         const workspace = useWorkspace.getState();

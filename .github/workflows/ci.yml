@@ -137,13 +137,38 @@ jobs:
           cargo clippy -p workspace-mobile --all-targets -- -D warnings
           cargo test -p workspace-mobile
 
+  # The iPhone app's UI in WebKit against a real daemon (apps/mobile/e2e).
+  # After a merge, like the app shells: it has to compile the daemon first.
+  phone:
+    name: iPhone app UI
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Browser
+        run: npx playwright install --with-deps webkit
+      - name: Tests
+        run: make test-phone
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: phone-report
+          path: apps/mobile/playwright-report
+
   # The single check that branch protection on main requires. It passes only
   # if every job above passed (or was skipped on purpose), so the protection
   # rule never needs editing when jobs are added or renamed.
   required:
     name: All checks passed
     if: always()
-    needs: [changes, rust, web, desktop]
+    needs: [changes, rust, web, desktop, phone]
     runs-on: ubuntu-latest
     steps:
       - name: Check the result of every job

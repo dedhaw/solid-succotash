@@ -1,6 +1,7 @@
 /** A markdown file: the formatting bar, and the text rendered or as source. */
 import { EditorView } from "@codemirror/view";
 import { useCallback, useMemo, useState } from "react";
+import { openLink } from "../../browser/link";
 import { CodeEditor, type CodeEditorProps } from "../CodeEditor";
 import { openFile, openFileAt } from "../open";
 import { type Format, formatAt } from "./commands";
@@ -45,10 +46,10 @@ export function MarkdownEditor({
 
   const preview = useMemo(() => {
     let current: EditorView | null = null;
-    const openLink = (target: string) => {
+    const follow = (target: string) => {
       const to = destination(target, root, path);
       if (to?.kind === "web") {
-        window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url: to.url } }));
+        openLink(to.url);
       } else if (to?.kind === "file") {
         if (to.outside) openFileAt(to.path);
         else openFile(root, to.path);
@@ -62,7 +63,7 @@ export function MarkdownEditor({
       }
     };
     return [
-      markdownPreview(openLink),
+      markdownPreview(follow),
       EditorView.updateListener.of((update) => {
         current = update.view;
       }),

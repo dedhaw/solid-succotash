@@ -124,8 +124,7 @@ app.registerDrivers({
 
 // No model: every browser step is a deterministic action (goto, click, fill,
 // press, waitFor, inspect), so the suite needs no API key.
-// Robin's browser is a phone (acceptance/personas.md); everyone else's a desktop.
-app.registerExecutor(webExecutor, { browser: { devices: { robin: "phone" } } });
+app.registerExecutor(webExecutor);
 // Calls to the daemon's API go to the address in the session's environment.
 app.registerExecutor(restApiExecutor, {
   baseUrl: { fromEnv: "BDD_DAEMON_URL" },

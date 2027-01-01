@@ -115,6 +115,24 @@ describe("checkDaemon", () => {
     expect(result.ok ? "" : result.message).toMatch(/Lost the connection .* checking the token/);
   });
 
+  it("gives up on a machine that stops halfway through its answer", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+        const body = new ReadableStream({
+          start: (stream) =>
+            init?.signal?.addEventListener("abort", () => stream.error(new Error("aborted"))),
+        });
+        return new Response(body);
+      });
+      const pending = checkDaemon("100.64.0.2", "secret");
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(await pending).toMatchObject({ ok: false, reason: "unreachable" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives up on a machine that never answers", async () => {
     vi.useFakeTimers();
     try {

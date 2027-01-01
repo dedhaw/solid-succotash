@@ -12,18 +12,23 @@ import {
   useState,
 } from "react";
 import { toast } from "../../app/overlays";
-import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { dropFailure, filesOf, hasFiles, keepFiles, shellQuote } from "../../lib/drops";
 import { DIAL_LIMIT_MS, isStreamDown, onConnectionBack, onConnectionLost } from "../../lib/events";
 import { focusForTyping, isTouchOnly } from "../../lib/touch";
+import { openLink } from "../browser/link";
 import { clearTerminal, terminalSocketUrl } from "./api";
 import { KeyRow } from "./KeyRow";
 import { type ExtraKey, keyBytes, withCtrl } from "./keys";
+import { setShown, wasShown } from "./replay";
 import type { ResizeMessage, ServerMessage } from "./types";
+import { Unsent } from "./unsent";
 import { Xterm, type XtermHandle } from "./Xterm";
 
 const RECONNECT_MS = 1500;
+/** The daemon says at once which process this is. After this long it is one that does not. */
+const UNSAID_MS = 5000;
+const NOT_SENT = "What you typed without a connection was not sent";
 
 export interface TerminalViewProps {
   id: string;
@@ -60,12 +65,6 @@ function exitNotice(exitCode: number | null, shell: boolean): string {
   return `\r\n\x1b[2m[${text}]\x1b[0m\r\n`;
 }
 
-function openLink(url: string) {
-  // The browser feature listens for this. If it is not there, nothing happens.
-  window.dispatchEvent(new CustomEvent("workspace:open-url", { detail: { url } }));
-  useShell.getState().setActiveMain("browser");
-}
-
 /** The daemon forgets the output and tells every view of the terminal, this one too. */
 function clear(id: string) {
   clearTerminal(id).catch(() => toast("Could not clear the terminal"));
@@ -85,6 +84,7 @@ export function TerminalView({
   const [connected, setConnected] = useState<boolean | null>(null);
   const disconnected = useRef(onDisconnect);
   disconnected.current = onDisconnect;
+  const unsent = useRef(new Unsent());
   const isShell = useRef(shell);
   isShell.current = shell;
 
@@ -96,9 +96,11 @@ export function TerminalView({
   }, []);
 
   const sendInput = useCallback((bytes: Uint8Array<ArrayBuffer>) => {
+    if (exited.current) return;
     const current = socket.current;
-    if (!current || current.readyState !== WebSocket.OPEN || exited.current) return;
-    current.send(bytes);
+    // What is already waiting goes first.
+    if (current?.readyState === WebSocket.OPEN && !unsent.current.waiting) current.send(bytes);
+    else if (isTouchOnly()) unsent.current.add(bytes);
   }, []);
 
   // Ctrl of the key row (KeyRow.tsx) goes with whatever is typed next. The ref
@@ -120,7 +122,21 @@ export function TerminalView({
   const onKey = (key: ExtraKey) => {
     const bytes = keyBytes(key, ctrlHeld.current, xterm.current?.applicationCursor() ?? false);
     holdCtrl(false);
-    sendInput(new TextEncoder().encode(bytes));
+    xterm.current?.type(bytes);
+  };
+
+  const [selected, setSelected] = useState(false);
+  const copy = async () => {
+    if (!(await xterm.current?.copy())) toast("Could not copy");
+  };
+  const paste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) xterm.current?.paste(text);
+      else toast("There is no text to paste");
+    } catch {
+      toast("Could not read the clipboard");
+    }
   };
 
   useEffect(() => {
@@ -128,6 +144,8 @@ export function TerminalView({
     let disposed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let limit: ReturnType<typeof setTimeout> | undefined;
+    /** The process that was in the terminal at the last connection. */
+    let process: string | null = null;
 
     const connect = () => {
       const current = new WebSocket(terminalSocketUrl(id));
@@ -137,6 +155,15 @@ export function TerminalView({
       }, DIAL_LIMIT_MS);
       current.binaryType = "arraybuffer";
       socket.current = current;
+      // The next output is everything the terminal remembers, not news.
+      let replay = true;
+      // Only to the process it was typed for: another shell may be in another folder.
+      const sendUnsent = (same: boolean) => {
+        if (!unsent.current.waiting) return;
+        const chunks = unsent.current.take();
+        if (chunks && same) chunks.forEach(sendInput);
+        else toast(NOT_SENT);
+      };
 
       current.onopen = () => {
         // The daemon is about to replay everything this terminal remembers.
@@ -149,10 +176,22 @@ export function TerminalView({
         // size through `onResize` once the tab is shown.
         const size = xterm.current?.size();
         if (size) sendResize(size.cols, size.rows);
+        // A daemon from before `attached` does not say which process this is.
+        setTimeout(() => {
+          if (socket.current === current) sendUnsent(false);
+        }, UNSAID_MS);
       };
       current.onmessage = (message) => {
         if (typeof message.data !== "string") {
-          xterm.current?.write(new Uint8Array(message.data as ArrayBuffer));
+          const output = new Uint8Array(message.data as ArrayBuffer);
+          if (!replay) {
+            xterm.current?.write(output);
+            return;
+          }
+          replay = false;
+          if (wasShown(id)) xterm.current?.replay(output);
+          else xterm.current?.write(output);
+          setShown(id);
           return;
         }
         let parsed: Partial<ServerMessage> | null;
@@ -161,13 +200,18 @@ export function TerminalView({
         } catch {
           return;
         }
-        if (parsed?.type === "exit") {
+        if (parsed?.type === "attached") {
+          const same = process === null || process === parsed.process;
+          process = parsed.process ?? null;
+          sendUnsent(same);
+        } else if (parsed?.type === "exit") {
           exited.current = true;
           xterm.current?.write(exitNotice(parsed.exit_code ?? null, isShell.current));
         } else if (parsed?.type === "reset") {
           // We fell too far behind to be sent everything. The next frame is
           // the whole scrollback: start again from it rather than show a gap.
           xterm.current?.reset();
+          replay = true;
         }
       };
       current.onerror = () => current.close();
@@ -213,7 +257,7 @@ export function TerminalView({
       socket.current = null;
       current?.close();
     };
-  }, [id, sendResize]);
+  }, [id, sendResize, sendInput]);
 
   useEffect(() => {
     if (!active) return;
@@ -295,6 +339,12 @@ export function TerminalView({
       onDragOver={onDragOver}
       onDrop={onDrop}
       onPasteCapture={onPaste}
+      // There is one size for everyone who shows this terminal, and the last to
+      // ask has it. Whoever comes to type here wants it to fit here.
+      onFocus={() => {
+        const size = xterm.current?.size();
+        if (size) sendResize(size.cols, size.rows);
+      }}
     >
       <Xterm
         ref={xterm}
@@ -303,9 +353,17 @@ export function TerminalView({
         onResize={sendResize}
         onLink={openLink}
         onClear={() => clear(id)}
+        onSelect={setSelected}
       />
       {isTouchOnly() ? (
-        <KeyRow ctrl={ctrl} onCtrl={() => holdCtrl(!ctrlHeld.current)} onKey={onKey} />
+        <KeyRow
+          ctrl={ctrl}
+          onCtrl={() => holdCtrl(!ctrlHeld.current)}
+          onKey={onKey}
+          selected={selected}
+          onCopy={() => void copy()}
+          onPaste={() => void paste()}
+        />
       ) : null}
       {connected === false ? (
         <p className="tl-notice" role="status">
