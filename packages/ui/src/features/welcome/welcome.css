@@ -27,19 +27,181 @@
     visibility 0s linear var(--med);
 }
 
+/* The prompt is in the middle of the panel, whatever is under it: the rows
+   above and below it are equally tall. */
 .wl-welcome {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  justify-items: center;
+  width: min(420px, calc(100% - 48px));
+  height: calc(100% - 48px);
+}
+
+.wl-welcome > :first-child {
+  grid-row: 2;
+}
+
+/* A long repository list scrolls in here (see .wl-repos). */
+.wl-under {
   display: flex;
+  grid-row: 3;
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  width: min(420px, calc(100% - 48px));
-  /* A long repository list scrolls inside the panel (see .wl-repos). */
-  max-height: calc(100% - 48px);
+  width: 100%;
+  min-height: 0;
+  padding-top: 10px;
 }
 
-/* The app's mark, over the prompt. */
-.wl-mark {
-  margin-bottom: 6px;
+/* ---------- the app's mark, which plays when it is clicked (Logo.tsx) ---------- */
+.wl-logo {
+  flex: none;
+  margin-top: 14px;
+  padding: 8px;
+  border: 0;
+  border-radius: 16px;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Lengths inside the drawing are in its own units (a 100 grid). */
+.wl-logo :is(.ws-mark-eye, .ws-mark-pupil, .ws-mark-box rect) {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.wl-logo .ws-mark-head {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.wl-logo .ws-mark {
+  transform-origin: center bottom;
+}
+
+.wl-logo[data-play="blink"] :is(.ws-mark-eye, .ws-mark-pupil) {
+  animation: wl-blink 700ms ease-in-out;
+}
+
+.wl-logo[data-play="look"] .ws-mark-pupil {
+  animation: wl-look 1400ms ease-in-out;
+}
+
+.wl-logo[data-play="duck"] .ws-mark-head {
+  animation: wl-duck 1300ms cubic-bezier(0.3, 0, 0.2, 1);
+}
+
+.wl-logo[data-play="hop"] .ws-mark {
+  animation: wl-hop 700ms ease-in-out;
+}
+
+.wl-logo[data-play="wiggle"] .ws-mark {
+  animation: wl-wiggle 700ms ease-in-out;
+}
+
+.wl-logo[data-play="boxes"] .ws-mark-box rect {
+  animation: wl-box 450ms ease-in-out backwards;
+}
+
+.wl-logo[data-play="boxes"] .ws-mark-box rect:nth-child(2) {
+  animation-delay: 130ms;
+}
+
+.wl-logo[data-play="boxes"] .ws-mark-box rect:nth-child(3) {
+  animation-delay: 260ms;
+}
+
+.wl-logo[data-play="boxes"] .ws-mark-box rect:nth-child(4) {
+  animation-delay: 390ms;
+}
+
+/* Twice. */
+@keyframes wl-blink {
+  0%,
+  40%,
+  60%,
+  100% {
+    transform: scaleY(1);
+  }
+  20%,
+  80% {
+    transform: scaleY(0.08);
+  }
+}
+
+@keyframes wl-look {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  42% {
+    transform: translateX(-2.4px);
+  }
+  62%,
+  84% {
+    transform: translateX(2.4px);
+  }
+}
+
+/* Down behind the big box, which is drawn over it, and up again. Flattened, so
+   that none of it shows past the box. */
+@keyframes wl-duck {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  28%,
+  62% {
+    transform: translateY(26px) scaleY(0.78);
+  }
+  86% {
+    transform: translateY(0) scaleY(1.08);
+  }
+}
+
+@keyframes wl-hop {
+  0%,
+  100% {
+    transform: none;
+  }
+  18% {
+    transform: scale(1.1, 0.86);
+  }
+  48% {
+    transform: translateY(-18px) scale(0.95, 1.06);
+  }
+  78% {
+    transform: scale(1.07, 0.92);
+  }
+}
+
+@keyframes wl-wiggle {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  20% {
+    transform: rotate(-10deg);
+  }
+  45% {
+    transform: rotate(8deg);
+  }
+  70% {
+    transform: rotate(-4deg);
+  }
+}
+
+@keyframes wl-box {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(0.55);
+  }
 }
 
 .wl-open {

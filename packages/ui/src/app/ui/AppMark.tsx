@@ -53,17 +53,19 @@ export function AppMark({ size = 64, tile = false, title, className }: AppMarkPr
       </g>
       {/* The frog ends 2.6 short of the big box all round, where the icon files
           paint a stroke in the tile's colour: cut out, it also works with no tile. */}
-      <path
-        className="ws-mark-frog"
-        d="M44.37 47.66V27.4a9.44 9.44 0 0 1 18.88 0v2.5a1.64 1.64 0 0 0 3.28 0v-2.5a9.44 9.44 0 0 1 18.88 0V47.66A8.04 8.04 0 0 0 82.26 47.01H47.53A8.04 8.04 0 0 0 44.37 47.66z"
-      />
-      <g className="ws-mark-eye">
-        <ellipse cx="53.81" cy="28.95" rx="7.04" ry="8.59" />
-        <ellipse cx="75.98" cy="28.95" rx="7.04" ry="8.59" />
-      </g>
-      <g className="ws-mark-pupil">
-        <rect x="49.45" y="27.47" width="8.73" height="3.94" rx="1.97" />
-        <rect x="71.61" y="27.47" width="8.73" height="3.94" rx="1.97" />
+      <g className="ws-mark-head">
+        <path
+          className="ws-mark-frog"
+          d="M44.37 47.66V27.4a9.44 9.44 0 0 1 18.88 0v2.5a1.64 1.64 0 0 0 3.28 0v-2.5a9.44 9.44 0 0 1 18.88 0V47.66A8.04 8.04 0 0 0 82.26 47.01H47.53A8.04 8.04 0 0 0 44.37 47.66z"
+        />
+        <g className="ws-mark-eye">
+          <ellipse cx="53.81" cy="28.95" rx="7.04" ry="8.59" />
+          <ellipse cx="75.98" cy="28.95" rx="7.04" ry="8.59" />
+        </g>
+        <g className="ws-mark-pupil">
+          <rect x="49.45" y="27.47" width="8.73" height="3.94" rx="1.97" />
+          <rect x="71.61" y="27.47" width="8.73" height="3.94" rx="1.97" />
+        </g>
       </g>
       <rect className="ws-mark-big" x="42.09" y="49.61" width="45.61" height="27.19" rx="5.44" />
     </svg>

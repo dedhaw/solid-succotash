@@ -1,6 +1,7 @@
 /**
- * The welcome screen, shown while no repository is open: the app's mark,
- * "Open a repository" and nothing else. Asking (a click, or Mod+O) shows the system's folder
+ * The welcome screen, shown while no repository is open: "Open
+ * a repository" in the middle, the app's mark under it (Logo.tsx) and nothing
+ * else. Asking (a click, or Mod+O) shows the system's folder
  * dialog where there is one (`askForRepository`); elsewhere it turns the
  * prompt into a path field, with the repositories the daemon already knows
  * under it. On a narrow screen what is running comes first (Running.tsx).
@@ -12,10 +13,10 @@ import { formatShortcut, isComposing } from "../../app/commands";
 import { useWorkspace } from "../../app/workspace/store";
 import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
 import { useNarrow } from "../mobile/drawer";
+import { Logo } from "./Logo";
 import { Repositories, Running } from "./Running";
 import "./welcome.css";
 import { useShell } from "../../app/store";
-import { AppMark } from "../../app/ui/AppMark";
 import { LoaderMark } from "../../app/ui/Loader";
 import { focusForTyping } from "../../lib/touch";
 
@@ -63,7 +64,6 @@ export function Welcome() {
   if (!asking) {
     const opener = (
       <section className="wl-welcome" aria-label="Welcome">
-        <AppMark className="wl-mark" />
         <button type="button" className="wl-open" onClick={() => void askForRepository()}>
           <span>Open a repository</span>
           <span className="wl-keys" aria-hidden="true">
@@ -74,6 +74,9 @@ export function Welcome() {
             ))}
           </span>
         </button>
+        <div className="wl-under">
+          <Logo />
+        </div>
       </section>
     );
     if (!narrow) return opener;
@@ -86,7 +89,6 @@ export function Welcome() {
 
   return (
     <section className="wl-welcome" aria-label="Welcome">
-      <AppMark className="wl-mark" />
       <form
         className="wl-form"
         onSubmit={submit}
@@ -116,20 +118,23 @@ export function Welcome() {
           {busy ? "Opening" : "Open"}
         </button>
       </form>
-      {error ? (
-        <p className="wl-error" id={errorId} role="alert">
-          {error}
-        </p>
-      ) : null}
-      {repos.length > 0 ? (
-        <Repositories
-          repos={repos}
-          onPick={(id) => {
-            openRepo(id);
-            setAsking(false);
-          }}
-        />
-      ) : null}
+      <div className="wl-under">
+        {error ? (
+          <p className="wl-error" id={errorId} role="alert">
+            {error}
+          </p>
+        ) : null}
+        {repos.length > 0 ? (
+          <Repositories
+            repos={repos}
+            onPick={(id) => {
+              openRepo(id);
+              setAsking(false);
+            }}
+          />
+        ) : null}
+        <Logo />
+      </div>
     </section>
   );
 }
