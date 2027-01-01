@@ -192,7 +192,7 @@ test.describe("writing", () => {
     await expect(log(page).getByText("Noted: then this")).toBeVisible();
   });
 
-  test("a picture and a file go with the message", async ({ phone }) => {
+  test("pictures are added, taken out, sent and looked at", async ({ phone }) => {
     const { page } = phone;
     await phone.openRepo();
     const picture = Buffer.from(
@@ -319,6 +319,7 @@ test.describe("answering the agent", () => {
     await expectNoSidewaysScroll(page);
     await button(page, "Allow").tap();
     await expect(log(page).getByText("Changed greeting", { exact: true })).toBeVisible();
+    await expect(log(page).getByText("good morning")).toBeVisible();
     expect(readFileSync(join(repo.path, "greeting"), "utf8")).toBe("good morning\n");
   });
 });
