@@ -75,6 +75,13 @@ final class PhoneTests: XCTestCase {
         return try? JSONSerialization.jsonObject(with: result.0 ?? Data())
     }
 
+    /// A file the terminal's command leaves in the repository.
+    private func expectFile(_ name: String, _ words: String) {
+        let file = setting("REPO_PATH") + "/" + name
+        let there = NSPredicate { _, _ in (try? String(contentsOfFile: file, encoding: .utf8)) == words }
+        wait(for: [expectation(for: there, evaluatedWith: nil)], timeout: 20)
+    }
+
     private func send(_ words: String) {
         see(message, "the message box")
         message.tap()
@@ -167,9 +174,29 @@ final class PhoneTests: XCTestCase {
         see(app.keyboards.firstMatch, "the on-screen keyboard")
         // A simulator's programs see the Mac's files: the command leaves one behind.
         input.typeText("echo $((40 + 2))-kettles > seen.txt\n")
-        let file = setting("REPO_PATH") + "/seen.txt"
-        let ran = NSPredicate { _, _ in (try? String(contentsOfFile: file, encoding: .utf8)) == "42-kettles\n" }
-        wait(for: [expectation(for: ran, evaluatedWith: nil)], timeout: 20)
+        expectFile("seen.txt", "42-kettles\n")
+        input.typeText("echo $((20 + 3))-spoons\n")
+        see(text("23-spoons"), "VoiceOver can read what it printed")
+
+        // Backspace has to repeat while it is held: 14 letters in far fewer presses.
+        input.typeText("zzzzzzzzzzzzzz")
+        see(text("zzzzzzzzzzzzzz"), "the letters")
+        app.keyboards.keys["delete"].press(forDuration: 3)
+        input.typeText("echo clean > held.txt\n")
+        expectFile("held.txt", "clean\n")
+
+        UIPasteboard.general.string = "echo pasted > pasted.txt"
+        // iOS puts its own "Paste" above the button, as the text is another app's.
+        // XCUITest does not see it, and looking takes minutes: so, where it is.
+        let paste = app.webViews.buttons["Paste"]
+        let bubble = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(.init(dx: paste.frame.midX - 5, dy: paste.frame.midY - 40))
+        paste.tap()
+        Thread.sleep(forTimeInterval: 1)
+        bubble.tap()
+        see(text("echo pasted"), "what was pasted")
+        input.typeText("\n")
+        expectFile("pasted.txt", "pasted\n")
     }
 
     func test7ALinkOpensInSafari() {
