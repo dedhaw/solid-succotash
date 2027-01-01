@@ -141,7 +141,7 @@ jobs:
   # After a merge, like the app shells: it has to compile the daemon first.
   phone:
     name: iPhone app UI
-    if: true
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
