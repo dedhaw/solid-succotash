@@ -419,6 +419,35 @@ fn label_for(id: &str) -> String {
     format!("{LABEL_PREFIX}{id}")
 }
 
+/// How far left of its place a hidden webview is kept: wider than any window.
+const PARKED: f64 = 100_000.0;
+
+/// Where a tab's webview belongs, and whether it shows there.
+///
+/// A hidden webview is also moved out of the window. WebKit answers AppKit's
+/// "who takes a drag at this point" from the webview's frame alone, hidden or
+/// not, so one left in place takes every file dropped on the part of the app
+/// it used to cover, and the app never hears of the drop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    bounds: Bounds,
+    visible: bool,
+}
+
+impl Place {
+    /// The frame to give the webview. Parked, it keeps its size, so the page
+    /// is not laid out again each time its tab is hidden.
+    fn frame(self) -> Bounds {
+        if self.visible {
+            return self.bounds;
+        }
+        Bounds {
+            x: self.bounds.x - PARKED,
+            ..self.bounds
+        }
+    }
+}
+
 /// `invoke("browser_cmd", { action, args })`. Returns a JSON value or an error
 /// message.
 #[tauri::command]
@@ -433,6 +462,9 @@ pub async fn browser_cmd(
 
 #[cfg(desktop)]
 mod native {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
     use serde_json::{json, Value};
     use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
     use tauri::{
@@ -441,8 +473,29 @@ mod native {
     use url::Url;
 
     use super::{
-        label_for, navigation_allowed, normalize_url, opens_as_tab, Action, Bounds, LABEL_PREFIX,
+        label_for, navigation_allowed, normalize_url, opens_as_tab, Action, Bounds, Place,
+        LABEL_PREFIX,
     };
+
+    /// The place of every open webview, by label. Held while a webview is
+    /// moved, shown or hidden: commands run side by side, and a move that
+    /// comes in after a hide must not put the webview back.
+    fn places() -> MutexGuard<'static, HashMap<String, Place>> {
+        static PLACES: LazyLock<Mutex<HashMap<String, Place>>> = LazyLock::new(Mutex::default);
+        PLACES.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Moves the webview to where `place` has it, and shows or hides it.
+    fn put(webview: &Webview, place: Place) -> Result<(), String> {
+        if !place.visible {
+            webview.hide().map_err(text)?;
+        }
+        webview.set_bounds(rect(place.frame())).map_err(text)?;
+        if place.visible {
+            webview.show().map_err(text)?;
+        }
+        Ok(())
+    }
 
     /// The dev server's URL in a dev build, where Tauri treats it as the app.
     fn dev_url(app: &AppHandle) -> Option<Url> {
@@ -510,15 +563,12 @@ mod native {
         window: &str,
         visible: bool,
     ) -> Result<(), String> {
+        let place = Place { bounds, visible };
         if let Some(existing) = app.get_webview(&label_for(id)) {
             existing.navigate(url).map_err(text)?;
-            existing.set_bounds(rect(bounds)).map_err(text)?;
-            return if visible {
-                existing.show()
-            } else {
-                existing.hide()
-            }
-            .map_err(text);
+            let mut places = places();
+            places.insert(label_for(id), place);
+            return put(&existing, place);
         }
 
         let host = app
@@ -566,17 +616,36 @@ mod native {
                 NewWindowResponse::Deny
             });
 
+        let frame = place.frame();
+        let mut places = places();
         let webview = host
             .add_child(
                 builder,
-                LogicalPosition::new(bounds.x, bounds.y),
-                LogicalSize::new(bounds.width, bounds.height),
+                LogicalPosition::new(frame.x, frame.y),
+                LogicalSize::new(frame.width, frame.height),
             )
             .map_err(text)?;
+        places.insert(label_for(id), place);
         if !visible {
             webview.hide().map_err(text)?;
         }
         Ok(())
+    }
+
+    /// Changes where a tab's webview belongs or whether it shows, and applies it.
+    fn change(app: &AppHandle, id: &str, edit: impl FnOnce(&mut Place)) -> Result<(), String> {
+        let webview = find(app, id)?;
+        let mut places = places();
+        let place = places
+            .get_mut(&label_for(id))
+            .ok_or_else(|| format!("browser: no tab {id:?}"))?;
+        let before = *place;
+        edit(place);
+        let place = *place;
+        if place.visible == before.visible && place.frame() == before.frame() {
+            return Ok(());
+        }
+        put(&webview, place)
     }
 
     pub fn run(app: &AppHandle, action: Action) -> Result<Value, String> {
@@ -617,25 +686,25 @@ mod native {
                 Ok(Value::Null)
             }
             Action::SetBounds { id, bounds } => {
-                find(app, &id)?.set_bounds(rect(bounds)).map_err(text)?;
+                change(app, &id, |place| place.bounds = bounds)?;
                 Ok(Value::Null)
             }
             Action::Show { id, bounds } => {
-                let webview = find(app, &id)?;
-                if let Some(bounds) = bounds {
-                    webview.set_bounds(rect(bounds)).map_err(text)?;
-                }
-                webview.show().map_err(text)?;
+                change(app, &id, |place| {
+                    place.bounds = bounds.unwrap_or(place.bounds);
+                    place.visible = true;
+                })?;
                 Ok(Value::Null)
             }
             Action::Hide { id } => {
-                find(app, &id)?.hide().map_err(text)?;
+                change(app, &id, |place| place.visible = false)?;
                 Ok(Value::Null)
             }
             Action::Close { id } => {
                 if let Some(webview) = app.get_webview(&label_for(&id)) {
                     webview.close().map_err(text)?;
                 }
+                places().remove(&label_for(&id));
                 Ok(Value::Null)
             }
             Action::CloseAll { window } => {
@@ -643,6 +712,7 @@ mod native {
                 for (label, webview) in app.webviews() {
                     if label.starts_with(LABEL_PREFIX) && webview.window().label() == window {
                         webview.close().map_err(text)?;
+                        places().remove(&label);
                         closed += 1;
                     }
                 }
@@ -1103,6 +1173,39 @@ mod tests {
             assert!(Bounds { height: bad, ..ok }.validated().is_err(), "{bad}");
         }
         assert_eq!(ok.validated(), Ok(ok));
+    }
+
+    #[test]
+    fn a_hidden_page_is_out_of_the_window_so_it_takes_no_dropped_file() {
+        let bounds = Bounds {
+            x: 260.0,
+            y: 110.5,
+            width: 1020.0,
+            height: 700.0,
+        };
+        let shown = Place {
+            bounds,
+            visible: true,
+        };
+        assert_eq!(shown.frame(), bounds);
+
+        let hidden = Place {
+            visible: false,
+            ..shown
+        };
+        let parked = hidden.frame();
+        assert!(parked.x + parked.width < 0.0, "{parked:?}");
+        // The same size, or the page is laid out again each time it is hidden.
+        assert_eq!((parked.width, parked.height), (bounds.width, bounds.height));
+        // Also after a move that was on its way when the page was hidden.
+        let moved = Place {
+            bounds: Bounds {
+                x: 9_000.0,
+                ..bounds
+            },
+            ..hidden
+        };
+        assert!(moved.frame().x + bounds.width < 0.0);
     }
 
     #[test]
