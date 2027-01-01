@@ -6,6 +6,7 @@ import { Check } from "lucide-react";
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keepInPane } from "../../app/shell/withinPane";
 import { effortChoices, effortName } from "./effort";
+import { useMenuRoom } from "./menuRoom";
 
 export interface EffortPickProps {
   levels: readonly string[];
@@ -28,6 +29,7 @@ export function EffortPick({ levels, current, inUse, onPick, onDone }: EffortPic
   useLayoutEffect(() => {
     if (open && root.current && menu.current) keepInPane(root.current, menu.current);
   }, [open]);
+  useMenuRoom(menu, open);
 
   useEffect(() => {
     if (!open) return;

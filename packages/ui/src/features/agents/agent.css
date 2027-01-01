@@ -2433,6 +2433,13 @@ label.ag-choice:hover {
   opacity: 1;
 }
 
+/* Without a pointer no row is pointed at: a tap on them would be an accident. */
+@media (hover: none) {
+  .ag-history-act {
+    opacity: 1;
+  }
+}
+
 /* A narrow pane: the title keeps the room, the harness gives way first. */
 .ag-history-what {
   flex: 0 1000 auto;
@@ -3083,6 +3090,123 @@ label.ag-choice:hover {
     width: 44px;
     height: 44px;
     margin: 0 0 0 -8px;
+  }
+
+  /* Dictation is drawn small in a text bar (features/models). */
+  .ag-bar .models-voice-icon {
+    position: relative;
+  }
+
+  .ag-bar .models-voice-icon::after {
+    position: absolute;
+    inset: -8px;
+    content: "";
+  }
+
+  /* Also over the picture beside it. */
+  .ag-pic-x {
+    z-index: 1;
+  }
+
+  .ag-pic-x::after {
+    position: absolute;
+    inset: -14px;
+    content: "";
+  }
+
+  /* Send now and Remove are side by side: each as wide as a finger. */
+  .ag-queued-x,
+  .ag-history-act {
+    width: 44px;
+    height: 44px;
+  }
+
+  .ag-queued-head {
+    gap: 0;
+    padding-right: 0;
+  }
+
+  .ag-choice,
+  .ag-choice-pick {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .ag-choice input[type="radio"],
+  .ag-choice input[type="checkbox"] {
+    margin-top: 0;
+  }
+
+  /* No more than there is between the top of the pane and the keyboard. */
+  .ag-menu-up {
+    max-height: min(420px, 60vh, var(--ag-menu-room, 420px));
+  }
+
+  /* On a line of its own, over Back and Deny. */
+  .ag-approval-deny .ag-approval-reason {
+    flex: 1 0 100%;
+  }
+
+  .ag-slash-usage {
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+
+  /* The lists over the text bar. What a row says goes under its name, and is
+     said in full: there is no pointer to rest on it. */
+  .ag-slash-item {
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 0 8px;
+    min-height: 44px;
+  }
+
+  .ag-slash-name,
+  .ag-slash-label {
+    max-width: calc(100% - 24px);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .ag-slash-what {
+    flex: 1 0 100%;
+    order: 1;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .ag-slash-what:empty {
+    display: none;
+  }
+
+  .ag-history-filter {
+    height: 44px;
+  }
+
+  .ag-history-row {
+    min-height: 44px;
+  }
+
+  /* A chat's title has a line of its own, over what is said about it. */
+  .ag-history-main {
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 2px 8px;
+    min-height: 44px;
+  }
+
+  .ag-history-main .ag-history-title {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  /* A message to go back to has only its time beside it. */
+  .ag-history-main .ag-history-title:first-child {
+    flex: 1;
+  }
+
+  .ag-history-when {
+    min-width: 0;
   }
 
   .shell[data-sidebar="pill"] .ag-root[data-corner="true"] .ag-foot,
