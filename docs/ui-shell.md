@@ -854,7 +854,7 @@ The sidebar owner also owns `app/shell/Sidebar.tsx` + `app/shell/sidebar.css`
 (the morphing box and the two footer buttons) if the box itself must change.
 
 Between the two footer buttons the open tray shows the **version pill**
-(`features/updates/VersionPill.tsx`, `v0.0b`): the Mac app only, and never in
+(`features/updates/VersionPill.tsx`, `v0.0p-a`): the Mac app only, and never in
 the small pill, where it is `inert` and faded out. It opens Settings > Updates.
 See docs/features/updates-ui.md.
 

@@ -8,7 +8,7 @@ import {
   appVersion,
   checkForUpdate,
   installUpdate,
-  isBeta,
+  isPreAlpha,
   UPDATE_PROGRESS_EVENT,
   versionLabel,
   versionName,
@@ -29,11 +29,11 @@ afterEach(() => {
 
 describe("versionLabel", () => {
   it.each([
-    ["0.0.0", "v0.0b"],
-    ["0.0.3", "v0.0b"],
-    ["0.4.12", "v0.4b"],
-    ["0.0.1-rc.1", "v0.0b"],
-    ["v0.0.0", "v0.0b"],
+    ["0.0.0", "v0.0p-a"],
+    ["0.0.3", "v0.0p-a"],
+    ["0.4.12", "v0.4p-a"],
+    ["0.0.1-rc.1", "v0.0p-a"],
+    ["v0.0.0", "v0.0p-a"],
     ["1.0.0", "v1.0"],
     ["1.2.0", "v1.2"],
     ["12.30.4+build.5", "v12.30"],
@@ -47,10 +47,10 @@ describe("versionLabel", () => {
     expect(versionLabel("1")).toBe("1");
   });
 
-  it("calls major version 0 the beta, in the full name too", () => {
-    expect(isBeta("0.9.0")).toBe(true);
-    expect(isBeta("1.0.0")).toBe(false);
-    expect(versionName("0.0.3")).toBe("Workspace 0.0.3 (beta)");
+  it("calls major version 0 the pre-alpha, in the full name too", () => {
+    expect(isPreAlpha("0.9.0")).toBe(true);
+    expect(isPreAlpha("1.0.0")).toBe(false);
+    expect(versionName("0.0.3")).toBe("Workspace 0.0.3 (pre-alpha)");
     expect(versionName("1.2.0")).toBe("Workspace 1.2.0");
   });
 });
