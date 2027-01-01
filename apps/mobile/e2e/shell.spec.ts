@@ -357,7 +357,7 @@ test.describe("tabs", () => {
     await phone.openRepo();
     for (let count = 2; count <= 6; count++) {
       await openDrawer(page);
-      await page.getByRole("button", { name: count % 2 ? "New agent" : "New terminal" }).tap();
+      await page.getByRole("button", { name: count < 4 ? "New terminal" : "New agent" }).tap();
       // Also when a tab of the same kind was in front already.
       await drawerIsClosed(page);
       await expect(tabs(page)).toHaveCount(count);
@@ -387,9 +387,9 @@ test.describe("tabs", () => {
     // Any other from its row in the drawer, which stays for the next.
     await openDrawer(page);
     const terminals = inDrawer(page, "Terminals").getByRole("button", { name: /^Close / });
-    await expect(terminals).toHaveCount(3);
-    await terminals.last().tap();
     await expect(terminals).toHaveCount(2);
+    await terminals.last().tap();
+    await expect(terminals).toHaveCount(1);
     await expect(sidebar(page)).toHaveAttribute("aria-expanded", "true");
   });
 });
