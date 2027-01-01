@@ -7,7 +7,8 @@ Any number can be open, in any panes, side by side.
 
 There is no daemon or core part. The feature is UI
 (`packages/ui/src/features/browser/`) plus one native command
-(`apps/desktop/src-tauri/src/features/browser.rs`).
+(`apps/desktop/src-tauri/src/features/browser.rs`, with the sign-ins in
+`browser/logins.rs` beside it).
 
 | File | What |
 |---|---|
@@ -226,9 +227,27 @@ every call is rejected by the ACL as above. Tauri exempts one internal command
 from the ACL (`plugin:__TAURI_CHANNEL__|fetch`), which only returns data
 already queued for the calling webview's own channels; a remote page has none.
 
-Browser webviews share the app's WebKit data store, so sign-ins persist
-between tabs and launches. Storage is still partitioned by origin: a page
-cannot read the app's `localStorage`.
+Browser webviews share the app's WebKit data store. Storage is still
+partitioned by origin: a page cannot read the app's `localStorage`.
+
+## Staying signed in
+
+WebKit saves only cookies that have an expiry date, and keeps them apart for
+each copy of the app. So on macOS the app also keeps all of them itself
+(`features/browser/logins.rs`, [ADR-026](../adr/026-the-app-keeps-the-browsers-cookies.md)),
+in `~/Library/Application Support/app.workspace.browser/cookies.json`.
+
+- The first `open` puts the saved cookies into WebKit before the page loads.
+- While a page is open, WebKit and the file are brought in step a second after
+  a page has loaded and every 15 seconds. What either side changed since they
+  last agreed goes to the other; if both changed a cookie, this app's wins.
+- So signing in or out in one copy of the app does the same in the other. The
+  copies that share are in `SHARING`; any other build has a file of its own in
+  its data folder.
+- Only cookies are kept. A site that keeps its sign-in in `localStorage` is
+  remembered by WebKit, for each copy apart.
+- To sign out everywhere, quit every copy, then delete that folder and the
+  copies' cookies in `~/Library/HTTPStorages`.
 
 ## Limits
 

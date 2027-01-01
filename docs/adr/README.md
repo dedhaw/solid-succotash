@@ -32,6 +32,7 @@ decided, why, and what enforces it.
 | [023](023-write-access-is-what-guards-main.md) | Write access is what guards main, not a review | Accepted | 2026-12-31 |
 | [024](024-updates-come-signed-from-github-releases.md) | Updates come signed from GitHub Releases, and install on a click | Accepted | 2026-12-31 |
 | [025](025-the-app-installs-a-skill-for-claude-code.md) | The app installs a skill for Claude Code, and nothing rests on it | Proposed | 2026-12-31 |
+| [026](026-the-app-keeps-the-browsers-cookies.md) | The app keeps the browser's cookies in a file of its own | Accepted | 2026-12-31 |
 
 ADRs 001 to 009 were written on 2026-12-31, after the code. They were taken
 from the docs, the code and merged pull requests, and their dates are when the
