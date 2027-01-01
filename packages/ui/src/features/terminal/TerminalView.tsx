@@ -20,10 +20,15 @@ import { focusForTyping, isTouchOnly } from "../../lib/touch";
 import { clearTerminal, terminalSocketUrl } from "./api";
 import { KeyRow } from "./KeyRow";
 import { type ExtraKey, keyBytes, withCtrl } from "./keys";
+import { setShown, wasShown } from "./replay";
 import type { ResizeMessage, ServerMessage } from "./types";
+import { restarts, Unsent } from "./unsent";
 import { Xterm, type XtermHandle } from "./Xterm";
 
 const RECONNECT_MS = 1500;
+/** The replay comes at once. After this long there is none. */
+const SILENT_MS = 1000;
+const NOT_SENT = "What you typed without a connection was not sent";
 
 export interface TerminalViewProps {
   id: string;
@@ -85,6 +90,7 @@ export function TerminalView({
   const [connected, setConnected] = useState<boolean | null>(null);
   const disconnected = useRef(onDisconnect);
   disconnected.current = onDisconnect;
+  const unsent = useRef(new Unsent());
   const isShell = useRef(shell);
   isShell.current = shell;
 
@@ -96,9 +102,11 @@ export function TerminalView({
   }, []);
 
   const sendInput = useCallback((bytes: Uint8Array<ArrayBuffer>) => {
+    if (exited.current) return;
     const current = socket.current;
-    if (!current || current.readyState !== WebSocket.OPEN || exited.current) return;
-    current.send(bytes);
+    // What is already waiting goes first.
+    if (current?.readyState === WebSocket.OPEN && !unsent.current.waiting) current.send(bytes);
+    else if (isTouchOnly()) unsent.current.add(bytes);
   }, []);
 
   // Ctrl of the key row (KeyRow.tsx) goes with whatever is typed next. The ref
@@ -120,7 +128,21 @@ export function TerminalView({
   const onKey = (key: ExtraKey) => {
     const bytes = keyBytes(key, ctrlHeld.current, xterm.current?.applicationCursor() ?? false);
     holdCtrl(false);
-    sendInput(new TextEncoder().encode(bytes));
+    xterm.current?.type(bytes);
+  };
+
+  const [selected, setSelected] = useState(false);
+  const copy = async () => {
+    if (!(await xterm.current?.copy())) toast("Could not copy");
+  };
+  const paste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) xterm.current?.paste(text);
+      else toast("There is no text to paste");
+    } catch {
+      toast("Could not read the clipboard");
+    }
   };
 
   useEffect(() => {
@@ -128,6 +150,8 @@ export function TerminalView({
     let disposed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let limit: ReturnType<typeof setTimeout> | undefined;
+    /** How many restarts of the daemon the last replay told of. */
+    let restarted: number | null = null;
 
     const connect = () => {
       const current = new WebSocket(terminalSocketUrl(id));
@@ -137,6 +161,14 @@ export function TerminalView({
       }, DIAL_LIMIT_MS);
       current.binaryType = "arraybuffer";
       socket.current = current;
+      // The next output is everything the terminal remembers, not news.
+      let replay = true;
+      const sendUnsent = () => {
+        if (!unsent.current.waiting) return;
+        const chunks = unsent.current.take();
+        if (chunks) chunks.forEach(sendInput);
+        else toast(NOT_SENT);
+      };
 
       current.onopen = () => {
         // The daemon is about to replay everything this terminal remembers.
@@ -149,10 +181,29 @@ export function TerminalView({
         // size through `onResize` once the tab is shown.
         const size = xterm.current?.size();
         if (size) sendResize(size.cols, size.rows);
+        // A program that has printed nothing has nothing to replay.
+        setTimeout(() => {
+          if (socket.current === current && replay) sendUnsent();
+        }, SILENT_MS);
       };
       current.onmessage = (message) => {
         if (typeof message.data !== "string") {
-          xterm.current?.write(new Uint8Array(message.data as ArrayBuffer));
+          const output = new Uint8Array(message.data as ArrayBuffer);
+          if (!replay) {
+            xterm.current?.write(output);
+            return;
+          }
+          replay = false;
+          if (wasShown(id)) xterm.current?.replay(output);
+          else xterm.current?.write(output);
+          setShown(id);
+          const before = restarted;
+          restarted = restarts(output);
+          if (before !== null && restarted > before && unsent.current.waiting) {
+            unsent.current.take();
+            toast(NOT_SENT);
+          }
+          sendUnsent();
           return;
         }
         let parsed: Partial<ServerMessage> | null;
@@ -168,6 +219,7 @@ export function TerminalView({
           // We fell too far behind to be sent everything. The next frame is
           // the whole scrollback: start again from it rather than show a gap.
           xterm.current?.reset();
+          replay = true;
         }
       };
       current.onerror = () => current.close();
@@ -295,6 +347,12 @@ export function TerminalView({
       onDragOver={onDragOver}
       onDrop={onDrop}
       onPasteCapture={onPaste}
+      // There is one size for everyone who shows this terminal, and the last to
+      // ask has it. Whoever comes to type here wants it to fit here.
+      onFocus={() => {
+        const size = xterm.current?.size();
+        if (size) sendResize(size.cols, size.rows);
+      }}
     >
       <Xterm
         ref={xterm}
@@ -303,9 +361,17 @@ export function TerminalView({
         onResize={sendResize}
         onLink={openLink}
         onClear={() => clear(id)}
+        onSelect={setSelected}
       />
       {isTouchOnly() ? (
-        <KeyRow ctrl={ctrl} onCtrl={() => holdCtrl(!ctrlHeld.current)} onKey={onKey} />
+        <KeyRow
+          ctrl={ctrl}
+          onCtrl={() => holdCtrl(!ctrlHeld.current)}
+          onKey={onKey}
+          selected={selected}
+          onCopy={() => void copy()}
+          onPaste={() => void paste()}
+        />
       ) : null}
       {connected === false ? (
         <p className="tl-notice" role="status">

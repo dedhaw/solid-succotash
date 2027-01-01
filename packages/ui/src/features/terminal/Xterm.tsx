@@ -9,13 +9,19 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import { isComposing } from "../../app/commands";
 import { pulseSelection } from "../../app/ui/copyPulse";
+import { isTouchOnly } from "../../lib/touch";
 import "@xterm/xterm/css/xterm.css";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
 import { useOptionKey } from "./optionKey";
+import { isAnswer } from "./replay";
+import { followTouchKeyboard } from "./touchKeyboard";
+import { followTouch } from "./touchScreen";
 
 export interface XtermHandle {
   /** Writes output from the process to the screen. */
   write(data: Uint8Array | string): void;
+  /** Writes output that was shown before: what it asks the terminal gets no answer. */
+  replay(data: Uint8Array): void;
   /** Clears the screen and scrollback, ready for a full replay. */
   reset(): void;
   focus(): void;
@@ -24,6 +30,10 @@ export interface XtermHandle {
    * it asked to be, so a path is not run as a command half way through.
    */
   paste(text: string): void;
+  /** Sends keys as if they were typed here. */
+  type(keys: string): void;
+  /** Copies what is selected and lets go of it. False when it could not be copied. */
+  copy(): Promise<boolean>;
   /**
    * Size in character cells, or null until the terminal has been laid out in
    * a visible panel. A terminal that was never shown has no size of its own
@@ -51,6 +61,8 @@ export interface XtermProps {
   onLink?: (url: string) => void;
   /** The user pressed the key that clears the terminal. */
   onClear?: () => void;
+  /** Text was selected, or no longer is. */
+  onSelect?: (selected: boolean) => void;
 }
 
 function token(style: CSSStyleDeclaration, name: string): string | undefined {
@@ -158,23 +170,46 @@ export function keyOverride(
 /** A pane glides to a new size over many frames; the process is told once, when it settles. */
 const REFIT_MS = 80;
 
-export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermProps) {
+export function Xterm({ ref, label, onInput, onResize, onLink, onClear, onSelect }: XtermProps) {
   const container = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   /** True once the terminal has been fitted to a visible container. */
   const fitted = useRef(false);
   const fitNow = useRef<() => void>(() => {});
   // The terminal is created once; it always calls the latest callbacks.
-  const callbacks = useRef({ onInput, onResize, onLink, onClear });
-  callbacks.current = { onInput, onResize, onLink, onClear };
+  const callbacks = useRef({ onInput, onResize, onLink, onClear, onSelect });
+  callbacks.current = { onInput, onResize, onLink, onClear, onSelect };
+  /** How many replays are being drawn. */
+  const replaying = useRef(0);
 
   useImperativeHandle(
     ref,
     () => ({
       write: (data) => terminal.current?.write(data),
-      reset: () => terminal.current?.reset(),
+      replay: (data) => {
+        replaying.current += 1;
+        terminal.current?.write(data, () => {
+          replaying.current -= 1;
+        });
+      },
+      // As output, so it takes its turn: xterm's own reset came before output
+      // still waiting to be drawn, which then showed twice after a replay.
+      reset: () => terminal.current?.write("\x1bc"),
       focus: () => terminal.current?.focus(),
       paste: (text) => terminal.current?.paste(text),
+      type: (keys) => terminal.current?.input(keys),
+      copy: async () => {
+        const term = terminal.current;
+        if (!term?.hasSelection()) return true;
+        try {
+          await navigator.clipboard.writeText(term.getSelection());
+        } catch {
+          return false;
+        }
+        pulseSelection(term.element ?? null);
+        term.clearSelection();
+        return true;
+      },
       size: () => {
         const current = terminal.current;
         return current && fitted.current ? { cols: current.cols, rows: current.rows } : null;
@@ -244,7 +279,11 @@ export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermP
       term.options.macOptionIsMeta = meta;
     });
     const subscriptions = [
-      term.onData((text) => callbacks.current.onInput(encoder.encode(text))),
+      term.onData((text) => {
+        if (replaying.current > 0 && isAnswer(text)) return;
+        callbacks.current.onInput(encoder.encode(text));
+      }),
+      term.onSelectionChange(() => callbacks.current.onSelect?.(term.hasSelection())),
       // Mouse reports and the like: one byte per character, not UTF-8.
       term.onBinary((text) =>
         callbacks.current.onInput(Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff)),
@@ -253,6 +292,10 @@ export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermP
         if (fitted.current) callbacks.current.onResize(cols, rows);
       }),
     ];
+
+    const touch = isTouchOnly()
+      ? [followTouchKeyboard(term, element), followTouch(term, element)]
+      : [];
 
     // A panel hidden with the `hidden` attribute (the pop-out's inner tabs)
     // gives the container no size. Fitting then would shrink the terminal to
@@ -335,9 +378,11 @@ export function Xterm({ ref, label, onInput, onResize, onLink, onClear }: XtermP
       scheme?.removeEventListener("change", retheme);
       observer?.disconnect();
       unwatchOption();
+      for (const stop of touch) stop();
       for (const subscription of subscriptions) subscription.dispose();
       terminal.current = null;
       fitted.current = false;
+      replaying.current = 0;
       term.dispose();
     };
   }, []);

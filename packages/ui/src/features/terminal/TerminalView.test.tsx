@@ -28,9 +28,12 @@ vi.mock("./Xterm", () => ({
           xterm.calls.push(
             `write:${typeof data === "string" ? data : new TextDecoder().decode(data)}`,
           ),
+        replay: (data) => xterm.calls.push(`replay:${new TextDecoder().decode(data)}`),
         reset: () => xterm.calls.push("reset"),
         focus: () => xterm.calls.push("focus"),
         paste: (text) => xterm.calls.push(`paste:${text}`),
+        type: (keys) => xterm.props?.onInput(new TextEncoder().encode(keys)),
+        copy: async () => xterm.calls.push("copy") > 0,
         applicationCursor: () => xterm.applicationCursor,
         fit: () => xterm.calls.push("fit"),
         size: () => xterm.size,
@@ -117,6 +120,7 @@ function socket(index = 0): FakeSocket {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   FakeSocket.instances = [];
   xterm.calls = [];
   xterm.props = null;
@@ -238,7 +242,7 @@ describe("TerminalView", () => {
       "reset",
       "write:line 1\r\nline 2\r\n",
       "reset",
-      "write:line 9\r\nline 10\r\n",
+      "replay:line 9\r\nline 10\r\n",
     ]);
 
     // Still the same connection, still taking input.
@@ -300,7 +304,7 @@ describe("TerminalView", () => {
     socket(1).output("before");
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     // The replay replaces what was on screen rather than repeating it.
-    expect(xterm.calls).toEqual(["reset", "write:before", "reset", "write:before"]);
+    expect(xterm.calls).toEqual(["reset", "write:before", "reset", "replay:before"]);
   });
 
   it("does not dial a daemon that is away, and goes at once when it is back", () => {
