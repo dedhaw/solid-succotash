@@ -155,7 +155,8 @@ export class Daemon {
 
   async remove(): Promise<void> {
     await this.down();
-    rmSync(this.work, { recursive: true, force: true });
+    // A shell that was just ended may still be writing its history.
+    rmSync(this.work, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 
   /** Calls the daemon's API as another client would. */

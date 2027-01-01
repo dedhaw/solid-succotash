@@ -1,8 +1,9 @@
 /**
- * The keys a phone's keyboard lacks, in a row under the terminal. Only on a
- * touch screen (TerminalView.tsx).
+ * The keys a phone's keyboard lacks, in a row under the terminal, and Paste,
+ * which is Copy while text is selected. Only on a touch screen
+ * (TerminalView.tsx).
  */
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ClipboardPaste, Copy } from "lucide-react";
 import type { MouseEvent } from "react";
 import type { ExtraKey } from "./keys";
 
@@ -18,12 +19,16 @@ interface KeyRowProps {
   ctrl: boolean;
   onCtrl: () => void;
   onKey: (key: ExtraKey) => void;
+  /** Text is selected: it can be copied. */
+  selected: boolean;
+  onCopy: () => void;
+  onPaste: () => void;
 }
 
 /** The terminal keeps the focus, and with it the on-screen keyboard. */
 const keepFocus = (event: MouseEvent) => event.preventDefault();
 
-export function KeyRow({ ctrl, onCtrl, onKey }: KeyRowProps) {
+export function KeyRow({ ctrl, onCtrl, onKey, selected, onCopy, onPaste }: KeyRowProps) {
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: only keeps a tap on the buttons from moving the focus
     <div className="tl-keys" onMouseDown={keepFocus}>
@@ -41,6 +46,15 @@ export function KeyRow({ ctrl, onCtrl, onKey }: KeyRowProps) {
           <Icon size={16} aria-hidden="true" />
         </button>
       ))}
+      {selected ? (
+        <button type="button" aria-label="Copy" data-lit onClick={onCopy}>
+          <Copy size={16} aria-hidden="true" />
+        </button>
+      ) : (
+        <button type="button" aria-label="Paste" onClick={onPaste}>
+          <ClipboardPaste size={16} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }

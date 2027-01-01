@@ -219,9 +219,8 @@
 .tl-keys {
   display: flex;
   flex: none;
-  gap: 2px;
-  /* Out to the edges the terminal's padding leaves. */
-  margin: 4px 0 4px -14px;
+  /* Out to the pane's edges, past the terminal's padding: a finger needs 44px for each. */
+  margin: 4px -4px 4px -18px;
 }
 
 .tl-keys button {
@@ -242,9 +241,21 @@
   background: var(--bg-hover);
 }
 
+.tl-keys button[data-lit] {
+  color: var(--text);
+}
+
 .tl-keys button[aria-pressed="true"] {
   background: var(--accent);
   color: var(--accent-contrast);
+}
+
+/* The finger is the terminal's: touchScreen.ts scrolls and selects. */
+@media (hover: none) and (pointer: coarse) {
+  .tl-xterm {
+    touch-action: none;
+    -webkit-touch-callout: none;
+  }
 }
 
 /* Files are being dragged over the terminal: dropping them types their paths. */
@@ -295,6 +306,22 @@
 .tl-ended {
   height: 38px;
   padding: 0 6px 0 12px;
+}
+
+/* Clear of the key row. */
+.tl-keys ~ .tl-notice {
+  bottom: 60px;
+}
+
+/* On a phone the note would lie over the key row and what was printed last:
+   it goes below them. */
+.tl-tab:has(.tl-keys) > .tl-ended {
+  position: static;
+  flex: none;
+  justify-content: space-between;
+  height: auto;
+  min-height: 48px;
+  margin: 0 8px 8px;
 }
 
 .tl-ended[data-failed="true"] .tl-ended-text {
