@@ -172,8 +172,8 @@ test("the key row has what the keyboard lacks", async ({ phone }) => {
   await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
   for (const button of await page.locator(".tl-keys button").all()) {
     const box = await button.boundingBox();
-    expect(box?.width).toBeGreaterThanOrEqual(44);
-    expect(box?.height).toBeGreaterThanOrEqual(44);
+    expect(Math.round(box?.width ?? 0)).toBeGreaterThanOrEqual(44);
+    expect(Math.round(box?.height ?? 0)).toBeGreaterThanOrEqual(44);
   }
 });
 

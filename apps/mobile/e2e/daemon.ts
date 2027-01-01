@@ -116,6 +116,8 @@ export class Daemon {
       HOME: join(this.work, "home"),
       // Not sh: on Linux that is dash, which has no line editor.
       SHELL: "/bin/bash",
+      // Nor should macOS say that bash is not the default any more.
+      BASH_SILENCE_DEPRECATION_WARNING: "1",
       ENV: "",
       PATH: `${join(this.work, "bin")}${delimiter}${process.env.PATH ?? ""}`,
       WORKSPACE_TOKEN: this.token,

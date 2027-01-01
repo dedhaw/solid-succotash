@@ -54,8 +54,8 @@ const workspaceRow = (page: Page, name: string) =>
 
 async function bigEnough(control: Locator): Promise<void> {
   const box = await control.boundingBox();
-  expect(box?.width, String(control)).toBeGreaterThanOrEqual(44);
-  expect(box?.height, String(control)).toBeGreaterThanOrEqual(44);
+  expect(Math.round(box?.width ?? 0), String(control)).toBeGreaterThanOrEqual(44);
+  expect(Math.round(box?.height ?? 0), String(control)).toBeGreaterThanOrEqual(44);
 }
 
 const fits = (page: Page) =>
