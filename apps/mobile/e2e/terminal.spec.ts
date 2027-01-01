@@ -286,7 +286,8 @@ test("a tap on an address asks for it", async ({ phone }) => {
   const { page } = phone;
   const rows = await openTerminal(phone);
   await run(page, "clear; echo see http://localhost:5173/docs now");
-  await expect(rows.locator("> div").first()).toContainText("see http");
+  // Not the command, which has the same words and is there until the screen is cleared.
+  await expect(rows.locator("> div").first()).toHaveText(/^see http/);
   const asked = page.evaluate(
     () =>
       new Promise<string>((done) => {

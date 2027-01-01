@@ -42,6 +42,41 @@ export class Phone {
   }
 }
 
+declare global {
+  interface Window {
+    typed?: string[];
+  }
+}
+
+/**
+ * Text put in the message box right after the screen changed was gone, about
+ * once in 700 times, and nobody could say where it went. A test that fails has
+ * this attached: whether the page was given the text, and what the app kept.
+ */
+function recordTyping(): void {
+  const typed: string[] = [];
+  window.typed = typed;
+  const note = (what: string) => typed.push(`${performance.now().toFixed(1)} ${what}`);
+  for (const type of ["focusin", "focusout", "input"])
+    document.addEventListener(
+      type,
+      ({ target }) => {
+        if (target instanceof HTMLTextAreaElement)
+          note(`${type} ${target.className} ${JSON.stringify(target.value)}`);
+      },
+      true,
+    );
+  const { setItem, removeItem } = Storage.prototype;
+  Storage.prototype.setItem = function (key, value) {
+    if (key === "agents.drafts") note(`kept ${value}`);
+    setItem.call(this, key, value);
+  };
+  Storage.prototype.removeItem = function (key) {
+    if (key === "agents.drafts") note("kept nothing");
+    removeItem.call(this, key);
+  };
+}
+
 export const test = base.extend<{ phone: Phone; daemon: Daemon }>({
   // One for each test: what another left running would show on the start screen.
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixture's names from the pattern.
@@ -53,6 +88,11 @@ export const test = base.extend<{ phone: Phone; daemon: Daemon }>({
   phone: async ({ page, daemon }, use) => {
     const phone = new Phone(page, daemon);
     await phone.pair();
+    await page.addInitScript(recordTyping);
     await use(phone);
+    const info = test.info();
+    if (info.status === info.expectedStatus) return;
+    const typed = await page.evaluate(() => window.typed?.join("\n")).catch(() => undefined);
+    if (typed) await info.attach("typing", { body: typed, contentType: "text/plain" });
   },
 });

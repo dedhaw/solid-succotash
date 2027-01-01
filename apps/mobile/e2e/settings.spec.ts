@@ -46,14 +46,23 @@ test("Chats: a choice is kept, and deleting asks first", async ({ phone }) => {
   await expect(question).toBeHidden();
   await expect(unused).toHaveValue("0");
 
-  await settings(page).getByLabel("Keep the Mac awake while agents work").tap();
-  await expect(settings(page).getByText(/the Mac (may sleep|is being kept awake)/)).toBeVisible();
+  // Only a daemon on a Mac can keep its machine awake, and the setting is only there then.
+  const awake = settings(page).getByLabel("Keep the Mac awake while agents work");
+  const state = settings(page).getByText(/the Mac (may sleep|is being kept awake)/);
+  const mac = process.platform === "darwin";
+  await expect(awake).toHaveCount(mac ? 1 : 0);
+  if (mac) {
+    await awake.tap();
+    await expect(state).toBeVisible();
+  }
   await page.reload();
   await open(page, "Chats");
   await expect(idle).toHaveValue("3600");
-  await expect(settings(page).getByLabel("Keep the Mac awake while agents work")).toBeChecked();
-  await settings(page).getByLabel("Keep the Mac awake while agents work").tap();
-  await expect(settings(page).getByText(/the Mac (may sleep|is being kept awake)/)).toBeHidden();
+  if (mac) {
+    await expect(awake).toBeChecked();
+    await awake.tap();
+    await expect(state).toBeHidden();
+  }
 });
 
 test("Notifications: switches are kept, and a test arrives", async ({ phone }) => {

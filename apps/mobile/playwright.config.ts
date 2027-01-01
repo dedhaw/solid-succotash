@@ -12,7 +12,8 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 4,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: 0,
+  // One that passes the second time is listed as flaky, not hidden.
+  retries: process.env.CI ? 1 : 0,
   timeout: 30_000,
   expect: { timeout: 7_500 },
   reporter: [["list"], ["html", { open: "never" }]],

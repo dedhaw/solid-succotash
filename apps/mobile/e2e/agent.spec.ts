@@ -532,7 +532,7 @@ test.describe("the transcript", () => {
     await button(page, "Copy message").tap();
     await expect(button(page, "Copy message").getByRole("status")).toHaveText("Copied");
     await box(page).focus();
-    await page.keyboard.press("Meta+V");
+    await page.keyboard.press("ControlOrMeta+V");
     await expect(box(page)).toHaveValue("copy me");
   });
 

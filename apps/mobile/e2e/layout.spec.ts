@@ -21,16 +21,17 @@ async function openSettings(page: Page): Promise<void> {
 async function still(page: Page): Promise<void> {
   await expect
     .poll(() =>
-      page.evaluate(
-        () =>
-          document
-            .getAnimations()
-            .filter(
-              (one) =>
-                one.playState === "running" &&
-                one.effect?.getComputedTiming().iterations !== Number.POSITIVE_INFINITY,
-            ).length,
-      ),
+      page.evaluate(async () => {
+        // What the last tap moves has started moving by then.
+        for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+        return document
+          .getAnimations()
+          .filter(
+            (one) =>
+              one.playState === "running" &&
+              one.effect?.getComputedTiming().iterations !== Number.POSITIVE_INFINITY,
+          ).length;
+      }),
     )
     .toBe(0);
 }
