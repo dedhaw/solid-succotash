@@ -3103,6 +3103,16 @@ label.ag-choice:hover {
     content: "";
   }
 
+  .ag-toggle {
+    position: relative;
+  }
+
+  .ag-toggle::after {
+    position: absolute;
+    inset: -12px;
+    content: "";
+  }
+
   /* Also over the picture beside it. */
   .ag-pic-x {
     z-index: 1;

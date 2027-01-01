@@ -319,6 +319,9 @@ test.describe("answering the agent", () => {
     await expectNoSidewaysScroll(page);
     await button(page, "Allow").tap();
     await expect(log(page).getByText("Changed greeting", { exact: true })).toBeVisible();
+    const arrow = button(page, "Changes to greeting");
+    await expectFingerSized(arrow);
+    await arrow.tap();
     await expect(log(page).getByText("good morning")).toBeVisible();
     expect(readFileSync(join(repo.path, "greeting"), "utf8")).toBe("good morning\n");
   });
