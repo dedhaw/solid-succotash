@@ -69,7 +69,7 @@ export interface WorkspaceWorktree {
   /** The repository's main worktree. */
   main: boolean;
   status: WorkspaceStatus;
-  /** Provider id of the newest agent session here, or null when there is none. */
+  /** Provider id of the newest agent here that is not history (`runsOf`), or null when there is none. */
   harness: string | null;
   /** When the agent here began the work it is on, while it works or waits; otherwise null. */
   since: number | null;
@@ -106,7 +106,7 @@ export interface Workspace {
   path: string;
   /** Its worktrees, in the order they joined it: the first is the one it was made with. A draft has none. */
   worktrees: WorkspaceWorktree[];
-  /** Provider id of the newest agent session in it, or null when there is none. */
+  /** Provider id of the newest agent in it that is not history (`runsOf`), or null when there is none. */
   harness: string | null;
   /** The most pressing of its worktrees' statuses: needs, then working, then done, then idle. */
   status: WorkspaceStatus;
@@ -935,10 +935,30 @@ function openerOf(path: string): string | null {
   return openers.find((made) => samePath(made.path, path))?.provider ?? null;
 }
 
-/** Every agent the daemon reported in a workspace, newest first. */
-function runsOf(workspace: WorkspacePlace): Run[] {
+/** What the agent tabs of a workspace's stage show: ids of chats and terminal agents. */
+function shownIn(workspaceId: string): ReadonlySet<string> {
+  const state = useWorkspace.getState();
+  const stage = state.workspaceId === workspaceId ? state : state.parked[workspaceId];
+  const refs = new Set<string>();
+  for (const tab of stage ? tabsOf(stage) : []) {
+    if (tab.kind === "agent" && tab.ref !== undefined) refs.add(tab.ref);
+  }
+  return refs;
+}
+
+/**
+ * The agents a workspace's row speaks of, newest first. The daemon keeps every
+ * chat there ever was, so one that is through counts only while a tab of the
+ * workspace shows it (`shown`) or nobody has looked at it: otherwise it is
+ * history, and the row would say "done" of an agent that is long gone.
+ * Without `shown` (a draft, which has only its own chats) all of them count.
+ */
+function runsOf(workspace: WorkspacePlace, shown?: ReadonlySet<string>): Run[] {
   const here = agentsOf(workspace, { chats, sessions });
-  const terminal = here.sessions.map(
+  const running = here.sessions.filter(
+    (session) => !shown || session.status === "running" || shown.has(session.id),
+  );
+  const terminal = running.map(
     (session): Run => ({
       provider: session.provider,
       started: session.started_at_ms,
@@ -946,7 +966,12 @@ function runsOf(workspace: WorkspacePlace): Run[] {
       since: session.report?.at_ms ?? session.started_at_ms,
     }),
   );
-  return [...terminal, ...here.chats.map(chatRun)].sort((a, b) => b.started - a.started);
+  const talking = here.chats.flatMap((chat): Run[] => {
+    const run = chatRun(chat);
+    const busy = run.status === "working" || run.status === "needs";
+    return !shown || busy || run.unseen || shown.has(chat.id) ? [run] : [];
+  });
+  return [...terminal, ...talking].sort((a, b) => b.started - a.started);
 }
 
 function chatRun(session: ChatSession): Run {
@@ -995,8 +1020,8 @@ function branchOf(worktree: RepoWorktrees["worktrees"][number]): string {
 /** How pressing a status is, for a workspace's dot: the most pressing of its worktrees' wins. */
 const STATUS_RANK: Record<WorkspaceStatus, number> = { idle: 0, done: 1, working: 2, needs: 3 };
 
-function worktreeOf(worktree: Worktree): WorkspaceWorktree {
-  const shown = summary(runsOf({ path: worktree.path }));
+function worktreeOf(worktree: Worktree, inTabs: ReadonlySet<string>): WorkspaceWorktree {
+  const shown = summary(runsOf({ path: worktree.path }, inTabs));
   return {
     path: worktree.path,
     branch: branchOf(worktree),
@@ -1013,7 +1038,8 @@ function worktreeOf(worktree: Worktree): WorkspaceWorktree {
 function workspacesOf(entry: RepoWorktrees): Workspace[] {
   return groupsOf(entry)
     .flatMap((group): Workspace[] => {
-      const worktrees = group.worktrees.map(worktreeOf);
+      const inTabs = shownIn(group.id);
+      const worktrees = group.worktrees.map((worktree) => worktreeOf(worktree, inTabs));
       const first = worktrees[0];
       if (!first) return [];
       const path = currentIn(group);
@@ -2633,6 +2659,11 @@ useWorkspace.subscribe((state, previous) => {
       trayTab: state.trayTab,
     };
   });
+});
+
+// A finished agent is part of a workspace for as long as a tab there shows it (`runsOf`).
+useWorkspace.subscribe((state, previous) => {
+  if (state.panes !== previous.panes || state.parked !== previous.parked) refreshWorkspaces();
 });
 
 useShell.subscribe((shell, previous) => {

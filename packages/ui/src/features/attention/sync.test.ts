@@ -100,7 +100,7 @@ describe("attention sync", () => {
     expect(useAttention.getState().loaded).toBe(true);
     expect(attentionItems(useAttention.getState().chats)).toHaveLength(1);
 
-    report([chatSession({ status: "done" })]);
+    report([chatSession({ status: "done", unseen: true })]);
     expect(statusOf("/code/app-login")).toBe("done");
 
     report([]);
