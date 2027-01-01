@@ -19,6 +19,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use url::{Host, Url};
 
+#[cfg(target_os = "macos")]
+mod logins;
+
 /// Every browser webview label starts with this, so a tab id can never address
 /// the app's own webviews.
 const LABEL_PREFIX: &str = "browser-";
@@ -440,6 +443,8 @@ mod native {
     };
     use url::Url;
 
+    #[cfg(target_os = "macos")]
+    use super::logins;
     use super::{
         label_for, navigation_allowed, normalize_url, opens_as_tab, Action, Bounds, LABEL_PREFIX,
     };
@@ -549,6 +554,10 @@ mod native {
             .on_navigation(move |target| navigation_allowed(target, dev.as_ref()))
             .on_page_load(move |_, payload| {
                 let loading = matches!(payload.event(), PageLoadEvent::Started);
+                #[cfg(target_os = "macos")]
+                if !loading {
+                    logins::page_loaded();
+                }
                 on_load(
                     "browser:page",
                     json!({ "url": payload.url().as_str(), "loading": loading }),
@@ -594,6 +603,9 @@ mod native {
             } => {
                 let url = normalize_url(&url, dev_url(app).as_ref())?;
                 let shown = url.to_string();
+                // Or the page would load signed out.
+                #[cfg(target_os = "macos")]
+                logins::restore(app);
                 open(app, &id, url, bounds, &window, visible)?;
                 Ok(json!({ "id": id, "url": shown }))
             }

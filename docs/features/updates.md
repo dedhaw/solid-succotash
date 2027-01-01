@@ -221,7 +221,8 @@ Then use Settings > Updates, or add `WORKSPACE_UPDATE_ON_LAUNCH=install`. The
 log is `~/Library/Application Support/app.workspace.desktop/logs/workspace.log`.
 
 A build with another identifier keeps its data apart from the real app's, and
-both can be open at once:
+both can be open at once (the one below does share the browser's sign-ins:
+[Browser](browser.md), "Staying signed in"):
 
     echo '{"identifier":"app.workspace.desktop.updatetest"}' > /tmp/id.json
     RELEASE_ALLOW_DIRTY=1 RELEASE_OUT=/tmp/out RELEASE_TAURI_ARGS="--config /tmp/id.json" scripts/release.sh
