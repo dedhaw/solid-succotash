@@ -7,6 +7,7 @@ import "./app/shell.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
+import { watchCopies } from "./app/ui/copyPulse";
 import { daemonReady } from "./lib/daemon";
 import { guardStrayDrops } from "./lib/drops";
 // Last, so its narrow-screen rules win over the regions'.
@@ -19,6 +20,7 @@ const mount = root;
 
 // In every window: a file dropped where nothing takes files must not replace the app.
 guardStrayDrops();
+watchCopies();
 
 // Find out which daemon to talk to before anything renders, so no panel's
 // first request can go to the wrong one. Pop-out windows (`?view=`) load this

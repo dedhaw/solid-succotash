@@ -201,12 +201,6 @@ const Row = memo(function Row({
       return (
         <div className={rowClass("ag-say", fresh)} title={whenText(item.at_ms)}>
           <Markdown text={item.text} streaming={item.streaming} root={root} />
-          {item.streaming ? null : (
-            // Under the text, and seen only when the message is pointed at.
-            <div className="ag-say-actions">
-              <CopyButton text={item.text} what="message" />
-            </div>
-          )}
         </div>
       );
     case "permission":

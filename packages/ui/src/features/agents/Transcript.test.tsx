@@ -269,22 +269,17 @@ describe("Transcript", () => {
     expect(isLong("a".repeat(1401))).toBe(true);
   });
 
-  it("copies a message: the reader's as written, the agent's as its markdown", async () => {
+  it("copies a message of the reader's as written, and has no button on an answer", async () => {
     const keys = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     const items: ChatItem[] = [
       { id: "u1", at_ms: 0, type: "user", text: "Fix  it" },
       { id: "a1", at_ms: 0, type: "assistant", text: "**Done** in `a.ts`", streaming: false },
-      say("a2", "Still wri"),
     ];
     render(<Transcript {...props} items={items} onAnswer={() => {}} />);
-    // Nothing to copy from a message that is still being written.
-    const buttons = screen.getAllByRole("button", { name: "Copy message" });
-    expect(buttons).toHaveLength(2);
-    await keys.click(buttons[0] as HTMLElement);
-    await keys.click(buttons[1] as HTMLElement);
-    expect(writeText.mock.calls).toEqual([["Fix  it"], ["**Done** in `a.ts`"]]);
+    await keys.click(screen.getByRole("button", { name: "Copy message" }));
+    expect(writeText.mock.calls).toEqual([["Fix  it"]]);
   });
 
   describe("away from the end", () => {

@@ -1,0 +1,73 @@
+/* Over the selected text when it is copied (copyPulse.ts). */
+.copy-pulse {
+  --copy-pulse-band: color-mix(in srgb, var(--accent) 55%, transparent);
+  position: fixed;
+  z-index: 70;
+  pointer-events: none;
+  /* Around the shape's own outline: a clipped element cannot have a shadow. */
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 45%, transparent));
+  animation: copy-pulse-swell var(--copy-pulse-ms) var(--ease-in-out) both;
+}
+
+.copy-pulse-shape {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.copy-pulse-light {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 30%, var(--copy-pulse-band) 50%, transparent 70%);
+  animation: copy-pulse-sweep var(--copy-pulse-ms) var(--ease-in-out) both;
+}
+
+/* The accent is dark here, and a dark band is a shadow, not a light. */
+@media (prefers-color-scheme: light) {
+  .copy-pulse {
+    --copy-pulse-band: color-mix(in srgb, var(--bg) 80%, transparent);
+  }
+}
+
+@keyframes copy-pulse-swell {
+  0% {
+    opacity: 0;
+    transform: scale(1);
+  }
+
+  35% {
+    opacity: 1;
+    transform: scale(var(--copy-pulse-scale));
+  }
+
+  70% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
+@keyframes copy-pulse-sweep {
+  from {
+    transform: translateX(-75%);
+  }
+
+  to {
+    transform: translateX(75%);
+  }
+}
+
+/* Nothing moves: the tint alone, for as long as the pulse is there. */
+@media (prefers-reduced-motion: reduce) {
+  .copy-pulse {
+    animation: none;
+  }
+
+  .copy-pulse-light {
+    display: none;
+  }
+}

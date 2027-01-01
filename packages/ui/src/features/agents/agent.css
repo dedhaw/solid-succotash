@@ -227,16 +227,19 @@
 /* Under the bubble, at its right end. A short message has only the two
    buttons there: they lie in the gap before the next row, which is as tall as
    they are (22px), so the next row is not over them. A long one has "Show
-   more" too, and the line takes its own room. */
+   more" too, and the line takes its own room. The line is as wide as the
+   bubble and touches it, so the buttons stay on the way to them. */
 .ag-user-foot {
   position: absolute;
   top: 100%;
   right: 0;
+  left: 0;
   z-index: 1;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 2px;
-  margin-top: 2px;
+  padding-top: 2px;
 }
 
 .ag-user-foot:has(.ag-user-more) {
@@ -272,13 +275,8 @@
   overflow-wrap: anywhere;
 }
 
-/* The gap after an answer has room for its Copy (22px): in the usual 14px the
-   button lay under the next row, which took its presses. */
-.ag-say + .ag-msg {
-  margin-top: 24px;
-}
-
-/* The same after a sent message, for the line under its bubble (2px + 22px). */
+/* The gap after a sent message has room for the line under its bubble (2px +
+   22px): in the usual 14px the next row lay over it and took its presses. */
 .ag-user-box + .ag-msg {
   margin-top: 26px;
 }
@@ -287,43 +285,8 @@
   margin-top: 14px;
 }
 
-/* Copy for the whole message: just under its text, in the gap before the
-   next row, and seen only while the message is pointed at. */
-.ag-say-actions {
-  position: absolute;
-  top: 100%;
-  left: -8px;
-  z-index: 1;
-  display: flex;
-  margin: 0;
-  border-radius: 6px;
-  background: var(--ag-ring);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--fast) ease;
-}
-
-.ag-say-actions:focus-within,
-.ag-say-actions:has([data-said]) {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.ag-say:hover > .ag-say-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* No pointer to hover with (a phone): the buttons are always there, in the flow. */
 @media (hover: none) {
-  .ag-say-actions {
-    position: static;
-    margin-top: 4px;
-    background: none;
-    opacity: 1;
-    pointer-events: auto;
-  }
-
   .ag-user-foot {
     position: static;
   }
