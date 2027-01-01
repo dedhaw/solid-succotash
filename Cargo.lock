@@ -5796,6 +5796,10 @@ dependencies = [
 name = "workspace-mobile"
 version = "0.0.0"
 dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
+ "objc2-ui-kit",
  "security-framework",
  "serde",
  "serde_json",

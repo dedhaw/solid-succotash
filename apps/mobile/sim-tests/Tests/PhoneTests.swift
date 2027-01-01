@@ -172,7 +172,21 @@ final class PhoneTests: XCTestCase {
         wait(for: [expectation(for: ran, evaluatedWith: nil)], timeout: 20)
     }
 
-    func test7TurnsOnItsSide() {
+    func test7ALinkOpensInSafari() {
+        app.activate()
+        app.webViews.buttons["Sidebar"].tap()
+        let chat = app.webViews.buttons.containing(NSPredicate(format: "label CONTAINS 'hello from the phone'")).firstMatch
+        see(chat, "the agent in the drawer")
+        chat.tap()
+        send("see \(daemon)/health")
+        let link = app.webViews.links.containing(NSPredicate(format: "label CONTAINS '/health'")).firstMatch
+        see(link, "the link in the answer")
+        link.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20), "Safari opens it")
+    }
+
+    func test8TurnsOnItsSide() {
         app.activate()
         XCUIDevice.shared.orientation = .landscapeLeft
         let sidebar = app.webViews.buttons["Sidebar"]

@@ -84,6 +84,15 @@ export class Daemon {
         { mode: 0o755 },
       );
     }
+    // Nor the machine's own VPN: the daemon asks its peers whether they run Workspace.
+    for (const tool of ["tailscale", "zerotier-cli", "netbird"]) {
+      const fake = join(ROOT, "tests/bdd/fakes/vpn.sh");
+      writeFileSync(
+        join(daemon.work, "bin", tool),
+        `#!/bin/sh\nexec /bin/sh "${fake}" ${tool} "$@"\n`,
+        { mode: 0o755 },
+      );
+    }
     daemon.port = await freePort();
     daemon.url = `http://127.0.0.1:${daemon.port}`;
     await daemon.up();

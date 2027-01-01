@@ -69,6 +69,8 @@ pub use camera::plugin;
 
 #[cfg(target_os = "ios")]
 mod camera {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use serde::Deserialize;
     use serde_json::json;
     use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
@@ -80,7 +82,12 @@ mod camera {
 
     tauri::ios_plugin_binding!(init_plugin_barcode_scanner);
 
-    struct Camera(PluginHandle<Wry>);
+    struct Camera {
+        plugin: PluginHandle<Wry>,
+        /// Set by `cancel`, for a scan that is not under way yet: the person is
+        /// still being asked about the camera.
+        cancelled: AtomicBool,
+    }
 
     #[derive(Deserialize)]
     struct Permission {
@@ -97,16 +104,19 @@ mod camera {
     pub fn plugin() -> TauriPlugin<Wry> {
         Builder::new("scan")
             .setup(|app, api| {
-                app.manage(Camera(
-                    api.register_ios_plugin(init_plugin_barcode_scanner)?,
-                ));
+                app.manage(Camera {
+                    plugin: api.register_ios_plugin(init_plugin_barcode_scanner)?,
+                    cancelled: AtomicBool::new(false),
+                });
                 Ok(())
             })
             .build()
     }
 
     pub async fn scan(app: &AppHandle) -> Result<String, Failure> {
-        let camera = &app.state::<Camera>().0;
+        let state = app.state::<Camera>();
+        let camera = &state.plugin;
+        state.cancelled.store(false, Ordering::SeqCst);
         // Asks the first time, and answers at once after that.
         let allowed = camera
             .run_mobile_plugin_async::<Permission>("requestPermissions", json!({}))
@@ -114,6 +124,10 @@ mod camera {
             .map_err(|_| Failure::Unavailable)?;
         if allowed.camera != "granted" {
             return Err(Failure::Denied);
+        }
+        // Else the camera would run with nothing on the screen that says so.
+        if state.cancelled.load(Ordering::SeqCst) {
+            return Err(Failure::Cancelled);
         }
         let options = json!({ "formats": ["QR_CODE"], "windowed": true });
         match camera
@@ -130,8 +144,10 @@ mod camera {
     }
 
     pub async fn cancel(app: &AppHandle) {
-        let camera = &app.state::<Camera>().0;
-        let _ = camera
+        let state = app.state::<Camera>();
+        state.cancelled.store(true, Ordering::SeqCst);
+        let _ = state
+            .plugin
             .run_mobile_plugin_async::<serde_json::Value>("cancel", json!({}))
             .await;
     }

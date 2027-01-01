@@ -5,6 +5,7 @@
 import type { Locator, Page } from "@playwright/test";
 import type { Daemon } from "./daemon";
 import { expect, type Phone, test } from "./fixtures";
+import { Native } from "./native";
 
 const sidebar = (page: Page) => page.getByRole("button", { name: "Sidebar", exact: true });
 const inDrawer = (page: Page, section: string) => page.getByRole("region", { name: section });
@@ -197,7 +198,19 @@ test.describe("what is offered", () => {
     await expect(inDrawer(page, "Browsers")).toHaveCount(0);
   });
 
-  test("where no page can be opened, as in the iPhone app, a link is copied", async ({ phone }) => {
+  test("in the iPhone app a link opens in Safari", async ({ phone }) => {
+    const { page } = phone;
+    const native = new Native(page);
+    await native.install();
+    await phone.openRepo();
+    await message(page).fill("see https://example.com/tea");
+    await page.getByRole("button", { name: "Send" }).tap();
+    await page.getByRole("link", { name: "https://example.com/tea" }).tap();
+    await expect.poll(() => native.safari).toEqual(["https://example.com/tea"]);
+    await expect(page.getByText(/^Link copied/)).toHaveCount(0);
+  });
+
+  test("where no page can be opened a link is copied", async ({ phone }) => {
     const { page } = phone;
     await page.addInitScript(() => {
       window.open = () => null;

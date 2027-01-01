@@ -18,6 +18,8 @@ export class Native {
   keychain: Record<string, string> = {};
   /** The Keychain answers every call with an error. */
   locked = false;
+  /** The web addresses that were opened in Safari. */
+  readonly safari: string[] = [];
   private opened: string | null = null;
   private scanning: ((end: Scan) => void) | null = null;
 
@@ -103,7 +105,10 @@ export class Native {
   }
 
   private async answer(command: string, given: Record<string, unknown>): Promise<unknown> {
-    const { action, args } = given as { action?: string; args?: { tokens?: unknown } };
+    const { action, args } = given as {
+      action?: string;
+      args?: { tokens?: unknown; url?: string };
+    };
     switch (`${command} ${action ?? ""}`.trim()) {
       case "daemon_info":
         throw "this build has no embedded daemon";
@@ -114,6 +119,10 @@ export class Native {
         this.opened = null;
         return link;
       }
+      case "links_cmd open_web":
+        if (!/^https?:/.test(args?.url ?? "")) throw "links: not a web address";
+        this.safari.push(args?.url ?? "");
+        return null;
       case "secrets_cmd load":
         if (this.locked) throw "secrets: the Keychain answered -25308";
         return this.keychain;

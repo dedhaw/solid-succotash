@@ -5,6 +5,7 @@
  */
 import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
+import { isTauri } from "../../lib/daemon";
 import { isOffered } from "../offered";
 
 export function openLink(url: string): void {
@@ -18,10 +19,20 @@ export function openLink(url: string): void {
 }
 
 /**
- * In the system's browser. The iPhone app's web view cannot open one: there
- * the address is copied, to be pasted into Safari.
+ * In the system's browser. The iPhone app's web view cannot open one: its
+ * shell does (`links_cmd` in `apps/mobile/src-tauri/src/features/links.rs`).
+ * Where neither works the address is copied.
  */
 async function openOutside(url: string): Promise<void> {
+  if (isTauri()) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("links_cmd", { action: "open_web", args: { url } });
+      return;
+    } catch {
+      // The Mac app has no such command, and not every link is a web address.
+    }
+  }
   // Not "noopener": with it the answer is null whether or not a page opened.
   const opened = window.open(url, "_blank");
   if (opened) {
