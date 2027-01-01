@@ -180,10 +180,8 @@ describe("a workspace of several worktrees", () => {
   });
 
   it("takes the most pressing status of its worktrees, each keeping its own", () => {
-    workspace().syncDaemon(null, [
-      session("/code/app-auth", "finished", 5),
-      session("/code/app-swarm", "running", 3),
-    ]);
+    workspace().syncDaemon(null, [session("/code/app-swarm", "running", 3)]);
+    workspace().syncChats([chat("/code/app-auth", "done", { unseen: true })]);
     expect(group()).toMatchObject({ status: "working", since: 3, harness: "claude" });
     expect(group()?.worktrees.map((wt) => wt.status)).toEqual(["done", "working"]);
 

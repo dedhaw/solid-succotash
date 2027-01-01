@@ -670,6 +670,65 @@ describe("an agent whose workspace goes away", () => {
   });
 });
 
+describe("an agent that is through", () => {
+  const finished = (overrides: Parameters<typeof chatSession>[0] = {}) =>
+    chatSession({ id: "c1", worktree: "/code/app", status: "done", running: false, ...overrides });
+  const closeAgentTabs = () => {
+    for (const pane of store().panes)
+      for (const tab of pane.tabs)
+        if (tab.kind === "agent") store().closeTab(pane.id, tab.id, true);
+  };
+
+  it("is not said of main once it left for its own worktree and only a browser is there", () => {
+    store().openTab("browser", { ref: "https://github.com" });
+    // Main's history: chats whose tabs were closed long ago.
+    const history = [finished({ id: "old1" }), finished({ id: "old2", status: "failed" })];
+    const agent = finished({ status: "working", running: true });
+    store().syncChats([...history, agent]);
+    expect(row("/code/app")).toMatchObject({ status: "working", harness: "codex" });
+
+    store().syncDaemon([WITH_CART, SITE], null);
+    store().agentMoved("chat", "c1", "/code/app-cart");
+    expect(row("/code/app")).toMatchObject({ status: "idle", harness: null, since: null });
+    expect(row("/code/app-cart")).toMatchObject({ status: "working", harness: "codex" });
+  });
+
+  it("counts while a tab of its workspace shows it, and goes with the tab", () => {
+    store().syncChats([finished()]);
+    expect(row("/code/app")).toMatchObject({ status: "idle", harness: null });
+    store().openTab("agent", { fresh: true, ref: "c1" });
+    expect(row("/code/app")).toMatchObject({ status: "done", harness: "codex" });
+    // The tab is parked, not closed.
+    store().selectWorkspace("/code/app-login");
+    expect(row("/code/app")?.status).toBe("done");
+    store().selectWorkspace("/code/app");
+    closeAgentTabs();
+    expect(row("/code/app")).toMatchObject({ status: "idle", harness: null });
+  });
+
+  it("is not counted for a tab in another workspace", () => {
+    store().syncChats([finished()]);
+    store().selectWorkspace("/code/app-login");
+    store().openTab("agent", { fresh: true, ref: "c1" });
+    expect(statuses()).toEqual({ "/code/app": "idle", "/code/app-login": "idle" });
+  });
+
+  it("counts without a tab until somebody has looked at it", () => {
+    store().syncChats([finished({ unseen: true })]);
+    expect(row("/code/app")).toMatchObject({ status: "done", unseen: true });
+    store().syncChats([finished()]);
+    expect(row("/code/app")).toMatchObject({ status: "idle", unseen: false });
+  });
+
+  it("counts in a terminal only while its program runs", () => {
+    const report = { state: "done" as const, question: false, message: null, at_ms: 9 };
+    store().syncDaemon(null, [{ ...terminal("/code/app"), report }]);
+    expect(row("/code/app")).toMatchObject({ status: "done", harness: "claude" });
+    store().syncDaemon(null, [{ ...terminal("/code/app"), status: "finished", exit_code: 0 }]);
+    expect(row("/code/app")).toMatchObject({ status: "idle", harness: null });
+  });
+});
+
 describe("what the daemon's lists say of an agent", () => {
   it("names its home for an event that only names where it started", () => {
     store().syncChats([chatSession({ worktree: "/code/app", home: "/code/app-login" })]);
@@ -688,7 +747,7 @@ describe("what the daemon's lists say of an agent", () => {
   });
 
   it("shows a status it does not know, from a newer daemon, as idle", () => {
-    store().syncChats([chatSession({ status: "dreaming" as never })]);
+    store().syncChats([chatSession({ status: "dreaming" as never, unseen: true })]);
     expect(row("/code/app-login")).toMatchObject({ status: "idle", harness: "codex" });
   });
 });
