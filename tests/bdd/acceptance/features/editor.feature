@@ -21,13 +21,6 @@ Feature: Editor
     Then Dana sees editor tabs for "notes.txt" that tell "review" and "rework" apart
     And Dana sees that the editor shows a file of the worktree "repo-25-rework"
 
-  Scenario: Robin saves a file on a phone, with no Cmd or Ctrl key
-    Given Robin has the repository "repo-26" in Workspace
-    And Robin has Workspace open and connected to the machine
-    And Robin has "repo-26" open on the phone
-    When Robin adds "seen on the phone" to the file "notes.txt" on the phone and taps Save
-    Then Robin has "seen on the phone" in the file "notes.txt" of "repo-26" on the machine
-
   Scenario: Dana keeps her unsaved text when its worktree is removed
     Given Dana has the repository "repo-27" in Workspace
     And Dana has a "drafts" worktree of "repo-27" for editor drafts

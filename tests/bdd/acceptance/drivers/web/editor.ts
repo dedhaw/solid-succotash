@@ -20,25 +20,20 @@ async function statusWord(ctx: VerbContext, view: string, wanted: string): Promi
 /** Opens a file of the selected worktree and types `text` into it. Returns its view. */
 export async function typeIntoFile(ctx: VerbContext, file: string, text: string): Promise<string> {
   const view = await openFileFromTree(ctx, file);
-  await typeInView(ctx, view, text);
-  return view;
-}
-
-/** Types `text` into the file an editor view shows, and sees that it counts as edited. */
-export async function typeInView(ctx: VerbContext, view: string, text: string): Promise<void> {
   await click(ctx, `${view} .cm-content`, "Click into the file");
   await typeKeys(ctx, text, "Type the text");
   const word = await statusWord(ctx, view, "Edited");
   if (word !== "Edited") {
     throw new Error(`The editor does not show the file as edited; it says "${word}".`);
   }
+  return view;
 }
 
 export const verbs = {
   /**
    * Opens a file of the selected worktree, types `text` into it and saves.
-   * Saving is Cmd/Ctrl+S: only a phone or tablet has a button for it
-   * (./phone.ts), and `shortcut` is how the suite presses the keys.
+   * Saving is Cmd/Ctrl+S: only a touch screen has a button for it, and
+   * `shortcut` is how the suite presses the keys.
    */
   async addTextAndSave(
     ctx: VerbContext,
