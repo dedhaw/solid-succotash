@@ -69,6 +69,15 @@ On a touch device the keyboard opens when you tap a field, not because a tab
 came to the front or an approval was answered: call `focusForTyping` from
 `lib/touch.ts` instead of `focus()` for a field the person did not tap.
 
+In an agent's chat on a touch device, Return in the message box is a new line,
+as an on-screen keyboard has no Shift+Return; the button sends. (With a keyboard
+attached, Command+Return sends.) While the agent works and something is typed,
+a **Queue message** button stands beside Stop. On a narrow screen the model and
+effort menus end below the top bar however high the keyboard is
+(`features/agents/menuRoom.ts`), and the lists over the message box say all of
+each row on a second line. The lists of earlier chats and messages open without
+the keyboard, and their Rename and Delete always show.
+
 For other features: the shell element carries `data-drawer="open" | "closed"`
 on narrow screens and no such attribute on desktop; the sidebar is `#sidebar`.
 Style your own panel for small screens with the same media query in your own

@@ -2576,7 +2576,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   at all) can unbind it, not a request that failed while the daemon was
   still starting after the app was reopened.
 - **Empty chat**: only the 44px "Ask anything" text bar. Enter sends,
-  Shift+Enter is a new line, and the bar grows with its text (to 160px). The
+  Shift+Enter is a new line (on a phone: [Mobile](mobile.md#layout-on-small-screens)), and the bar grows with its text (to 160px). The
   first message is `POST /chats` with the prompt; later ones `POST
   /messages`. While a turn runs the send button is Stop (`/interrupt`), and
   so is Escape in the text bar and the command `agents.stop` ("Stop agent");
