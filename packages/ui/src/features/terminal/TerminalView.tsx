@@ -265,7 +265,7 @@ export function TerminalView({
       socket.current = null;
       current?.close();
     };
-  }, [id, sendResize]);
+  }, [id, sendResize, sendInput]);
 
   useEffect(() => {
     if (!active) return;

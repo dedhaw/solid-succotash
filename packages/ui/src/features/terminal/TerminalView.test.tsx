@@ -180,6 +180,44 @@ describe("the key row", () => {
     expect(sent()).toEqual(["\x1bOA", "\x1b"]);
   });
 
+  it("keeps what is typed without a connection, in order, for a minute", () => {
+    vi.useFakeTimers();
+    touch();
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    socket().accept();
+    socket().output("$ ");
+    /** The connection drops, "ls" and Return are typed, and it is back after `ms`. */
+    const typeThrough = (next: number, ms: number) => {
+      socket(next - 1).drop();
+      type("ls");
+      type("\r");
+      act(() => vi.advanceTimersByTime(ms));
+      socket(next).accept();
+      type("after");
+      socket(next).output("$ ");
+      return socket(next)
+        .sent.filter((data) => typeof data !== "string")
+        .map((data) => new TextDecoder().decode(data as Uint8Array));
+    };
+    expect(typeThrough(1, 2000)).toEqual(["ls", "\r", "after"]);
+    useOverlays.setState({ toasts: [] });
+    expect(typeThrough(2, 61_000)).toEqual([]);
+    expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
+      "What you typed without a connection was not sent",
+    ]);
+  });
+
+  it("does not wait for a replay of a program that has printed nothing", () => {
+    vi.useFakeTimers();
+    touch();
+    render(<TerminalView id="t1" title="cat" active={false} />);
+    type("a");
+    socket().accept();
+    act(() => vi.advanceTimersByTime(1000));
+    type("b");
+    expect(sent()).toEqual(["a", "b"]);
+  });
+
   it("leaves the focus in the terminal, so the keyboard stays", () => {
     touch();
     render(<TerminalView id="t1" title="zsh" active={false} />);
@@ -188,6 +226,14 @@ describe("the key row", () => {
 });
 
 describe("TerminalView", () => {
+  it("keeps nothing typed without a connection where there is a real keyboard", () => {
+    render(<TerminalView id="t1" title="zsh" active={false} />);
+    act(() => xterm.props?.onInput(new TextEncoder().encode("ls\r")));
+    socket().accept();
+    socket().output("$ ");
+    expect(socket().sent.filter((data) => typeof data !== "string")).toEqual([]);
+  });
+
   it("attaches to its terminal with the token and replays what the daemon sends", () => {
     render(<TerminalView id="t 1" title="zsh" active={false} />);
     expect(screen.getByLabelText("Terminal: zsh")).toBeInTheDocument();
