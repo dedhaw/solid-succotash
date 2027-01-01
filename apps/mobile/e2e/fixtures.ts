@@ -32,6 +32,14 @@ export class Phone {
     await this.page.getByRole("button", { name: repo.name }).first().tap();
     return repo;
   }
+
+  /** Starts a chat with the stand-in agent, as another device would. */
+  chat(repo: Repo, prompt: string): Promise<{ id: string }> {
+    return this.daemon.api("/api/agents/chats", {
+      method: "POST",
+      body: { provider: "claude", worktree: repo.path, prompt },
+    });
+  }
 }
 
 export const test = base.extend<{ phone: Phone }, { daemon: Daemon }>({

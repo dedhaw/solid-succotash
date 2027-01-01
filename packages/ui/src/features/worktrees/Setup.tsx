@@ -79,6 +79,8 @@ export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }
             placeholder={".env*\nnode_modules/"}
             aria-describedby={hintId}
             autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
           />
           <p className="wt-hint" id={hintId}>
@@ -125,6 +127,8 @@ export function SetupForm({ repo, onClose }: { repo: Repo; onClose: () => void }
             placeholder={setup.script ? "The repository's own, below" : "npm ci"}
             aria-describedby={commandHintId}
             autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
           />
           <p className="wt-hint" id={commandHintId}>
