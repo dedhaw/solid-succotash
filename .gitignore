@@ -6,6 +6,8 @@ target/
 node_modules
 dist/
 coverage/
+playwright-report/
+test-results/
 *.tsbuildinfo
 
 # Tauri generated mobile projects

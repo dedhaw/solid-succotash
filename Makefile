@@ -74,6 +74,12 @@ test-mobile: build-web ## Lint and test the iPhone app's shell, built for this c
 	cargo clippy -p workspace-mobile --all-targets -- -D warnings
 	cargo test -p workspace-mobile
 
+.PHONY: test-phone
+test-phone: ## Run the iPhone app's UI tests in WebKit, against a real daemon (ARGS="agent.spec.ts")
+	cargo build -p workspace-daemon
+	npm run build -w @workspace/mobile
+	npm run test:e2e -w @workspace/mobile -- $(ARGS)
+
 lint: ## Lint Rust and TypeScript
 	cargo clippy --all-targets -- -D warnings
 	npm run lint
