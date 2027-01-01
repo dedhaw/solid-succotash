@@ -51,10 +51,20 @@ In that layout:
   go to it first, or use its row in the drawer.
 - There is no Environment tray, and no button for it.
 - Settings covers everything below the top bar, which says "Settings", with its
-  sections in a scrolling row that ends before the close button.
+  sections in a scrolling row that ends before the close button. Sections about
+  a keyboard or about windows (Keyboard shortcuts, Windows, Terminal's Option
+  key) are not listed on a touch device: `available: notOnTouch` from
+  `lib/touch.ts`. A problem a section reports is scrolled into view
+  (`app/alertsInView.ts`).
+- Notifications and other messages come in under the top bar, clear of the
+  message box, an agent's Allow and Deny, and a terminal's keys. On the start
+  screen, and while the bell's list is open, they come in at the bottom.
 - Buttons, selects and text inputs are at least 44px tall; inputs use 16px text
-  so that what you type is easy to read.
+  so that what you type is easy to read. A box is ticked by its whole line.
+- A field for a path, an address or a name has `spellCheck={false}`, and with it
+  `autoCapitalize="off"` and `autoCorrect="off"`.
 - Safe-area insets (notch, home indicator) are padded on every edge.
+- Light mode has a darker `--text-faint` and `--warn` here, for 4.5 to 1.
 - The layout ends where the on-screen keyboard begins, so the message box, the
   end of a terminal and the top bar stay in view. iOS only lays the keyboard
   over the page; `features/mobile/keyboard.ts` measures what it covers and sets
@@ -331,6 +341,12 @@ Verified on a Mac:
   close, bottom tabs, full-screen settings, 44px targets, no horizontal
   overflow; and at desktop sizes the same geometry as before (260px sidebar,
   38px top bar, 84px left padding, no drawer attribute).
+- In WebKit with a phone's screen and touch, against a real daemon:
+  `apps/mobile/e2e`. `layout.spec.ts` runs the checks of `audit.ts` (44px,
+  16px fields, names, contrast, sideways scrolling, covered controls) over the
+  main screens, upright and on its side, small and large, light and dark; and
+  with made-up safe-area insets that no control is under the island or the home
+  indicator.
 - The shell's Rust tests, compiled for the Mac: `make test-mobile`.
 - The `make` / `just` mobile targets print their help when Xcode, the Android
   SDK, or the generated project is missing.

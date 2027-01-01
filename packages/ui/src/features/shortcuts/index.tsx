@@ -1,3 +1,4 @@
+import { notOnTouch } from "../../lib/touch";
 import type { FeatureModule } from "../types";
 import { ShortcutsPanel } from "./Panel";
 import "./shortcuts.css";
@@ -11,6 +12,7 @@ const feature: FeatureModule = {
   area: "settings",
   order: 70,
   keywords: ["keys", "keybindings", "key bindings", "keymap", "hotkeys"],
+  available: notOnTouch,
   Panel: ShortcutsPanel,
 };
 

@@ -237,6 +237,8 @@ function NewWorktreeForm({
         onChange={(event) => setBranch(event.target.value)}
         placeholder="feature/name"
         autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
         spellCheck={false}
         ref={branchInput}
       />
@@ -247,6 +249,8 @@ function NewWorktreeForm({
         onChange={(event) => setPath(event.target.value)}
         placeholder={`Next to ${repo.name}`}
         autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
         spellCheck={false}
       />
       <p className="wt-hint">
@@ -746,6 +750,8 @@ function AddRepoForm({
           onChange={(event) => setPath(event.target.value)}
           placeholder="/path/to/repository or ~/…"
           autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
           spellCheck={false}
           ref={input}
         />

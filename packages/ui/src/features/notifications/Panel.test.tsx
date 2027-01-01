@@ -292,6 +292,16 @@ describe("permission", () => {
     expect(screen.queryByText("Allowed on this device.")).not.toBeInTheDocument();
   });
 
+  it("says nothing of Terminal in a development build on an iPhone", async () => {
+    mocks.isTauri.mockReturnValue(true);
+    mocks.isPermissionGranted.mockResolvedValue(true);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 27_3 like Mac OS X)",
+    );
+    render(<Panel />);
+    expect(await screen.findByText("Allowed on this device.")).toBeInTheDocument();
+  });
+
   it("trusts the answer in a released build on macOS", async () => {
     vi.stubEnv("DEV", false);
     mocks.isTauri.mockReturnValue(true);

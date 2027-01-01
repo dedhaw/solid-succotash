@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { type Command, useCommands } from "../../app/commands";
 import { isTauri } from "../../lib/daemon";
+import { isTouchOnly } from "../../lib/touch";
 import type { FeatureDef } from "../types";
 import { closeAllWindows, closeThisWindow, newWorkspaceWindow, popOut } from "./api";
 
@@ -70,6 +71,7 @@ export function WindowsCommands() {
       run: () => closeThisWindow(),
     },
   ];
-  useCommands(commands);
+  // A phone has one window.
+  useCommands(isTouchOnly() ? [] : commands);
   return null;
 }

@@ -197,6 +197,9 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
         value={draft.name}
         onChange={(event) => set({ name: event.target.value })}
         placeholder="whisper.cpp"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
         required
       />
 
@@ -218,6 +221,8 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
             value={draft.program}
             onChange={(event) => set({ program: event.target.value })}
             placeholder="whisper-cli"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
             required
           />
@@ -228,6 +233,8 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
               value={draft.args}
               onChange={(event) => set({ args: event.target.value })}
               rows={8}
+              autoCapitalize="off"
+              autoCorrect="off"
               spellCheck={false}
               aria-describedby={`${id}-args-help`}
             />
@@ -264,6 +271,8 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
               value={draft.baseUrl}
               onChange={(event) => set({ baseUrl: event.target.value })}
               placeholder="http://127.0.0.1:8000/v1"
+              autoCapitalize="off"
+              autoCorrect="off"
               spellCheck={false}
               required
               aria-describedby={`${id}-url-help`}
@@ -279,6 +288,8 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
             value={draft.model}
             onChange={(event) => set({ model: event.target.value })}
             placeholder="Systran/faster-whisper-small"
+            autoCapitalize="off"
+            autoCorrect="off"
             spellCheck={false}
             required
           />
@@ -289,6 +300,8 @@ function BackendForm({ initial, editing, saving, error, onSave, onCancel }: Back
               value={draft.apiKeyEnv}
               onChange={(event) => set({ apiKeyEnv: event.target.value })}
               placeholder="LOCALAI_API_KEY"
+              autoCapitalize="off"
+              autoCorrect="off"
               spellCheck={false}
               autoComplete="off"
               aria-describedby={`${id}-key-help`}

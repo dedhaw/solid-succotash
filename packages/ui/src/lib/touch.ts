@@ -31,3 +31,16 @@ export function useTouchOnly(): boolean {
 export function focusForTyping(field: { focus(options?: FocusOptions): void } | null | undefined) {
   if (!isTouchOnly()) field?.focus({ preventScroll: true });
 }
+
+/**
+ * For `FeatureDef.available`: a section of Settings about a keyboard or about
+ * windows, which a phone or tablet does not have.
+ */
+export const notOnTouch = {
+  get: () => !isTouchOnly(),
+  subscribe: (changed: () => void): (() => void) => {
+    const query = typeof window.matchMedia === "function" ? window.matchMedia(TOUCH_QUERY) : null;
+    query?.addEventListener?.("change", changed);
+    return () => query?.removeEventListener?.("change", changed);
+  },
+};

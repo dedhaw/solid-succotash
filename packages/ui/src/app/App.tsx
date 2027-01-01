@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { DrawerScrim, useDrawer } from "../features/mobile/drawer";
 import { findFeature, features as registry, useFeaturesIn } from "../features/registry";
 import { Welcome } from "../features/welcome/Welcome";
+import { useAlertsInView } from "./alertsInView";
 import { CommandLayer, isComposing } from "./commands";
 import { useDaemonConnection } from "./connection";
 import { topCover, useCover, useCovered } from "./covers";
@@ -58,6 +59,8 @@ function SettingsView() {
     if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
     strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
   }, [settings]);
+  const body = useRef<HTMLDivElement>(null);
+  useAlertsInView(body, open);
   if (settings === null) return null;
   // A section that does not exist here (see `FeatureDef.available`) is the first one.
   const current = panels.find((feature) => feature.id === settings) ?? panels[0];
@@ -77,7 +80,7 @@ function SettingsView() {
           </button>
         ))}
       </nav>
-      <div className="settings-body">
+      <div className="settings-body" ref={body}>
         <button type="button" className="icon-button settings-close" onClick={closeSettings}>
           <X size={16} aria-hidden="true" />
           <span className="sr-only">Close settings</span>
