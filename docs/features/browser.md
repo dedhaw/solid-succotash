@@ -124,6 +124,11 @@ floats above it, a plain rectangle. So each view (`BrowserView.tsx`):
   `.ov-scrim`, `.palette`, `[role=menu|dialog|alertdialog|listbox|tooltip]`,
   `[popover]`), and `document.elementFromPoint` at a 5 × 5 grid of points for
   everything else. The page comes back when the overlay goes;
+  The native side also moves a hidden webview out of the window (`Place` in
+  `browser.rs`), at the same size. WebKit decides who takes a drag from a
+  webview's frame alone, hidden or not: left in place, it took every file
+  dropped on the part of the app it used to cover, such as a screenshot
+  dropped on an agent's text bar with a browser tab open behind it;
 - closes its webview when the tab closes. The first view to appear in a
   window also closes every `browser-*` webview left in it, so reloading the
   UI leaves no orphan floating over the app;
@@ -161,9 +166,9 @@ extra fields are errors.
 | `navigate` | `{ id, url }` | `{ id, url }` |
 | `back`, `forward` | `{ id }` | `null`. Runs `history.back()` / `history.forward()` in the page; the webview API has no history calls. |
 | `reload` | `{ id }` | `null` |
-| `set_bounds` | `{ id, bounds }` | `null` |
+| `set_bounds` | `{ id, bounds }` | `null`. Of a hidden webview: remembered for when it shows. |
 | `show` | `{ id, bounds? }` | `null` |
-| `hide` | `{ id }` | `null` |
+| `hide` | `{ id }` | `null`. Also moves it out of the window. |
 | `close` | `{ id }` | `null`, also when the tab is already gone |
 | `close_all` | `{ window? }` | `{ closed }` |
 | `state` | `{ id }` | `{ id, url }`, the page's current URL |
