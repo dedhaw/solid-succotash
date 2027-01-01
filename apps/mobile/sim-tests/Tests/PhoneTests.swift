@@ -187,9 +187,10 @@ final class PhoneTests: XCTestCase {
 
         UIPasteboard.general.string = "echo pasted > pasted.txt"
         // iOS puts its own "Paste" above the button, as the text is another app's.
-        // XCUITest does not see it, and looking takes minutes: so, where it is.
+        // The page waits for the answer, and XCUITest for the page: so the tap goes
+        // to where it is, and through the home screen's process.
         let paste = app.webViews.buttons["Paste"]
-        let bubble = app.coordinate(withNormalizedOffset: .zero)
+        let bubble = springboard.coordinate(withNormalizedOffset: .zero)
             .withOffset(.init(dx: paste.frame.midX - 5, dy: paste.frame.midY - 40))
         paste.tap()
         Thread.sleep(forTimeInterval: 1)

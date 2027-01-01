@@ -19,7 +19,7 @@ the daemon finds one anyway.
     make test-phone ARGS="agent.spec.ts"     # one file
     npx playwright show-report apps/mobile/playwright-report
 
-Each worker has a daemon of its own. A test gets `phone`: a page that is paired
+Each test has a daemon of its own. It gets `phone`: a page that is paired
 with it, `phone.openRepo()` and the daemon itself, to act as another device
 (`daemon.api`) or as a machine that goes away (`daemon.down()`, `daemon.up()`).
 `E2E_UI_PORT` (1630) is the port the UI is served on.

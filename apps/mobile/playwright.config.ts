@@ -9,7 +9,6 @@ const port = Number(process.env.E2E_UI_PORT ?? 1630);
 export default defineConfig({
   testDir: "./e2e",
   globalSetup: "./e2e/setup.ts",
-  // Each worker has a daemon of its own (e2e/fixtures.ts).
   workers: process.env.CI ? 2 : 4,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

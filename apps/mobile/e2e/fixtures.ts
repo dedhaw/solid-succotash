@@ -8,7 +8,7 @@ interface Repo {
   name: string;
 }
 
-/** The app on a phone that is paired with the worker's daemon. */
+/** The app on a phone that is paired with the test's daemon. */
 export class Phone {
   constructor(
     readonly page: Page,
@@ -42,16 +42,14 @@ export class Phone {
   }
 }
 
-export const test = base.extend<{ phone: Phone }, { daemon: Daemon }>({
-  daemon: [
-    // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixture's names from the pattern.
-    async ({}, use) => {
-      const daemon = await Daemon.start();
-      await use(daemon);
-      await daemon.remove();
-    },
-    { scope: "worker" },
-  ],
+export const test = base.extend<{ phone: Phone; daemon: Daemon }>({
+  // One for each test: what another left running would show on the start screen.
+  // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixture's names from the pattern.
+  daemon: async ({}, use) => {
+    const daemon = await Daemon.start();
+    await use(daemon);
+    await daemon.remove();
+  },
   phone: async ({ page, daemon }, use) => {
     const phone = new Phone(page, daemon);
     await phone.pair();
