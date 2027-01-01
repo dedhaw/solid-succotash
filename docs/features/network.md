@@ -140,6 +140,9 @@ next launch, and leaves `localStorage` once that worked. If the Keychain cannot
 be written, the app works until it is closed and then asks for the token again.
 [ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md) says why.
 
+In the phone app every machine you connect to is saved here, also from the
+connect screen and by pairing.
+
 A token is not sent to any daemon other than the one it belongs to. "Forget"
 removes a saved machine from that device, and its token when nothing else on
 the device uses it. To revoke access for every device, restart `workspaced`

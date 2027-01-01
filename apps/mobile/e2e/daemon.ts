@@ -162,9 +162,9 @@ export class Daemon {
   }
 
   /** A git repository with one commit. Not known to the daemon yet. */
-  makeRepo(): { path: string; name: string } {
+  makeRepo(kind = "kettle"): { path: string; name: string } {
     this.repos += 1;
-    const name = `kettle-${this.repos}`;
+    const name = `${kind}-${this.repos}`;
     const path = join(this.work, "repos", name);
     mkdirSync(path, { recursive: true });
     writeFileSync(join(path, "README.md"), `# ${name}\n`);

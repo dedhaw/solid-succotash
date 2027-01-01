@@ -56,6 +56,12 @@ export function saveMachine(machine: SavedMachine): SavedMachine[] {
   return machines;
 }
 
+/** Keeps a machine the app connects to, under the name it has or else its host's. */
+export function rememberMachine(url: string, token: string): SavedMachine[] {
+  const name = loadMachines().find((saved) => saved.url === url)?.name ?? hostLabel(url);
+  return saveMachine({ name, url, token });
+}
+
 export function forgetMachine(url: string): SavedMachine[] {
   const machines = store(loadMachines().filter((saved) => saved.url !== url));
   recordsChanged();
@@ -94,13 +100,26 @@ export function hostLabel(url: string): string {
 
 export type CheckResult = { ok: true; version: string | null } | { ok: false; message: string };
 
-async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
+/** The time is for the whole answer: one can also stop halfway. */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+): Promise<{ ok: boolean; status: number; text: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return { ok: response.ok, status: response.status, text: await response.text() };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function readHealth(text: string): { name?: unknown; version?: unknown } | null {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
 }
 
@@ -112,9 +131,7 @@ export async function checkMachine(url: string, token: string): Promise<CheckRes
   let version: string | null = null;
   try {
     const response = await fetchWithTimeout(`${url}/health`);
-    const health = response.ok
-      ? ((await response.json().catch(() => null)) as { name?: unknown; version?: unknown } | null)
-      : null;
+    const health = response.ok ? readHealth(response.text) : null;
     if (health?.name !== "workspaced") {
       return { ok: false, message: `Something answered at ${url}, but it is not Workspace.` };
     }

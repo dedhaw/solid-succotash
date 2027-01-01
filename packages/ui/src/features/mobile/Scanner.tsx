@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { isTauri } from "../../lib/daemon";
-import { openPairLink } from "./PairScreen";
-
-/** On a phone or tablet in the app. A Mac's web view has no touch points. */
-const canScan = (): boolean => isTauri() && navigator.maxTouchPoints > 0;
+import { isPhoneApp } from "./connect";
+import { openPairLink, setScanStop } from "./PairScreen";
 
 /** Mirrors `Failure` in `apps/mobile/src-tauri/src/features/scan.rs`. */
 const MESSAGES: Record<string, string | null> = {
@@ -39,13 +36,18 @@ export function ScanButton() {
     };
   }, [cancel]);
 
-  if (!canScan()) return null;
+  if (!isPhoneApp()) return null;
 
   const scan = async () => {
     if (running.current) return;
     running.current = true;
     setMessage(null);
     setScanning(true);
+    setScanStop(() => {
+      // Gone from the screen at once, so that the question gets the focus.
+      cancel();
+      setScanning(false);
+    });
     let said: string | null = null;
     try {
       const link = await command("scan");
@@ -58,6 +60,7 @@ export function ScanButton() {
       said = known === undefined ? (MESSAGES.unavailable ?? null) : known;
     }
     running.current = false;
+    setScanStop(null);
     if (!alive.current) return;
     setScanning(false);
     setMessage(said);

@@ -5,6 +5,7 @@
  * address it is given, so a typo never disconnects a working session.
  */
 
+import { isTauri } from "../../lib/daemon";
 import { isLoopbackUrl, normaliseDaemonAddress } from "../network/address";
 import { DEFAULT_DAEMON_PORT, type PairToken } from "../network/types";
 
@@ -38,11 +39,30 @@ export function normaliseAddress(input: string): string | null {
   return normaliseDaemonAddress(input);
 }
 
-async function request(url: string, init: RequestInit): Promise<Response | null> {
+/** The app on a phone or tablet. A Mac's web view has no touch points. */
+export const isPhoneApp = (): boolean => isTauri() && navigator.maxTouchPoints > 0;
+
+interface Answer {
+  ok: boolean;
+  status: number;
+  /** The JSON in it, or null when it has none. */
+  body: unknown;
+}
+
+/** Null when there is no whole answer in time: one can also stop halfway. */
+async function request(url: string, init: RequestInit): Promise<Answer | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    const text = await response.text();
+    let body: unknown = null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // Not JSON: a web page, or nothing.
+    }
+    return { ok: response.ok, status: response.status, body };
   } catch {
     return null;
   } finally {
@@ -53,8 +73,15 @@ async function request(url: string, init: RequestInit): Promise<Response | null>
 const get = (url: string, token?: string) =>
   request(url, { headers: token ? { Authorization: `Bearer ${token}` } : undefined });
 
-const unreachable = (url: string) =>
-  `Couldn't reach ${url}. Check that your VPN is on, the daemon is running on that machine, and the address and port are right.`;
+/** A VPN has no part in reaching this device's own loopback address. */
+function unreachable(url: string): string {
+  if (!isLoopbackUrl(url)) {
+    return `Couldn't reach ${url}. Check that your VPN is on, the daemon is running on that machine, and the address and port are right.`;
+  }
+  return isPhoneApp()
+    ? `Couldn't reach ${url}: that address is this device itself. Enter the address your computer has on your VPN, such as 100.64.0.2.`
+    : `Couldn't reach ${url}. Check that the daemon is running on this machine and the port is right.`;
+}
 
 /**
  * Trades the one-time code of a pairing link for the token of the daemon at
@@ -77,7 +104,7 @@ export async function claimPairing(
       message: "This code has expired, or was used already. Show a new one on your computer.",
     };
   }
-  const body = (await response.json().catch(() => null)) as Partial<PairToken> | null;
+  const body = response.body as Partial<PairToken> | null;
   return response.ok && typeof body?.token === "string" && body.token !== ""
     ? { ok: true, token: body.token }
     : { ok: false, message: `The machine at ${url} did not accept the code.` };
@@ -102,21 +129,9 @@ export async function checkDaemon(address: string, token?: string): Promise<Chec
 
   const health = await get(`${url}/health`);
   if (!health) {
-    return {
-      ok: false,
-      reason: "unreachable",
-      // A VPN has no part in reaching this device's own loopback address.
-      message: isLoopbackUrl(url)
-        ? `Couldn't reach ${url}. Check that the daemon is running on this machine and the port is right.`
-        : unreachable(url),
-    };
+    return { ok: false, reason: "unreachable", message: unreachable(url) };
   }
-  let body: Partial<Health> | null = null;
-  try {
-    body = health.ok ? ((await health.json()) as Partial<Health>) : null;
-  } catch {
-    body = null;
-  }
+  const body = health.ok ? (health.body as Partial<Health> | null) : null;
   if (body?.name !== "workspaced") {
     return {
       ok: false,

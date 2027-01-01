@@ -122,7 +122,10 @@ adds the screens around it.
 **Connect screen.** A full-screen dialog, shown when the app has no embedded
 daemon (a phone, or a browser tab) and the current target is offline, or a
 connection attempt has been pending for more than 1.5 seconds. (A request to a
-mesh address with the VPN off does not fail quickly; it hangs.) It has an
+mesh address with the VPN off does not fail quickly; it hangs.) A machine that
+did answer also gets 1.5 seconds to come back before the dialog covers the app:
+a daemon restarts, and a phone wakes up before its VPN. It lists the other
+saved machines, each a tap away, and has an
 address field, a token field, and a reminder to turn on the VPN. If a machine
 was saved before, the dialog names it and offers "Keep waiting", which hides
 the dialog until the next time the connection drops. The shell keeps trying
@@ -130,7 +133,12 @@ every 1.5 seconds either way, and at once when the app comes back to the front,
 at a tap, or with **Try now**; the dialog goes away when the daemon answers.
 
 It also appears when the daemon answers but refuses the token this app has, or
-the lack of one: "This daemon needs its token", with the address filled in.
+the lack of one: "This daemon needs its token", with the address filled in. It
+looks again each time the event stream closes, so a daemon that restarts with a
+new token within seconds is noticed too.
+
+In the phone app a machine you connect to, with this form or by pairing, is also
+kept under **Saved machines** in Settings → Machines.
 
 When the daemon is expected on this very device (a loopback address was
 chosen, or a browser tab is still on the default `127.0.0.1:7433`) the dialog
@@ -148,9 +156,9 @@ connection is not touched until all pass:
    typed port is kept, including `:80`; a bare IPv6 address is accepted. URLs
    with a user, password, query or fragment are rejected, so a token cannot
    end up in the address.
-2. `GET <url>/health` answers within 6 seconds with `name: "workspaced"`.
+2. `GET <url>/health` answers, to the end, within 6 seconds with `name: "workspaced"`.
    Otherwise: "couldn't reach" (with the VPN hint, unless the address is this
-   device), or "something answered but it isn't a Workspace daemon".
+   device; on a phone, where no daemon runs, it then says that it is), or "something answered but it isn't a Workspace daemon".
 3. `GET <url>/api/terminal` with `Authorization: Bearer <token>` is not 401 or
    403. `/health` needs no token, so this is the step that catches a wrong
    one. Any other status counts as accepted: the daemon requires the token for
@@ -166,7 +174,8 @@ once. The scheme is registered in `Info.ios.plist`.
 **Scanner** (`Scanner.tsx`). In the phone app the same form has "Scan a pairing
 code". It reads the QR code with the camera and asks as for a link. The camera
 is reached through `scan_cmd` (`apps/mobile/src-tauri/src/features/scan.rs`), which hands
-over pairing links only. In a simulator, which has no camera, it says so.
+over pairing links only. In a simulator, which has no camera, it says so. A
+pairing link that arrives meanwhile ends the scan and is asked about.
 
 **Connection panel** (Settings → Connection). Shows the daemon URL, its kind,
 the status, and whether a token is set (never the token itself). The kind
@@ -174,8 +183,9 @@ comes from the address, not from how it was picked: "Built into this app",
 "This machine (local daemon)" for any loopback address, "Another machine"
 otherwise, with "none chosen" added for the unchosen default. The "turn on
 your VPN" hint shows only for a daemon on another machine. "Change" opens
-the same form. "Disconnect" forgets the saved machine: on desktop the app
-returns to its embedded daemon, on mobile the connect screen comes back.
+the same form. "Disconnect" forgets the chosen address: on desktop the app
+returns to its embedded daemon, on mobile the connect screen comes back. A
+machine under Saved machines stays there, with its token, until **Forget**.
 
 Saved machines and peer discovery belong to the `network` feature ("Machines"),
 not to this one.
@@ -350,9 +360,12 @@ Not verified:
   with a real certificate); the connect screen already accepts `https://`
   addresses.
 - **Background WebSockets.** iOS suspends the app, and its sockets, shortly
-  after it leaves the screen. On return the event stream reconnects, but events
-  in between are lost; features that keep state from events must refetch on
-  reconnect, and a terminal needs to replay its scrollback.
+  after it leaves the screen, sometimes without closing them. On return, an
+  event stream that was silent for more than 10 seconds by the clock is dialled
+  again as soon as the daemon answers, and every other WebSocket with it
+  (`isStreamQuiet` in `lib/events.ts`, touch devices only). Events in between are
+  lost; features that keep state from events must refetch on reconnect, and a
+  terminal needs to replay its scrollback.
 - **Token storage on Android.** On an iPhone the token is in the Keychain
   ([ADR-013](../adr/013-the-phone-keeps-tokens-in-the-keychain.md)). An Android
   build would keep it in `localStorage`, as the desktop does, until

@@ -480,6 +480,9 @@ function Panel() {
   const target = useDaemonTarget();
   const status = useShell((state) => state.daemonStatus);
   const [saved, setSaved] = useState(loadMachines);
+  // A pairing link can add one while this page is open.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read again after switching machine.
+  useEffect(() => setSaved(loadMachines()), [target.url]);
   const [discovery, setDiscovery] = useState<Discovery>({ state: "loading" });
   const [info, setInfo] = useState<SelfInfo | null>(null);
   const [round, setRound] = useState(0);

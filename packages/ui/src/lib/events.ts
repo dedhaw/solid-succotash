@@ -31,6 +31,8 @@ let watchdog: ReturnType<typeof setInterval> | null = null;
 const lostListeners = new Set<() => void>();
 const closedListeners = new Set<() => void>();
 const backListeners = new Set<() => void>();
+/** When the open stream was last heard, by the clock. */
+let heard = 0;
 /** When the socket was dialled, while it has not opened. */
 let dialled = 0;
 /** The stream closed, and nobody has said since that the daemon answers (`dialAgain`). */
@@ -114,6 +116,15 @@ export function isStreamDown(): boolean {
   return closedListeners.size > 0 && handlers.size > 0 && (!socket || dialled > 0);
 }
 
+/**
+ * True when nothing was heard on the open stream for longer than a daemon is
+ * ever silent. By the clock, so also right after a phone froze the page: then
+ * the stream may be dead, and `watch` would take its time to find out.
+ */
+export function isStreamQuiet(): boolean {
+  return socket !== null && dialled === 0 && Date.now() - heard > (SILENT_CHECKS - 1) * CHECK_MS;
+}
+
 function connect() {
   if (socket || away || handlers.size === 0 || typeof WebSocket === "undefined") return;
   if (!isDaemonReady()) {
@@ -128,6 +139,7 @@ function connect() {
   current.onopen = () => {
     if (socket !== current) return;
     dialled = 0;
+    heard = Date.now();
     // Client-side event: whatever was published while we were away is gone,
     // so subscribers that mirror daemon state refetch on this.
     deliver({ topic: "connection", kind: "open", payload: {}, ts_ms: Date.now() });
@@ -136,6 +148,7 @@ function connect() {
     // A socket we already replaced belongs to the previous daemon.
     if (socket !== current) return;
     silent = 0;
+    heard = Date.now();
     let event: DaemonEvent;
     try {
       event = JSON.parse(String(message.data)) as DaemonEvent;

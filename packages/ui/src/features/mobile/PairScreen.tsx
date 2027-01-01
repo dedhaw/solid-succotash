@@ -3,12 +3,19 @@ import { useCover } from "../../app/covers";
 import { AppMark } from "../../app/ui/AppMark";
 import { LoaderMark } from "../../app/ui/Loader";
 import { getDaemon, isTauri, setDaemon } from "../../lib/daemon";
+import { rememberMachine } from "../network/machines";
 import { type PairTarget, readPairLink } from "../network/pairLink";
 import { checkDaemon, claimPairing, hasChosenDaemon } from "./connect";
 
 /** A link from the scanner. Nothing happens when no `PairScreen` is mounted. */
 let show: ((link: string) => void) | null = null;
 export const openPairLink = (link: string) => show?.(link);
+
+/** Ends the scan that is running: the picture of the camera covers the question. */
+let stopScan: (() => void) | null = null;
+export const setScanStop = (stop: (() => void) | null) => {
+  stopScan = stop;
+};
 
 /** The link that opened the app, if one did (`apps/mobile/src-tauri/src/features/links.rs`). */
 async function takeLink(): Promise<string | null> {
@@ -52,7 +59,10 @@ function usePairLinks(onLink: (link: string) => void) {
  */
 export function PairScreen() {
   const [link, setLink] = useState<{ target: PairTarget | null } | null>(null);
-  const onLink = useCallback((text: string) => setLink({ target: readPairLink(text) }), []);
+  const onLink = useCallback((text: string) => {
+    stopScan?.();
+    setLink({ target: readPairLink(text) });
+  }, []);
   usePairLinks(onLink);
   useEffect(() => {
     show = onLink;
@@ -62,7 +72,8 @@ export function PairScreen() {
   }, [onLink]);
   if (!link) return null;
   // A second link while the first is on screen starts over.
-  return <PairPrompt key={link.target?.code} target={link.target} onClose={() => setLink(null)} />;
+  const key = link.target ? `${link.target.url} ${link.target.code}` : "";
+  return <PairPrompt key={key} target={link.target} onClose={() => setLink(null)} />;
 }
 
 export function PairPrompt({
@@ -109,6 +120,7 @@ export function PairPrompt({
       setError(result.message);
       return;
     }
+    rememberMachine(result.url, token.current);
     setDaemon({ url: result.url, token: token.current });
     onClose();
   };

@@ -177,7 +177,8 @@ describe.each(["terminal", "agent", "editor"] as const)("over the %s", (view) =>
     const { open, close, menu } = covers[name] as CoverCase;
     const field = await over(view);
     await act(async () => void open());
-    expect(topCover()).not.toBeNull();
+    // The connect screen gives a machine that only restarts a moment first.
+    await waitFor(() => expect(topCover()).not.toBeNull(), { timeout: 3000 });
     const cover = useCovers.getState().covers.at(-1)?.element;
     expect(cover).toContainElement(document.activeElement as HTMLElement);
     if (!menu) expect(field.closest("[inert]")).not.toBeNull();
