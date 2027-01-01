@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useShell } from "../../app/store";
 import { getDaemon, resetDaemon, setDaemon } from "../../lib/daemon";
+import { saveMachine } from "../network/machines";
 import { ConnectScreen } from "./ConnectScreen";
 import { DAEMON, fakeDaemon, insideTauri } from "./testing";
 
@@ -162,7 +163,38 @@ describe("connect screen", () => {
     // It comes back the next time the connection drops.
     act(() => useShell.setState({ daemonStatus: "online" }));
     act(() => useShell.setState({ daemonStatus: "offline" }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", {}, { timeout: 3000 })).toBeInTheDocument();
+  });
+
+  it("does not cover the app for a machine that is back in a moment", async () => {
+    vi.useFakeTimers();
+    try {
+      setDaemon({ url: DAEMON, token: "secret" });
+      useShell.setState({ daemonStatus: "online" });
+      render(<ConnectScreen />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      act(() => useShell.setState({ daemonStatus: "offline" }));
+      await act(() => vi.advanceTimersByTimeAsync(1400));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      act(() => useShell.setState({ daemonStatus: "online" }));
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      act(() => useShell.setState({ daemonStatus: "offline" }));
+      await act(() => vi.advanceTimersByTimeAsync(1600));
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says why a saved machine cannot be used, and stays where it is", async () => {
+    saveMachine({ name: "attic", url: DAEMON, token: "old" });
+    const before = getDaemon();
+    await renderScreen();
+    await userEvent.click(screen.getByRole("button", { name: "Connect to attic" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/attic: .*rejected that token/);
+    expect(getDaemon()).toBe(before);
   });
 
   it("appears when a connection attempt hangs, but not for a quick one", async () => {

@@ -3,6 +3,7 @@ import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { resetDaemon } from "../../lib/daemon";
 import { isLoopbackUrl } from "../network/address";
+import { loadMachines } from "../network/machines";
 import { ConnectForm } from "./ConnectForm";
 import { hasChosenDaemon } from "./connect";
 import { useDaemonTarget, useEmbeddedDaemon } from "./hooks";
@@ -22,6 +23,7 @@ export function ConnectionPanel() {
   const [busy, setBusy] = useState(false);
 
   const chosen = !target.embedded && hasChosenDaemon();
+  const saved = chosen && loadMachines().some((machine) => machine.url === target.url);
   // What the address says, not how it was picked: a daemon started by hand on
   // this machine (`make dev-web`, a browser tab) is local however it got here.
   const local = isLoopbackUrl(target.url);
@@ -95,7 +97,9 @@ export function ConnectionPanel() {
         <p className="connect-hint">
           {embedded
             ? "Disconnecting goes back to the daemon built into this app."
-            : "Disconnecting forgets this machine and its token on this device."}
+            : saved
+              ? "This machine stays saved after disconnecting. To remove it and its token from this device, choose Forget in Machines."
+              : "Disconnecting forgets this machine and its token on this device."}
         </p>
       ) : null}
       {embedded === null && !local && !editing ? (
