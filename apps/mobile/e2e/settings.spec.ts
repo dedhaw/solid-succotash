@@ -122,6 +122,17 @@ test("Worktrees: one is made and removed again", async ({ phone }) => {
   // There without a mouse over the row.
   await expect(remove).toHaveCSS("opacity", "1");
   await remove.tap();
+  // The question is inside its frame, not across it.
+  const question = settings(page).getByRole("group", { name: /^Remove/ });
+  const text = await question.locator("legend").evaluate((legend) => {
+    const range = document.createRange();
+    range.selectNodeContents(legend);
+    return range.getBoundingClientRect().top;
+  });
+  const button = await question.getByRole("button").first().boundingBox();
+  const frame = await question.boundingBox();
+  expect(text).toBeGreaterThan((frame?.y ?? 0) + 4);
+  expect(button?.y).toBeGreaterThan(text);
   await settings(page)
     .getByRole("group")
     .getByRole("button", { name: /^Remove/ })
