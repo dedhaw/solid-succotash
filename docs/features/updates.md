@@ -67,7 +67,7 @@ administrator does not ask.
 ## The version
 
 One number, `X.Y.Z`. The first release is `0.0.0`; while the first number is 0
-the app calls itself a beta and the UI shows `v0.0b`.
+the app calls itself a pre-alpha and the UI shows `v0.0p-a`.
 
 It is written once: `version` under `[workspace.package]` in `Cargo.toml`. The
 app takes it from there (`tauri.conf.json` has no `version`). `Cargo.lock`,

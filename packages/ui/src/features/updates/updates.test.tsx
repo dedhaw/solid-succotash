@@ -96,9 +96,9 @@ describe("the version pill", () => {
         <Sidebar open />
       </>,
     );
-    const found = await screen.findByRole("button", { name: "Workspace 0.0.3 (beta)" });
-    expect(found).toHaveTextContent(/^v0\.0b$/);
-    expect(found).toHaveAttribute("title", "Workspace 0.0.3 (beta)");
+    const found = await screen.findByRole("button", { name: "Workspace 0.0.3 (pre-alpha)" });
+    expect(found).toHaveTextContent(/^v0\.0p-a$/);
+    expect(found).toHaveAttribute("title", "Workspace 0.0.3 (pre-alpha)");
     expect(found).not.toHaveAttribute("inert");
     const sidebar = document.querySelector("#sidebar") as HTMLElement;
     const buttons = [...sidebar.querySelectorAll(":scope > button")];
@@ -138,7 +138,7 @@ describe("the version pill", () => {
     const lit = screen.getByRole("button", { name: /^Update available: 0\.0\.4/ });
     expect(lit).toHaveAttribute("data-update", "available");
     expect(lit).toHaveAttribute("title", "Update available: 0.0.4");
-    expect(lit).toHaveTextContent(/^v0\.0b$/);
+    expect(lit).toHaveTextContent(/^v0\.0p-a$/);
     expect(lit.querySelector(".up-dot")).not.toBeNull();
     await userEvent.click(lit);
     expect(useShell.getState().settings).toBe("updates");
@@ -207,8 +207,8 @@ describe("Settings > Updates", () => {
     render(<UpdatesPanel />);
     const version = screen.getByRole("region", { name: "This version" });
     expect(version).toHaveTextContent("Workspace 0.0.3");
-    expect(version).toHaveTextContent("v0.0b");
-    expect(version).toHaveTextContent("Beta");
+    expect(version).toHaveTextContent("v0.0p-a");
+    expect(version).toHaveTextContent("Pre-alpha");
     expect(screen.getByRole("status")).toHaveTextContent("Not checked yet.");
     expect(screen.queryByRole("button", { name: "Install and restart" })).not.toBeInTheDocument();
 

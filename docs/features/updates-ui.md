@@ -24,9 +24,9 @@ fails, and that is the end of it: nothing is shown and nothing is logged.
 
 ### The label
 
-`versionLabel(semver)`: `v<major>.<minor>`, with a `b` while the major version
-is 0 (the beta). `0.0.0` and `0.0.3` are `v0.0b`; `1.2.0` is `v1.2`.
-`versionName(semver)` is the whole thing in words: "Workspace 0.0.3 (beta)".
+`versionLabel(semver)`: `v<major>.<minor>`, with `p-a` while the major version
+is 0 (the pre-alpha). `0.0.0` and `0.0.3` are `v0.0p-a`; `1.2.0` is `v1.2`.
+`versionName(semver)` is the whole thing in words: "Workspace 0.0.3 (pre-alpha)".
 
 ### The pill
 
@@ -42,9 +42,9 @@ screen the sidebar is a drawer that is always the full tray, so the pill is
 always in it, 24px tall with a larger area to tap.
 
 - No update known: quiet (`--bg-hover`, `--text-faint`). Label and tooltip
-  "Workspace 0.0.3 (beta)".
+  "Workspace 0.0.3 (pre-alpha)".
 - A newer version is out: `data-update="available"`, the label in `--accent`
-  with a `--pop` dot before it. The label stays `v0.0b`; tooltip
+  with a `--pop` dot before it. The label stays `v0.0p-a`; tooltip
   "Update available: 0.0.4".
 
 Either way a click opens Settings on the Updates page.
@@ -66,7 +66,7 @@ good answer, so an update found earlier can still be installed.
 
 `Panel.tsx`, section id `updates` (`openSettings("updates")`), last in the list.
 
-- **This version**: "Workspace 0.0.3", the label, and "Beta" while it is one.
+- **This version**: "Workspace 0.0.3", the label, and "Pre-alpha" while it is one.
 - **Check for updates**: "Not checked yet." / "Checking for updates…" /
   "Workspace is up to date as of 3:42 PM." / "Version 0.0.4 is available." /
   "Could not check for updates: <reason>".

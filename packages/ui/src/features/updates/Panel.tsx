@@ -1,5 +1,5 @@
 import { Loader } from "../../app/ui/Loader";
-import { isBeta, type UpdateProgress, versionLabel } from "../../lib/updates";
+import { isPreAlpha, type UpdateProgress, versionLabel } from "../../lib/updates";
 import { useUpdates } from "./store";
 
 function clock(at: number): string {
@@ -52,7 +52,7 @@ export function UpdatesPanel() {
         <p className="up-version">
           <span>Workspace {version}</span>
           <span className="up-tag">{versionLabel(version)}</span>
-          {isBeta(version) ? <span className="up-beta">Beta</span> : null}
+          {isPreAlpha(version) ? <span className="up-pre-alpha">Pre-alpha</span> : null}
         </p>
       </section>
 
