@@ -15,6 +15,7 @@ import { Check, GitFork, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { isComposing } from "../../app/commands";
 import { chatsOf, useWorkspace, type Workspace } from "../../app/workspace/store";
+import { focusForTyping, focusList } from "../../lib/touch";
 import { ago } from "../attention/store";
 import { AgentLogo } from "./AgentLogo";
 import { providerName, useAgentData } from "./agentData";
@@ -94,7 +95,7 @@ export function ChatHistory({
   const active = Math.min(at, rows.length - 1);
 
   useEffect(() => {
-    field.current?.focus({ preventScroll: true });
+    focusList(field.current);
     const clock = setInterval(() => setNow(Date.now()), CLOCK_MS);
     return () => clearInterval(clock);
   }, []);
@@ -140,7 +141,7 @@ export function ChatHistory({
   const rename = (chat: ChatSession) => {
     const title = cleanTitle(naming?.title ?? "");
     setNaming(null);
-    field.current?.focus({ preventScroll: true });
+    focusForTyping(field.current);
     if (title === "" || title === chat.title) return;
     void onRename(chat, title);
   };
@@ -150,7 +151,7 @@ export function ChatHistory({
     void onRemove(chat).finally(() => {
       asking.current = false;
       // The row, and the button that had the keyboard, may be gone.
-      field.current?.focus({ preventScroll: true });
+      focusForTyping(field.current);
     });
   };
 
@@ -167,7 +168,7 @@ export function ChatHistory({
         event.stopPropagation();
         if (naming) {
           setNaming(null);
-          field.current?.focus({ preventScroll: true });
+          focusForTyping(field.current);
         } else onClose(false);
       }}
     >

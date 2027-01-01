@@ -44,3 +44,12 @@ export const notOnTouch = {
     return () => query?.removeEventListener?.("change", changed);
   },
 };
+
+/**
+ * The same for the filter of a list that has just opened. On a touch screen the
+ * keyboard goes away instead, if it was up: it would cover half of the list.
+ */
+export function focusList(filter: HTMLElement | null | undefined) {
+  if (!isTouchOnly()) filter?.focus({ preventScroll: true });
+  else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}

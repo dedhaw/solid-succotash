@@ -11,6 +11,7 @@
 
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { isComposing } from "../../app/commands";
+import { focusList } from "../../lib/touch";
 import { ago } from "../attention/store";
 import type { UserItem } from "./chat";
 import { FILES_STAY } from "./fork";
@@ -43,7 +44,7 @@ export function RewindList({ id, messages, onPick, onClose }: RewindListProps) {
   }, [messages, typed]);
   const active = Math.min(at, rows.length - 1);
 
-  useEffect(() => field.current?.focus({ preventScroll: true }), []);
+  useEffect(() => focusList(field.current), []);
 
   // A press anywhere else closes the list.
   const close = useRef(onClose);
