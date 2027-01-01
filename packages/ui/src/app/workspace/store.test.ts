@@ -88,7 +88,8 @@ describe("how long an agent has been working", () => {
     expect(login).toMatchObject({ status: "working", since: 9 });
     expect(main?.since).toBeNull();
     workspace().syncDaemon(null, [session("/code/app-login", "finished", 9)]);
-    expect(workspace().workspaces[1]).toMatchObject({ status: "done", since: null });
+    // Its program has ended and no tab shows it: nothing of it is left here.
+    expect(workspace().workspaces[1]).toMatchObject({ status: "idle", since: null });
   });
 });
 
@@ -402,7 +403,7 @@ describe("workspaces", () => {
       session("/code/app", "failed", 3),
     ]);
     expect(workspace().workspaces).toMatchObject([
-      { branch: "main", harness: "claude", status: "done" },
+      { branch: "main", harness: null, status: "idle" },
       { branch: "feat/login", harness: "claude", status: "working" },
     ]);
     workspace().syncDaemon(null, []);
@@ -596,14 +597,14 @@ describe("chat sessions", () => {
     workspace().syncChats([chat("/code/app-login", "working", { updated_at_ms: 120 })]);
     expect(login()).toMatchObject({ status: "working", since: 40 });
 
-    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 200 })]);
+    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 200, unseen: true })]);
     expect(login()).toMatchObject({ status: "done", since: null });
 
     // The next turn is timed from its own start.
     workspace().syncChats([chat("/code/app-login", "working", { updated_at_ms: 300 })]);
     expect(login()).toMatchObject({ status: "working", since: 300 });
 
-    workspace().syncChats([chat("/code/app-login", "failed")]);
+    workspace().syncChats([chat("/code/app-login", "failed", { unseen: true })]);
     expect(login()?.status).toBe("done");
     workspace().syncChats([chat("/code/app-login", "idle")]);
     expect(login()?.status).toBe("idle");
@@ -615,7 +616,7 @@ describe("chat sessions", () => {
     const after = { still_working: true, updated_at_ms: 40 };
     workspace().syncChats([chat("/code/app-login", "done", after)]);
     expect(login()).toMatchObject({ status: "working", since: 40 });
-    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 90 })]);
+    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 90, unseen: true })]);
     expect(login()).toMatchObject({ status: "done", since: null });
   });
 
@@ -629,7 +630,7 @@ describe("chat sessions", () => {
     workspace().syncChats([chat("/code/app-login", "needs", waits)]);
     expect(login()?.status).toBe("needs");
     expect(login()?.waits).toBeUndefined();
-    workspace().syncChats([chat("/code/app-login", "done")]);
+    workspace().syncChats([chat("/code/app-login", "done", { unseen: true })]);
     expect(login()).toMatchObject({ status: "done", since: null });
     expect(login()?.waits).toBeUndefined();
   });
@@ -730,7 +731,7 @@ describe("a worktree an agent created", () => {
     expect(cart()).toMatchObject({ harness: "codex", status: "needs", opener: "codex" });
     expect(workspace().workspaces[0]).toMatchObject({ harness: null, status: "idle" });
 
-    workspace().syncChats([chat("/code/app", "done", moved)]);
+    workspace().syncChats([chat("/code/app", "done", { ...moved, unseen: true })]);
     expect(cart()).toMatchObject({ status: "done", since: null, opener: "codex" });
   });
 

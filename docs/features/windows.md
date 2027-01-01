@@ -190,6 +190,12 @@ for every window and browser tab (`dragDropEnabled: false`,
 `disable_drag_drop_handler()`): left on, it takes each dropped file and the
 page never gets a `drop` event. A new kind of window must turn it off too.
 
+A webview that is only hidden still takes the drags over its frame, so the
+page under it never hears of them. Move it out of the window as well, as
+browser tabs do (docs/features/browser.md). A fresh screenshot's thumbnail is
+no special case: macOS hands over a file promise, WebKit has the file written
+to a temporary folder, and the page gets an ordinary `File`.
+
 ## Native command
 
 `invoke("windows_cmd", { action, args })` in
