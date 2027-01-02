@@ -1,4 +1,5 @@
-import { EditorView } from "@codemirror/view";
+import { completionStatus, startCompletion } from "@codemirror/autocomplete";
+import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodeEditor, type CodeEditorProps } from "./CodeEditor";
@@ -99,5 +100,32 @@ describe("CodeEditor changes", () => {
     } finally {
       field.remove();
     }
+  });
+});
+
+describe("CodeEditor and the Tab key", () => {
+  const tab = (view: EditorView) =>
+    act(() => {
+      runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab", keyCode: 9 }), "editor");
+    });
+
+  it("takes the completion that is offered", async () => {
+    const { view } = mount({ path: "a.js", initialValue: "const alphabet = 1;\nalp" });
+    act(() => view.dispatch({ selection: { anchor: view.state.doc.length } }));
+    act(() => {
+      startCompletion(view);
+    });
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+    // The list does not take a key in its first moments, so that one typed
+    // just before it showed is not taken for a choice.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    tab(view);
+    expect(view.state.doc.toString()).toBe("const alphabet = 1;\nalphabet");
+  });
+
+  it("indents when nothing is offered", () => {
+    const { view } = mount({ path: "a.js", initialValue: "one" });
+    tab(view);
+    expect(view.state.doc.toString()).toBe("  one");
   });
 });

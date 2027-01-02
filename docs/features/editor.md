@@ -34,6 +34,8 @@ and a remote one.
   server, where the machine has one and the user turned it on for the
   repository: see [lsp.md](lsp.md). The header names the server beside the
   language, and counts the errors it found.
+- **Tab** takes the completion that is offered, as Enter does. With none on
+  screen it indents.
 - **Run**: a play button in the header of a file that can be run. It saves
   the file and types the command for it into a terminal of the worktree: see
   "Running a file" below.

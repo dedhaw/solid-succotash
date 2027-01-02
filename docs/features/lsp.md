@@ -18,7 +18,7 @@ asks first, is [ADR-027](../adr/027-a-language-server-runs-only-where-allowed.md
 In the editor tab of a file whose language has a server on the machine:
 
 - **Completions** as you type, with types, and the documentation of the one
-  selected. Ctrl+Space asks for them.
+  selected. Ctrl+Space asks for them; Tab or Enter takes the one selected.
 - **Errors and warnings** underlined in the text; hover one to read it. The
   header counts them: "2 errors, 1 warning".
 - **Hover** over a name for its type and documentation.
