@@ -60,6 +60,17 @@ export interface SelfInfo {
   addresses: SelfAddress[];
 }
 
+/** Whether a phone can reach the daemon inside the Mac app, and where. */
+export interface PhoneAccess {
+  on: boolean;
+  port: number | null;
+  /** On this machine's mesh VPNs. */
+  urls: string[];
+  /** On this machine itself, for the iPhone simulator. */
+  local_url: string | null;
+  problem: string | null;
+}
+
 /** Mirror of `crates/protocol/src/pair.rs`. Never log one: `code` is a secret. */
 export interface PairCode {
   code: string;

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setDaemon } from "../../lib/daemon";
 import { PairAddresses } from "./PairCode";
+import { pairLink } from "./pairLink";
 
 const URL_ = "http://100.64.0.2:7433";
 const CODE = "0123456789abcdef0123456789abcdef";
@@ -49,13 +50,32 @@ it("shows a code only after a click, and takes it back when hidden", async () =>
 
   await show();
   expect(qr()).toBeInTheDocument();
-  // It is in the picture only: nothing to select, copy or read aloud.
+  // It is in the picture only, until "Copy link": nothing to select or read aloud.
   expect(container.innerHTML).not.toContain(CODE);
   expect(container.innerHTML).not.toContain("sesame");
 
   fireEvent.click(screen.getByRole("button", { name: "Hide the code" }));
   expect(qr()).toBeNull();
   expect(asked).toEqual(["POST", "DELETE"]);
+});
+
+it("copies the link for a simulator, which has no camera", async () => {
+  const writeText = vi.fn(async (_: string) => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const local = "http://127.0.0.1:7433";
+  render(<PairAddresses urls={[URL_, local]} />);
+  expect(screen.getAllByText(/Only for the iPhone simulator/)).toHaveLength(1);
+  await show(local);
+  fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+  await pass(0);
+  expect(writeText).toHaveBeenCalledWith(pairLink({ url: local, code: CODE }));
+  expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+
+  writeText.mockRejectedValue(new Error("not allowed"));
+  fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+  await pass(0);
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not copy");
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
 });
 
 it("takes the code back when the page closes", async () => {
