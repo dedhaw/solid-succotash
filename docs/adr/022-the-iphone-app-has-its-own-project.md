@@ -94,3 +94,19 @@ left the choice open: Tauri is fine if it is better.
 
 On a phone the shared UI offers agents and terminals only
 ([Mobile](../features/mobile.md)).
+
+## Amendment (2027-01-01)
+
+dedhaw narrowed what the phone is for: it shows the repositories that are open
+on a computer and never opens one itself, and inside one it has agents,
+terminals and the review of the workspace's changes. So which repositories are
+open, until now known only to the app's window, is told to the daemon
+(`PATCH /api/worktrees/open`), which a phone reads. That a phone can reach the
+daemon inside the Mac app is [ADR-028](028-the-mac-app-lets-a-phone-in-when-asked.md).
+
+- A phone MUST NOT register, open or close a repository on the computer.
+- The list MUST NOT be empty only because no app has reported: then every
+  repository the daemon knows is listed.
+
+Enforced by `packages/ui/src/app/workspace/openRepos.test.tsx`,
+`crates/daemon/tests/worktrees.rs` and `apps/mobile/e2e/shell.spec.ts`.

@@ -103,7 +103,9 @@ final class PhoneTests: XCTestCase {
         app.webViews.buttons["Connect"].tap()
         gone(app.webViews.staticTexts["Connect to your machine"], "the daemon is reached over plain http")
         let open = app.webViews.buttons.containing(NSPredicate(format: "label CONTAINS %@", repo)).firstMatch
-        see(open, "the start screen offers the repository")
+        see(open, "the start screen has the repository that is open on the computer")
+        XCTAssertFalse(text("teapot").exists, "and not the one that is closed there")
+        XCTAssertFalse(app.webViews.buttons["Open a repository"].exists, "a phone opens none itself")
         open.tap()
         see(message, "the repository opens on its agent")
     }
@@ -200,7 +202,18 @@ final class PhoneTests: XCTestCase {
         expectFile("pasted.txt", "pasted\n")
     }
 
-    func test7ALinkOpensInSafari() {
+    func test7ReviewsWhatChanged() {
+        app.activate()
+        // What the terminal's commands left behind.
+        let review = app.webViews.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Review changes'")).firstMatch
+        see(review, "the button in the top bar")
+        review.tap()
+        see(app.webViews.buttons["seen.txt"].firstMatch, "the changed file")
+        see(text("42-kettles"), "and what is in it")
+        XCTAssertFalse(app.webViews.buttons["Open file seen.txt"].exists, "to read, not to edit")
+    }
+
+    func test8ALinkOpensInSafari() {
         app.activate()
         app.webViews.buttons["Sidebar"].tap()
         let chat = app.webViews.buttons.containing(NSPredicate(format: "label CONTAINS 'hello from the phone'")).firstMatch
@@ -214,7 +227,7 @@ final class PhoneTests: XCTestCase {
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20), "Safari opens it")
     }
 
-    func test8TurnsOnItsSide() {
+    func test9TurnsOnItsSide() {
         app.activate()
         XCUIDevice.shared.orientation = .landscapeLeft
         let sidebar = app.webViews.buttons["Sidebar"]

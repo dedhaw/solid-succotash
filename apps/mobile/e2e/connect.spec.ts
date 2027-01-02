@@ -366,6 +366,28 @@ test.describe("several machines", () => {
     });
   });
 
+  test("the start screen leads to what is open on the other machine", async ({
+    page,
+    native,
+    daemon,
+    other,
+  }) => {
+    const here = await addRepo(daemon, "kettle");
+    const there = await addRepo(other, "teapot");
+    await remember(native, page, daemon, other);
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: here.name })).toBeVisible();
+    await expect(page.getByRole("button", { name: there.name })).toHaveCount(0);
+    const machines = page.getByRole("list", { name: "Computers" });
+    await expect(machines.getByRole("button", { name: /machine-1/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    await machines.getByRole("button", { name: /machine-2/ }).tap();
+    await expect(page.getByRole("region", { name: "Open on machine-2" })).toContainText(there.name);
+    await expect(page.getByRole("button", { name: here.name })).toHaveCount(0);
+  });
+
   test("a machine that is off: another saved one is a tap away", async ({
     page,
     native,

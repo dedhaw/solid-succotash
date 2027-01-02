@@ -35,9 +35,7 @@ test("a line is commented on, and the comment goes to the agent", async ({ phone
   const { page } = phone;
   const repo = await phone.openRepo();
   writeFileSync(join(repo.path, "greeting"), "greetings\nand welcome\n");
-  await page.getByRole("button", { name: "New tab" }).tap();
-  await expect(page.getByRole("menuitem")).toHaveText(["Agent", "Terminal", "Changes"]);
-  await page.getByRole("menuitem", { name: "Changes" }).tap();
+  await page.getByRole("button", { name: /^Review changes/ }).tap();
   await page.locator(".rv-row.is-add .rv-num.is-new").tap();
   const field = page.getByRole("textbox", { name: /^Comment on line 2 of greeting/ });
   await expect(field).toBeVisible();

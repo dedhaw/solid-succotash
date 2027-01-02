@@ -45,11 +45,11 @@ In that layout:
 - The sidebar is a drawer that slides over the page. The button at the left of
   the top bar opens it; tapping outside it, pressing Escape, picking a worktree,
   or anything that switches the main tab closes it. While closed it is `inert`.
-  What it holds is under [Agents and terminals only](#agents-and-terminals-only).
+  What it holds is under [Agents, terminals and changes only](#agents-terminals-and-changes-only).
 - Panes keep their tab strip, 44px tall. More tabs than fit scroll with a swipe
   along the row. Only the tab in front has a close button: to close another,
   go to it first, or use its row in the drawer.
-- There is no Environment tray, and no button for it.
+- There is no Environment tray. In place of its button is **Review changes**.
 - Settings covers everything below the top bar, which says "Settings", with its
   sections in a scrolling row that ends before the close button. Sections about
   a keyboard or about windows (Keyboard shortcuts, Windows, Terminal's Option
@@ -99,21 +99,26 @@ on narrow screens and no such attribute on desktop; the sidebar is `#sidebar`.
 Style your own panel for small screens with the same media query in your own
 CSS. Do not import from `features/mobile`.
 
-### Agents and terminals only
+### Agents, terminals and changes only
 
-Decided 2026-12-31: on a phone a workspace has agents and terminals. Files,
-browser pages, drawings and reviews are for a bigger screen; a phone is for
-answering agents and looking at what runs. The rule follows the phone layout,
-so an iPad, or a desktop window that is wide enough, has everything.
+Decided 2026-12-31, and reviews added 2027-01-01: on a phone a workspace has
+agents, terminals and the review of its changes. Files, browser pages and
+drawings are for a bigger screen. The rule follows the phone layout, so an iPad,
+or a desktop window that is wide enough, has everything.
 
 `features/offered.ts` is the one place that says which kinds can be opened.
 Anything that opens a tab asks it (`isOffered`, or `useOffered` while drawing).
 
+- **Review changes**, at the right of the top bar, says how many files are
+  uncommitted in the worktree of the tab in front, and opens the review
+  ([changes](changes.md)): every diff on one page, "Uncommitted" or "Branch". A
+  tap on a line's number writes a comment, which goes to an agent's message box.
+  Files cannot be opened from it.
 - **The drawer** lists workspaces, agents and terminals. Agents of the workspace
   that have no tab here, such as one started on the computer, are listed too; a
   tap opens them.
-- **The new-tab menu and the commands** offer an agent and a terminal. Split
-  layouts are not offered, only the way back to a single pane.
+- **The new-tab menu** offers an agent, a terminal and the changes; the commands
+  an agent and a terminal. Split layouts are not offered, only the way back to a single pane.
 - **A tab of another kind that is already open stays**, in the strip and in the
   drawer, until the person closes it. A desktop window may be narrow for a
   moment, and the tab may hold text nobody saved. Its list has no `+`, and goes
@@ -125,14 +130,26 @@ Anything that opens a tab asks it (`isOffered`, or `useOffered` while drawing).
   its shell opens Safari (`links_cmd`, `http` and `https` only). Where neither
   works the address is copied and a message says so.
 
-### With no repository open
+### The start screen
 
-The start screen says what to do and takes a repository's path, with the known
-repositories under it. Once there is something to list, a narrow screen lists
-what the daemon is busy with:
-agents that need you (Allow and Deny as in the bell), working, finished, then
-the repositories. A row opens the chat, or the agent's terminal, in its
-workspace.
+Decided 2027-01-01: a phone lists the repositories that are **open on the
+computer**, and opens none itself. It has no "Open a repository", in the start
+screen, the switcher or the commands, and no Worktrees section in Settings. This
+goes by the device (`isHandheld` in `lib/touch.ts`), not by the width.
+
+- The app on the computer tells its daemon what it opens and closes
+  (`app/workspace/openRepos.ts`, [worktrees](worktrees.md)), and the phone's list
+  follows at once. One that is closed there stays on the phone's screen for who
+  is in it, and is gone from the list. Opened again later, the phone starts on
+  the list instead.
+- When no app has ever told this daemon anything (a server, or an older daemon),
+  every repository it knows is listed.
+- Over the list is what needs an answer, what works and what is finished.
+- With more than one saved computer, a list of them switches to another. A
+  computer is called what the person named it, else what it calls itself.
+- "All repositories" in the switcher comes back here, and closes nothing.
+
+A narrow window on a computer keeps "Open a repository".
 
 ## Connecting
 

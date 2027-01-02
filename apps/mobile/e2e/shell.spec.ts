@@ -73,7 +73,9 @@ test.describe("the start screen", () => {
     await daemon.openOnComputer(known.path);
     await daemon.closeOnComputer(known.path);
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: /^Nothing is open on / })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Nothing is open on danas-laptop" }),
+    ).toBeVisible();
     await expect(page.getByText("⌘").filter({ visible: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: known.name })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /open a repository/i })).toHaveCount(0);
@@ -130,7 +132,7 @@ test.describe("the start screen", () => {
     await expect(needs).toContainText("make tea");
     await expect(page.getByRole("region", { name: "Working" })).toContainText("wait for me");
     await expect(page.getByRole("region", { name: "Finished" })).toContainText("say hello");
-    const known = page.getByRole("region", { name: "Repositories" });
+    const known = page.getByRole("region", { name: "Open on danas-laptop" });
     await expect(known.getByRole("button")).toHaveCount(2);
     // Two folders of one name are told apart by the end of their paths.
     for (const { path } of [other, repo]) {
