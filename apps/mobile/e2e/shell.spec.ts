@@ -161,7 +161,7 @@ test.describe("what is offered", () => {
     await tabs(page).first().tap();
     await expect(message(page)).toBeVisible();
     await openDrawer(page);
-    const editors = inDrawer(page, "Editors");
+    const editors = inDrawer(page, "Editor");
     await expect(editors.getByRole("button", { name: "New editor tab" })).toHaveCount(0);
     await editors.getByRole("listitem").getByRole("button").first().tap();
     await expect(page.getByText("half an idea")).toBeVisible();

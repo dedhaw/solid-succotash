@@ -811,7 +811,7 @@ staggered rise.
   reopens, the daemon is switched, Refresh is pressed or ten minutes have
   passed) there is no badge and no message. Any other 404 (a relay's or a
   proxy's page) is a failed request like the rest.
-- **Terminals**, **Browsers**, **Editors**, **Drawings**: what is
+- **Terminals**, **Browsers**, **Editor**, **Drawings**: what is
   open in the selected workspace, one row per tab of that kind in its stage
   (`panes`), so the lists change with the selection. A list with nothing open
   is its heading and `+` only. Click: `activateTab`; `+`: `newTerminalTab()`
