@@ -215,4 +215,32 @@ describe("the tab of a terminal agent", () => {
     expect(says({ ...at, state: "failed" })).toBe("done");
     expect(says({ ...at, state: "idle" })).toBe("idle");
   });
+
+  it("is named by the mark and the model, in front or not; the harness is not written out", () => {
+    act(() => useAgentData.setState({ sessions: [{ ...started, model: "gpt-9" }] }));
+    const { container } = render(<AgentName tab={{ id: "tab", kind: "agent", ref: "s1" }} />);
+    // No menu button: a tab that is not in front, or a row of the sidebar.
+    expect(container.querySelector("button")).toBeNull();
+    expect(container.querySelector(".ag-tab-model")).toHaveTextContent("gpt-9");
+    expect(container.querySelector(".st-tab-title")).toBeNull();
+    expect(container.querySelector(".ag-tab-mark .ag-logo")).not.toBeNull();
+    // Said to a screen reader and in the tooltip, and nowhere to the eye.
+    expect(screen.getByText(/Codex/)).toHaveClass("sr-only");
+    expect(container.querySelector(".ag-tab-model")).toHaveAttribute(
+      "title",
+      "Codex\nModel: gpt-9",
+    );
+  });
+
+  it("keeps a name the user typed, before the model", () => {
+    act(() => useAgentData.setState({ sessions: [{ ...started, model: "gpt-9" }] }));
+    const { container } = render(
+      <AgentName tab={{ id: "tab", kind: "agent", ref: "s1", name: "Billing" }} />,
+    );
+    const name = container.querySelector(".st-tab-title[data-named]");
+    expect(name).toHaveTextContent("Billing");
+    expect(name?.nextElementSibling).toHaveClass("ag-tab-model");
+    expect(name?.nextElementSibling).toHaveTextContent("gpt-9");
+    expect(name).toHaveAttribute("title", "Billing\nAgent: Codex\nModel: gpt-9");
+  });
 });
