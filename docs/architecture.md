@@ -78,7 +78,8 @@ Slots are: `worktrees`, `terminal`, `agents`, `fs` (UI: `editor`), `network`,
 `notify` (UI: `notifications`), `models`, `relay`, `changes` (client:
 `features/environment/changes.ts`), `statusline` (client:
 `features/statusline/api.ts`), `search` (no panel: a palette mode, see
-[features/search.md](features/search.md)), plus UI/native-only `browser`,
+[features/search.md](features/search.md)), `lsp` (no panel: used by the editor,
+see [features/lsp.md](features/lsp.md)), plus UI/native-only `browser`,
 `windows`, `mobile`, `diagrams`, `updates` (see
 [features/updates.md](features/updates.md), which is also the release runbook).
 
@@ -146,6 +147,7 @@ unchanged.
 | `worktrees` | `listed` | `{ repo, repo_id, worktrees }`: every worktree path of a repository, shown or not, at the daemon's first look at it (at start, and when it is registered). For reconciling remembered paths: what went away meanwhile got no `removed` |
 | `worktrees` | `copied` | `{ repo, repo_id, path, copied, skipped, skipped_total, error }`: ignored files were copied into a new worktree, or could not be (see [features/worktrees.md](features/worktrees.md)) |
 | `worktrees` | `setup` | `{ repo, repo_id, path, setup }`: how a worktree's setup command stands changed: it waits for approval, runs, ended or failed |
+| `lsp` | `changed` | `{ repo, approved }`: whether language servers may run in a repository changed (see [features/lsp.md](features/lsp.md)) |
 | `notify` | `notification` | `{ id, title, body, level, source }` |
 | `connection` | `open` | `{}`. Client-side: made by `lib/events.ts`, never sent by the daemon |
 | `connection` | `lagged` | `{ missed }`. Sent by the daemon to one client, in place of the `missed` events that client was too slow to receive (the bus keeps 1024): read again whatever is shown |

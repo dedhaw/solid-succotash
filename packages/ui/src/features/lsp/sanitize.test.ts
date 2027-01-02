@@ -3,7 +3,7 @@ import { sanitizeHTML } from "./sanitize";
 
 describe("what a language server says about a symbol", () => {
   it("keeps plain formatting and the classes that colour code", () => {
-    const html = '<p>Returns <code class="tok-keyword">true</code> when <em>done</em>.</p>';
+    const html = '<p>Returns <code class="tok-keyword ͼb">true</code> when <em>done</em>.</p>';
     expect(sanitizeHTML(html)).toBe(html);
     expect(sanitizeHTML("<pre><code>let a = 1;\n</code></pre>")).toBe(
       "<pre><code>let a = 1;\n</code></pre>",

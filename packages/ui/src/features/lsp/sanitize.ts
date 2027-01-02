@@ -63,8 +63,11 @@ const DROPPED = new Set([
   "head",
 ]);
 
-/** Highlighting puts class names on code. Nothing else about an element is kept. */
-const CLASS = /^[\w -]*$/;
+/**
+ * Highlighting puts class names on code, and CodeMirror's own are not ASCII
+ * (`ͼb`). Letters, digits and spaces: nothing else about an element is kept.
+ */
+const CLASS = /^[\p{L}\p{N}_ -]*$/u;
 
 function clean(parent: Element): void {
   for (const child of [...parent.children]) {

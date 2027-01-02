@@ -7,7 +7,19 @@
  * file to the next does not start it again. A socket that drops is opened
  * again a few times; after that the server counts as stopped until asked.
  */
-import { LSPClient, languageServerExtensions, type Transport } from "@codemirror/lsp-client";
+import {
+  findReferencesKeymap,
+  formatKeymap,
+  hoverTooltips,
+  jumpToDefinitionKeymap,
+  LSPClient,
+  renameKeymap,
+  serverCompletion,
+  serverDiagnostics,
+  signatureHelp,
+  type Transport,
+} from "@codemirror/lsp-client";
+import { keymap } from "@codemirror/view";
 import { serverSocketUrl } from "./api";
 import { fileUri } from "./languages";
 import { sanitizeHTML } from "./sanitize";
@@ -23,6 +35,18 @@ export const RETRIES = 3;
 export const RETRY_MS = 800;
 /** A server that is reading a project in answers slowly. */
 const REQUEST_TIMEOUT_MS = 15_000;
+
+/**
+ * What a server does in an editor. Its completions take the place of the
+ * ones the editor makes up from the file, which would show the same names twice.
+ */
+const features = [
+  serverCompletion({ override: true }),
+  hoverTooltips(),
+  signatureHelp(),
+  serverDiagnostics(),
+  keymap.of([...formatKeymap, ...renameKeymap, ...jumpToDefinitionKeymap, ...findReferencesKeymap]),
+];
 
 type Handler = (message: string) => void;
 
@@ -47,7 +71,7 @@ export class Connection {
       timeout: REQUEST_TIMEOUT_MS,
       sanitizeHTML,
       workspace: (client) => new EditorWorkspace(client),
-      extensions: [...languageServerExtensions(), clickToDefinition],
+      extensions: [...features, clickToDefinition],
     });
     this.open();
   }
