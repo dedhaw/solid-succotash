@@ -78,11 +78,12 @@ impl Phone {
     /// As it was left at the last launch: off, if it was never switched on.
     /// Must be called from inside a Tokio runtime. Does not wait for ports.
     pub fn start(core: Arc<Core>) -> Self {
-        Self::start_on(core, PORTS)
+        Self::start_with(core, PORTS, LOOK_EVERY)
     }
 
-    /// [`Phone::start`] with other ports to choose from, for tests.
-    pub fn start_on(core: Arc<Core>, ports: RangeInclusive<u16>) -> Self {
+    /// [`Phone::start`] with other ports to choose from, looking at the VPNs
+    /// more often. For tests.
+    pub fn start_with(core: Arc<Core>, ports: RangeInclusive<u16>, look_every: Duration) -> Self {
         let saved = read(&path(&core.ctx.data_dir));
         let phone = Self(Arc::new(Shared {
             core,
@@ -93,7 +94,7 @@ impl Phone {
                 ..State::default()
             }),
         }));
-        tokio::spawn(watch(Arc::downgrade(&phone.0)));
+        tokio::spawn(watch(Arc::downgrade(&phone.0), look_every));
         phone
     }
 
@@ -283,10 +284,10 @@ impl Phone {
     }
 }
 
-async fn watch(phone: Weak<Shared>) {
+async fn watch(phone: Weak<Shared>, look_every: Duration) {
     while let Some(shared) = phone.upgrade() {
         Phone(shared).look().await;
-        tokio::time::sleep(LOOK_EVERY).await;
+        tokio::time::sleep(look_every).await;
     }
 }
 

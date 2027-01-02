@@ -26,13 +26,19 @@ struct App {
     runner: Arc<FakeRunner>,
 }
 
+const TAILSCALE: &str = "tailscale status --json";
+
 fn vpn() -> FakeRunner {
+    FakeRunner::new().ok(TAILSCALE, &vpn_is_up())
+}
+
+fn vpn_is_up() -> String {
     let status = json!({
         "BackendState": "Running",
         "Self": { "HostName": "here", "TailscaleIPs": ["::1"], "Online": true },
         "Peer": {},
     });
-    FakeRunner::new().ok("tailscale status --json", &status.to_string())
+    status.to_string()
 }
 
 impl App {
@@ -44,7 +50,10 @@ impl App {
         let core = Arc::new(core);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let access = Access::embedded(LAUNCH.into(), Phone::start_on(core.clone(), ports));
+        let access = Access::embedded(
+            LAUNCH.into(),
+            Phone::start_with(core.clone(), ports, Duration::from_millis(100)),
+        );
         tokio::spawn(workspace_daemon::serve_with(core, listener, access));
         Self { url, runner }
     }
@@ -335,6 +344,39 @@ async fn without_a_vpn_only_this_machine_can_connect() {
     let on = app.switch(true).await;
     assert!(on.on && on.urls.is_empty() && on.local_url.is_some());
     assert_eq!(on.problem, None);
+}
+
+/// Nobody touches the switch: it looks again by itself.
+#[tokio::test]
+async fn a_vpn_that_comes_up_or_changes_its_address_later_is_noticed() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::launch(&dir, FakeRunner::new(), ports().await).await;
+    let before = app.switch(true).await;
+    assert!(before.urls.is_empty());
+
+    let until = async |wanted: usize| {
+        let seen = async {
+            while app.status().await.urls.len() != wanted {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        // What a VPN answered is reused for 3 seconds.
+        tokio::time::timeout(Duration::from_secs(10), seen)
+            .await
+            .unwrap_or_else(|_| panic!("not at {wanted} addresses"));
+        app.status().await
+    };
+    app.runner.now(TAILSCALE, &vpn_is_up());
+    let up = until(1).await;
+    assert_eq!((up.port, &up.local_url), (before.port, &before.local_url));
+    assert!(answers(&up.urls[0]).await);
+
+    // 192.0.2.1 is kept for examples: this machine does not have it.
+    let moved = vpn_is_up().replace("::1", "192.0.2.1");
+    app.runner.now(TAILSCALE, &moved);
+    let after = until(0).await;
+    assert!(!answers(&up.urls[0]).await);
+    assert!(after.problem.unwrap().contains("192.0.2.1"));
 }
 
 #[tokio::test]
