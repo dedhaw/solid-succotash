@@ -32,6 +32,10 @@ export function rowTitle(
   pull: PullRequest | undefined,
 ): string {
   const lines = [workspace.path];
+  // The row says a title read from the branch: the branch itself is here.
+  if (!workspace.draft && workspace.worktrees.length < 2 && workspace.branch !== workspace.name) {
+    lines.push(`Branch ${workspace.branch}`);
+  }
   if (opener) lines.push(`Opened by ${opener}`);
   if (pull) lines.push(`Pull request ${describePull(pull).words}`);
   return lines.join("\n");

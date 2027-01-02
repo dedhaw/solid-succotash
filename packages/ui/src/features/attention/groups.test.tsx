@@ -21,7 +21,7 @@ describe("where a waiting chat is", () => {
   it("names the workspace and the worktree when the workspace holds several", () => {
     // ws_a is called by its first worktree's branch: that one alone says it all.
     expect(placeOf(AUTH_PATH)).toBe("app · auth-rework");
-    expect(placeOf(SWARM_PATH)).toBe("app · auth-rework · feat/swarm-1");
+    expect(placeOf(SWARM_PATH)).toBe("app · Auth rework · feat/swarm-1");
     // Main is a workspace of one worktree.
     expect(placeOf(MAIN_PATH)).toBe("app · main");
     // A folder the daemon does not list: its name.
@@ -49,7 +49,7 @@ describe("where a waiting chat is", () => {
     render(
       <AttentionList items={attentionItems(chats)} open onGo={() => {}} onAnswered={() => {}} />,
     );
-    expect(screen.getByText(/app · auth-rework · feat\/swarm-1 · /)).toBeInTheDocument();
+    expect(screen.getByText(/app · Auth rework · feat\/swarm-1 · /)).toBeInTheDocument();
   });
 });
 

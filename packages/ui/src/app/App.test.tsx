@@ -298,7 +298,7 @@ describe("App shell", () => {
   it("drops the Environment down from the top bar over split panes", async () => {
     windowWidth(true);
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /^feat\/login/ });
+    await screen.findByRole("button", { name: /^Login/ });
     const shell = container.querySelector(".shell");
     // A single pane has the tray over it, open: no button beside it.
     expect(screen.queryByRole("button", { name: "Environment" })).toBeNull();
@@ -354,7 +354,7 @@ describe("App shell", () => {
   it("lists the repository's worktrees as workspaces, with what their agents are doing", async () => {
     render(<App />);
     const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
-    const row = await lists.findByRole("button", { name: /^feat\/login/ });
+    const row = await lists.findByRole("button", { name: /^Login/ });
     expect(row).toHaveTextContent("claude · working");
     expect(lists.getByRole("button", { name: /^main/ })).toHaveAttribute("aria-current", "true");
 
@@ -365,7 +365,7 @@ describe("App shell", () => {
 
   it("selects workspaces with Mod+1…9 and collapses the sidebar to the pill with Mod+B", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /^feat\/login/ });
+    await screen.findByRole("button", { name: /^Login/ });
     await userEvent.keyboard("{Control>}2{/Control}");
     expect(useShell.getState().activeWorktree).toBe("/code/app-feature");
 
@@ -380,7 +380,7 @@ describe("App shell", () => {
 
   it("opens a second tab: the strip appears, the tool takes the pane and the tray goes into its button", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /^feat\/login/ });
+    await screen.findByRole("button", { name: /^Login/ });
     await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
 
     const strip = within(screen.getByRole("tablist"));
@@ -413,7 +413,7 @@ describe("App shell", () => {
   it("has the Environment beside an editor, open on Files, and then as it was", async () => {
     windowWidth(true);
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /^feat\/login/ });
+    await screen.findByRole("button", { name: /^Login/ });
     const tray = within(screen.getByRole("complementary", { name: "Environment" }));
     const showing = (name: string) =>
       expect(tray.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
@@ -439,7 +439,7 @@ describe("App shell", () => {
   it("splits side by side with Mod+\\ without remounting a tab's view, and back", async () => {
     windowWidth(true);
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /^feat\/login/ });
+    await screen.findByRole("button", { name: /^Login/ });
     const agentView = container.querySelector('.st-view[data-kind="agent"]');
     await userEvent.keyboard("{Control>}[Backslash]{/Control}");
 
@@ -458,7 +458,7 @@ describe("App shell", () => {
 
   it("moves the visible tab into a new pane from the command palette's commands", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("button", { name: /^feat\/login/ });
+    await screen.findByRole("button", { name: /^Login/ });
     await userEvent.click(screen.getByRole("button", { name: "New terminal" }));
     const terminalView = container.querySelector('.st-view[data-kind="term"]');
     expect(runCommand("layout.split.right")).toBe(true);

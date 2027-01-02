@@ -186,7 +186,8 @@ export async function workspaces(
     const rows = Array.from(
       list.querySelectorAll(${JSON.stringify(`${WORKSPACE_ROW}, ${WORKTREE_ROW}`)}),
     ).filter(reachable).map((row) => ({
-      branch: (row.querySelector(".sb-branch")?.textContent ?? "").trim(),
+      // A workspace's row shows a title read from its branch, and says the branch in data-branch.
+      branch: (row.dataset.branch ?? row.querySelector(".sb-branch")?.textContent ?? "").trim(),
       path: (row.getAttribute("title") ?? "").split("\\n")[0],
       nested: row.matches(${JSON.stringify(WORKTREE_ROW)}),
       current: row.getAttribute("aria-current") === "true",

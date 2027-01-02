@@ -11,6 +11,7 @@ import {
 import { type Command, useCommands } from "../../app/commands";
 import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
+import { branchTitle } from "../../app/workspace/naming";
 import {
   leaveRepo,
   leaveWorktree,
@@ -75,11 +76,15 @@ export function worktreeLabel(worktree: Worktree): string {
   return worktree.path.split("/").filter(Boolean).pop() ?? worktree.path;
 }
 
-/** What a workspace is called: its name, else its first worktree's branch. */
+/**
+ * What a workspace is called, as the sidebar calls it: its name, else its
+ * first worktree's branch read as a title; main's is its branch as it is.
+ */
 export function groupName(group: WorkspaceGroup, worktrees: Worktree[]): string {
   if (group.name) return group.name;
   const first = worktrees.find((worktree) => samePath(worktree.path, group.worktrees[0] ?? ""));
-  return first ? worktreeLabel(first) : "workspace";
+  if (!first) return "workspace";
+  return first.main ? worktreeLabel(first) : branchTitle(worktreeLabel(first));
 }
 
 /** "Own workspace", sent as `workspace: null`. */

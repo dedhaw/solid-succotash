@@ -8,7 +8,6 @@ const kept = (acts: string) =>
     )?.[1],
   );
 
-it("keeps a worktree's row clear of its 44px buttons on a phone", () => {
+it("keeps a worktree's row clear of its 44px button on a phone", () => {
   expect(kept("sb-acted")).toBeGreaterThanOrEqual(44);
-  expect(kept("sb-acts-2")).toBeGreaterThanOrEqual(88);
 });

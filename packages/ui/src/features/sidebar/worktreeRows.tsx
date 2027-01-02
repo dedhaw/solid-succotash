@@ -1,27 +1,24 @@
 /**
  * A workspace that holds several worktrees lists them under its row: branch,
  * status dot and pull request badge, the current one lit (the one new tabs
- * open in). A press makes one current, selecting its workspace. Hover
- * actions: Move to… (another workspace, or one of its own) and Remove. Also
- * here: the row's "Add worktree" field and the field a workspace's name is
+ * open in). A press makes one current, selecting its workspace. Dragged, it
+ * moves to another workspace or into one of its own (drag.ts). Hover action:
+ * Remove. Also here: the row's "Add worktree" field and the field a workspace's name is
  * typed in (double-click, F2).
  */
-import { ArrowRightLeft } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { BranchIcon, XIcon } from "../../app/icons/ws";
 import { LoaderMark } from "../../app/ui/Loader";
 import {
   samePath,
   selectWorktree,
-  useWorkspace,
   type Workspace,
   type WorkspaceWorktree,
 } from "../../app/workspace/store";
 import { PullBadge } from "../worktrees/PullBadge";
 import { describePull, usePull } from "../worktrees/pulls";
-import { addWorktree, isGroup, moveToWorkspace, nameWorkspace, removeOneWorktree } from "./actions";
+import { addWorktree, isGroup, nameWorkspace, removeOneWorktree } from "./actions";
 import { armRowDrag } from "./drag";
-import { RowMenu } from "./RowMenu";
 import { type Presence, Row, usePresence } from "./rows";
 
 const STATUS_WORDS: Record<WorkspaceWorktree["status"], string> = {
@@ -30,45 +27,6 @@ const STATUS_WORDS: Record<WorkspaceWorktree["status"], string> = {
   needs: ", needs you",
   done: ", done",
 };
-
-/** The workspaces a worktree of `from` can move to: the other ones the daemon keeps, never main's. */
-function useMoveTargets(from: Workspace): Workspace[] {
-  const workspaces = useWorkspace((state) => state.workspaces);
-  return useMemo(
-    () =>
-      workspaces.filter(
-        (workspace) => isGroup(workspace) && !workspace.main && workspace.id !== from.id,
-      ),
-    [workspaces, from.id],
-  );
-}
-
-/** "Move to…": a menu of the other workspaces and "Own workspace". */
-function MoveMenu({ worktree, from }: { worktree: WorkspaceWorktree; from: Workspace }) {
-  const targets = useMoveTargets(from);
-  return (
-    <RowMenu
-      label={`Move ${worktree.branch} to another workspace`}
-      title="Move to…"
-      menuLabel={`Move ${worktree.branch} to`}
-      icon={<ArrowRightLeft size={12} strokeWidth={1.7} aria-hidden="true" />}
-      items={[
-        ...targets.map((target) => ({
-          key: target.id,
-          icon: <BranchIcon size={13} />,
-          label: <span className="sb-move-name">{target.name}</span>,
-          run: () => void moveToWorkspace(worktree, target),
-        })),
-        {
-          key: "own workspace",
-          icon: <ArrowRightLeft size={13} strokeWidth={1.6} aria-hidden="true" />,
-          label: "Own workspace",
-          run: () => void moveToWorkspace(worktree, null),
-        },
-      ]}
-    />
-  );
-}
 
 interface Listed {
   id: string;
@@ -91,14 +49,9 @@ function WorktreeRow({
   const pull = usePull(worktree.path);
   const movable = isGroup(workspace) && !workspace.main && !worktree.main;
   const removable = !worktree.main;
-  const acts = Number(movable) + Number(removable);
   return (
     <Row entering={row.entering} leaving={row.leaving} order={at} className="sb-wt">
-      <div
-        className={
-          acts > 1 ? "sb-wt-main sb-acted sb-acts-2" : acts ? "sb-wt-main sb-acted" : "sb-wt-main"
-        }
-      >
+      <div className={removable ? "sb-wt-main sb-acted" : "sb-wt-main"}>
         <button
           type="button"
           className={current ? "sb-row sb-row-wt sb-cur" : "sb-row sb-row-wt"}
@@ -135,20 +88,17 @@ function WorktreeRow({
             />
           </span>
         </button>
-        {acts > 0 ? (
+        {removable ? (
           <div className="sb-acts sb-acts-wt">
-            {movable ? <MoveMenu worktree={worktree} from={workspace} /> : null}
-            {removable ? (
-              <button
-                type="button"
-                className="ws-iconbtn sb-act sb-act-close"
-                aria-label={`Remove worktree ${worktree.branch}`}
-                title="Remove worktree"
-                onClick={() => void removeOneWorktree(worktree)}
-              >
-                <XIcon size={12} />
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className="ws-iconbtn sb-act sb-act-close"
+              aria-label={`Remove worktree ${worktree.branch}`}
+              title="Remove worktree"
+              onClick={() => void removeOneWorktree(worktree)}
+            >
+              <XIcon size={12} />
+            </button>
           </div>
         ) : null}
       </div>

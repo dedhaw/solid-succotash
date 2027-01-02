@@ -4,10 +4,12 @@
  * chat instead of Allow. A row whose request was answered (here or anywhere else)
  * collapses away.
  */
+
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { toast } from "../../app/overlays";
 import { useShell } from "../../app/store";
 import { findTab } from "../../app/workspace/model";
+import { branchTitle } from "../../app/workspace/naming";
 import {
   baseName,
   describeWorktree,
@@ -77,7 +79,11 @@ export function placeOf(home: string): string {
   if (!where) return baseName(home);
   const group = workspaceOfPath(home);
   const named =
-    group !== undefined && group.worktrees.length > 1 && group.name !== where.branch
+    group !== undefined &&
+    group.worktrees.length > 1 &&
+    // Called by that branch, as it is or read as a title: the branch alone says it.
+    group.name !== where.branch &&
+    group.name !== branchTitle(where.branch)
       ? `${group.name} · `
       : "";
   return `${where.repo.name} · ${named}${where.branch}`;

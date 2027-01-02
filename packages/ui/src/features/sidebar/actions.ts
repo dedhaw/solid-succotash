@@ -4,6 +4,7 @@
  * worktree's do: move it to another workspace, remove it.
  */
 import { confirm, toast } from "../../app/overlays";
+import { branchTitle } from "../../app/workspace/naming";
 import {
   leaveWorktree,
   selectWorktree,
@@ -243,13 +244,16 @@ export async function moveToWorkspace(
 }
 
 /**
- * Names a workspace. Empty, or its first worktree's branch typed back:
- * no name of its own, so it shows that branch again.
+ * Names a workspace. Empty, or the title it has from its first worktree's
+ * branch typed back: no name of its own, so it shows that title again.
  */
 export async function nameWorkspace(workspace: Workspace, typed: string): Promise<void> {
   const name = typed.trim();
   const branch = workspace.worktrees[0]?.branch ?? workspace.branch;
-  const next = name === "" || name === branch ? null : name;
+  // The title the row shows anyway is no name either. The branch typed as it
+  // is written stays, where the row would otherwise read it as a title.
+  const title = workspace.main ? branch : branchTitle(branch);
+  const next = name === "" || name === title ? null : name;
   try {
     await renameWorkspace(workspace.id, next);
   } catch (failure) {

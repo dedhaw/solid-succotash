@@ -443,7 +443,8 @@ workspace of its own.
   the workspace with that worktree current).
 - **Otherwise** (it started a workspace of its own, or joined one that is
   not selected), the rules below hold.
-- The new workspace's row appears, marked as opened by that agent.
+- The new workspace's row appears; its accessible name says it was opened
+  by that agent (the row has no icon to show it).
 - **The agent moved there** (`moved`): it is listed in the new workspace at
   once and no longer in `from`, without waiting for the lists (`agentMoved`
   on both stores; `agents`/`moved` does the same for a terminal agent, whose
@@ -741,12 +742,20 @@ staggered rise.
   workspaces are out of sight, `.sb-ws-scroll` carries `data-more-below`
   or `data-more-above` (`scrollHints`): that edge fades into the tray under
   a chevron (`.sb-more`).
-- **Workspaces**: one row per `workspaces[]` entry: branch, a subtitle
+- **Workspaces**: one row per `workspaces[]` entry: its name, a subtitle
   (`your checkout` for an idle main, else `<provider name> · working 2m |
   needs you | done | idle`, with `waiting on checks` or `merging` in place of
   `working` while the agent's commands say so (`waits`); names come from `/api/agents/providers`, asked for
   once a workspace has a harness), the status dot (`data-status`), the Mod+n
-  hint. Click selects. A highlight (`li.sb-hl`) slides behind the selected
+  hint. The name is the one it was given, else its first worktree's branch
+  read as a title (`branchTitle`, `app/workspace/naming.ts`: the part after
+  the last slash, dashes and underscores as spaces, a capital first, so
+  `feat/pin-and-drag` reads "Pin and drag"; a name with none of those, and
+  main's, is shown as it is). It is drawn in the interface's font and the row
+  has no icon: the branches are the nested rows, which keep theirs. A
+  one-worktree workspace's tooltip has a line "Branch feat/pin-and-drag"
+  when the name is not the branch, and the row's button carries the branch
+  as `data-branch`. Click selects. A highlight (`li.sb-hl`) slides behind the selected
   row. On hover or focus the dot and hint give way to **Reveal in Finder**
   (only where `canReveal()`, `lib/native.ts`), **Add worktree** (below) and,
   except on main, **Close**: `actions.ts` asks with one `confirm` that lists
@@ -765,11 +774,14 @@ staggered rise.
   worktree becomes current. The highlight covers the whole item and follows
   it as nested rows grow in and collapse out (`usePresence` per list, and a
   `ResizeObserver` on the rows). A one-worktree workspace nests nothing and
-  looks as it always did. Each nested row's hover actions: **Move to…** (a
-  menu drawn on `document.body`, since the list clips: the other workspaces
-  the daemon keeps, never main's, then **Own workspace**; `moveWorktree`,
-  `workspace: null` for its own) and **Remove worktree** (a confirm, the
-  same force-once ask, one toast). Main's worktree has neither.
+  looks as it always did. Each nested row's one hover action is **Remove
+  worktree** (a confirm, the same force-once ask, one toast); main's
+  worktree has none. A nested row moves to another workspace by dragging
+  (below), and for the keyboard the palette has, for the selected
+  workspace's current branch while it holds several, "Move <branch> to
+  workspace: <name>" (`workspace.moveBranch.<id>`: the other workspaces the
+  daemon keeps, never main's) and "Move <branch> to a workspace of its own"
+  (`workspace.moveBranch.own`; `moveWorktree`, `workspace: null`).
 - **Add worktree** (the workspace row's `+`, not on main): a branch field in
   a nested row; Enter → `createWorktree({ workspace: id })`, waits until it
   is listed, then `selectWorktree` makes it current. A refusal is shown under
@@ -792,8 +804,7 @@ staggered rise.
   - **A workspace's row** moves to another place among the pinned ones, or
     among the rest (`placeWorkspace`). For the keyboard: "Move this workspace
     up / down" (`workspace.moveUp`, `workspace.moveDown`).
-  - **A branch** (a worktree's row under a workspace of several, where
-    "Move to…" is offered) dropped on another workspace joins it
+  - **A branch** (a worktree's row under a workspace of several) dropped on another workspace joins it
     (`moveToWorkspace`); dropped near a row's edge, or under the last row, it
     becomes a workspace of its own, listed there. Main and a draft take none,
     and its own workspace is nowhere to drop it. It is not selected.
@@ -805,8 +816,8 @@ staggered rise.
 - **Rename a workspace**: double-click its row, or F2 on it: the name becomes
   a field (`WorkspaceNameField`). Enter or leaving it keeps the name
   (`renameWorkspace`, then the list is asked again), Escape does not, and an
-  empty name, or its first worktree's branch typed back, is `null`: the
-  branch shows again. Main can be named too.
+  empty name, or the title it had from its first worktree's branch typed
+  back, is `null`: the title from the branch shows again. Main can be named too.
 - **An older daemon** keeps no groups: a workspace's id is then its path
   (`isGroup` in `actions.ts` looks for `main:` / `ws_`). Add worktree, Move
   and Rename are not offered, and Close deletes the one worktree as before.
@@ -826,7 +837,7 @@ staggered rise.
   request #108 Title — checks passing"), which is also the row's description,
   the one place a screen reader hears of it (the row's name stays branch and
   status). The hover actions gain **Pull request #108** (first, on main
-  too): while it is open a menu (`RowMenu.tsx`, as for "Move to…") with **Open on
+  too): while it is open a menu (`RowMenu.tsx`) with **Open on
   GitHub**, **Fix failing checks…** and **Address comments…**
   (docs/features/worktrees.md, "Handing it to an agent"); once it is merged or
   closed a button that opens it. Opening shows the page in a browser tab as a
@@ -836,7 +847,8 @@ staggered rise.
   `https:` or `http:` address is opened (`pullLink`, any host): with another
   the badge shows, and there is no hover action, no command and, on the
   Worktrees page, no button. The Worktrees page also says which workspace each
-  worktree is in (its name, else its first worktree's branch) and has a
+  worktree is in (its name, else its first worktree's branch read as a
+  title, as in the sidebar) and has a
   **Move to…** select (the other non-main workspaces, and "Own workspace"
   when it shares one); neither shows on an older daemon, for main, or for a
   hidden worktree. A draft shows nothing. The Worktrees settings
@@ -1236,7 +1248,7 @@ useCover("dialog", open, element);
   selected text of an editor even while a button has the focus.
 
 A small menu that opens at its own button and moves the focus in and out itself
-(a tab's **+**, the model menu, a row's "Move to…") needs none of this.
+(a tab's **+**, the model menu, a row's pull request menu) needs none of this.
 
 ### Views loaded on demand: `app/ui/lazyView.tsx` (shared)
 
