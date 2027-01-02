@@ -34,7 +34,7 @@ worth keeping only if it would go red when that journey breaks.
 ## Where things go
 
 For a fix in area `<area>` (connection, shell-state, terminal, agents,
-worktrees, editor, machines, relay, notifications, models):
+worktrees, editor, machines, relay, notifications, models, scrolling):
 
 | What | Where |
 |---|---|
@@ -96,7 +96,7 @@ and `{persona} sees "{text}" in the {place}` both match the same step.
 
 ## Fixture repositories
 
-`scripts/bdd.sh` creates `repo-01` .. `repo-90` for every run. Each has
+`scripts/bdd.sh` creates `repo-01` .. `repo-94` for every run. Each has
 `README.md`, `notes.txt` (`notes for repo-NN`), `greeting` (`greetings from
 repo-NN`), `src/main.rs` and one commit on `main`. Steps refer to them by
 name; the driver turns a name into a path with `repoPath(ctx, "repo-NN")`.
@@ -162,6 +162,7 @@ finds one that is not a stand-in. A stand-in has `stand-in` in its version.
 | 62-66 | questions |
 | 67-70 | edits |
 | 49-50, 78-89 | harnesses |
+| 91-94 | scrolling |
 
 ## A worked example
 
