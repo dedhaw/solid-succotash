@@ -1515,13 +1515,11 @@ impl ClaudeCodec {
                 }
                 self.in_turn = true;
             }
-            Some("cancelled") => {
-                if self.held.remove(id) {
-                    updates.push(Update::Withdrawn {
-                        id: id.to_string(),
-                        done: true,
-                    });
-                }
+            Some("cancelled") if self.held.remove(id) => {
+                updates.push(Update::Withdrawn {
+                    id: id.to_string(),
+                    done: true,
+                });
             }
             // `queued` (also said a second time when an interrupt leaves the
             // message where it is) and `completed` change nothing here.

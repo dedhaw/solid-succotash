@@ -934,7 +934,7 @@ struct Held {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sent {
     /// It is in the transcript: the agent has it.
-    Said(ChatItem),
+    Said(Box<ChatItem>),
     /// The agent works and holds it. Its item comes when the agent takes it.
     Held,
 }
@@ -1532,7 +1532,7 @@ impl Service {
         images: &[ChatImageRef],
     ) -> Result<ChatItem> {
         match self.send_queued(id, text, images, None).await? {
-            Sent::Said(item) => Ok(item),
+            Sent::Said(item) => Ok(*item),
             Sent::Held => unreachable!("only a message with a queue id is held"),
         }
     }
@@ -1589,12 +1589,12 @@ impl Service {
                 if !state.session.running {
                     revive(&self.launcher, &entry, &mut state, true)?;
                     state.person_writes();
-                    return Ok(Sent::Said(state.say_as(&text, kept, queue_id)));
+                    return Ok(Sent::Said(Box::new(state.say_as(&text, kept, queue_id))));
                 }
                 if state.stdin.is_some() {
                     if !state.turn_active {
                         state.person_writes();
-                        return Ok(Sent::Said(state.say_as(&text, kept, queue_id)));
+                        return Ok(Sent::Said(Box::new(state.say_as(&text, kept, queue_id))));
                     }
                     // Not into a turn that is being stopped: the agent would
                     // start on the message as soon as it has let go.
@@ -2873,7 +2873,7 @@ impl State {
         let recent = self.items.iter().rev().take(SENT_AS_ITEMS);
         recent
             .filter(|item| matches!(&item.body, ChatItemBody::User { queue_id: Some(id), .. } if id == queue_id))
-            .map(|item| Sent::Said(item.clone()))
+            .map(|item| Sent::Said(Box::new(item.clone())))
             .next()
     }
 

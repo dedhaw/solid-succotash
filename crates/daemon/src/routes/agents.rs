@@ -193,7 +193,7 @@ async fn send_message(
         .send_queued(&id, &message.text, &message.images, queue_id)
         .await?;
     Ok(match sent {
-        Sent::Said(item) => (StatusCode::CREATED, Json(Some(item))),
+        Sent::Said(item) => (StatusCode::CREATED, Json(Some(*item))),
         // The agent works and holds the message: its item comes later.
         Sent::Held => (StatusCode::ACCEPTED, Json(None)),
     })
