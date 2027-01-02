@@ -777,6 +777,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   const pullStep = session?.status === "needs" ? undefined : session?.pull_step;
   /** What the agent says it is doing; said also while a sub-agent's row shows that it works. */
   const activity = session?.status === "working" ? session.activity : undefined;
+  /** What the turn has written so far: said beside the dots, whenever they show. */
+  const turnTokens = session?.status === "working" ? session.turn_tokens : undefined;
   const thinking = pendingShown || activity !== undefined || showsThinking(items, session?.status);
   /** A call of the sub-agent on show is running: its row says that it works. */
   const subLast = sub?.items[sub.items.length - 1];
@@ -2329,6 +2331,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             pendingImages={pendingShown && pending ? pending.images : undefined}
             thinking={thinking}
             activity={activity}
+            turnTokens={turnTokens}
             error={error}
             harness={name}
             visible={visible && !sub && !flow}

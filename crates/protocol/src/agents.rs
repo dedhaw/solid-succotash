@@ -1151,6 +1151,15 @@ pub struct ChatSession {
     /// count alone are published about once a second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ChatActivity>,
+    /// Tokens the agent has written in the turn that is running, so far:
+    /// the provider's own count of every answer of the turn that is
+    /// complete, plus a running count of the one being written (which its
+    /// own count replaces when it is complete, so the number can step back a
+    /// little). The turn's `result` item has the final count. Absent when no
+    /// turn runs, and for a provider that does not say. Changes of it alone
+    /// are published about once a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_tokens: Option<u64>,
     /// How full the context window is, as of the end of the last turn.
     /// Absent until a turn has ended, or if the provider does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]

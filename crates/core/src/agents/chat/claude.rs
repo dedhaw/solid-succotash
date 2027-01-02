@@ -101,6 +101,12 @@
 //!   [`super::workflow`].
 //! - While a `thinking` block is streamed, `system`/`thinking_tokens` lines
 //!   count its tokens (`estimated_tokens`); the thinking itself comes empty.
+//!   The count is a guess: 232 and 543 for thinking that was 96 and 493.
+//! - What an answer took is known when it is complete: its `message_delta`
+//!   event has `usage.output_tokens`, thinking included. The ones of a turn
+//!   add up to the `usage.output_tokens` of its `result` line (171 + 579 =
+//!   750, seen with 2.1.352). `message_start` and the `assistant` lines have
+//!   a `usage.output_tokens` too, which is a placeholder (2 or 3).
 //!   `system`/`status` with `status: "compacting"` lasts until the next
 //!   status line, and `compact_boundary` has `compact_metadata` (`trigger`,
 //!   `pre_tokens`, `post_tokens`).
@@ -368,6 +374,8 @@ pub struct ClaudeCodec {
     thinking: bool,
     /// The CLI said it is compacting, and has not said anything else since.
     compacting: bool,
+    /// What the agent wrote in this turn, for [`Update::TurnTokens`].
+    written: Written,
     /// The mode the CLI last named, when it is one the app does not offer.
     other_mode: Option<String>,
     context_requests: u64,
@@ -429,6 +437,7 @@ impl ClaudeCodec {
             reported: HashSet::new(),
             thinking: false,
             compacting: false,
+            written: Written::default(),
             other_mode: None,
             context_requests: 0,
             effort_requests: 0,
@@ -483,6 +492,15 @@ impl ClaudeCodec {
             updates.push(Update::ToolBackground {
                 key: id.to_string(),
             });
+        }
+    }
+
+    /// Says how much the agent has written in this turn, if that changed.
+    fn tell_written(&mut self, updates: &mut Vec<Update>) {
+        let total = self.written.total();
+        if total != self.written.told {
+            self.written.told = total;
+            updates.push(Update::TurnTokens(total));
         }
     }
 
@@ -883,6 +901,8 @@ impl ClaudeCodec {
             self.thinking = thinks;
             updates.push(Update::Activity(self.activity(None)));
         }
+        self.written.note(event);
+        self.tell_written(updates);
         match event["type"].as_str() {
             Some("message_start") => self.closed_text = None,
             Some("content_block_start") => {
@@ -1223,6 +1243,8 @@ impl ClaudeCodec {
                     count(&message["estimated_tokens"]),
                 ) {
                     updates.push(Update::Activity(self.activity(Some(tokens))));
+                    self.written.thought(tokens);
+                    self.tell_written(updates);
                 }
             }
             Some("informational") => {
@@ -1479,6 +1501,8 @@ impl ClaudeCodec {
             (self.thinking, self.compacting) = (false, false);
             updates.push(Update::Activity(None));
         }
+        // The next turn counts from nothing.
+        self.written = Written::default();
         let total = message["total_cost_usd"].as_f64();
         // This turn's own cost: the line's figure for it, else what the
         // total grew by since the line before.
@@ -1603,6 +1627,71 @@ pub(super) fn task_usage(usage: &Value) -> SubagentProgress {
 }
 
 /// A count as a `u32`. `None` for what is not a whole number that fits.
+/// The tokens the agent has written in the turn that is running: the CLI's
+/// own count of each answer that is complete, and a running count of the one
+/// that is being written, which has no count of its own until it is.
+#[derive(Debug, Default)]
+struct Written {
+    /// The answers of this turn that are complete, as the CLI counted them.
+    complete: u64,
+    /// The CLI's count of the answer at hand, once it has said it.
+    counted: Option<u64>,
+    /// The thinking of the answer at hand: its blocks that have ended, and
+    /// the CLI's running count of the one that has not.
+    thought: u64,
+    thinking: u64,
+    /// Characters of text and of tool input written in the answer at hand.
+    chars: u64,
+    /// The total last told.
+    told: u64,
+}
+
+/// About how many characters a token is, where only the characters are known.
+const CHARS_A_TOKEN: u64 = 4;
+
+impl Written {
+    /// Takes an event of the agent's own stream.
+    fn note(&mut self, event: &Value) {
+        match event["type"].as_str() {
+            Some("message_start" | "message_stop") => self.answer_ends(),
+            // One thinking block has ended; the next counts from nothing.
+            Some("content_block_start" | "content_block_stop") => {
+                self.thought += std::mem::take(&mut self.thinking);
+            }
+            Some("content_block_delta") => {
+                let delta = &event["delta"];
+                let text = delta["text"].as_str().or(delta["partial_json"].as_str());
+                self.chars += text.map_or(0, |text| text.chars().count() as u64);
+            }
+            Some("message_delta") => {
+                if let Some(tokens) = event["usage"]["output_tokens"].as_u64() {
+                    self.counted = Some(tokens);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The CLI's running count of the thinking block that is open.
+    fn thought(&mut self, tokens: u32) {
+        self.thinking = u64::from(tokens);
+    }
+
+    /// The answer at hand is over, or another begins: its count is kept. One
+    /// that ended with no count (it was cut off) is not in the turn's.
+    fn answer_ends(&mut self) {
+        self.complete += self.counted.take().unwrap_or(0);
+        (self.thought, self.thinking, self.chars) = (0, 0, 0);
+    }
+
+    fn total(&self) -> u64 {
+        let writing = self
+            .counted
+            .unwrap_or_else(|| self.thought + self.thinking + self.chars.div_ceil(CHARS_A_TOKEN));
+        self.complete + writing
+    }
+}
+
 pub(super) fn count(value: &Value) -> Option<u32> {
     value.as_u64().and_then(|count| u32::try_from(count).ok())
 }
@@ -2694,6 +2783,13 @@ mod tests {
         codec.decode(&value.to_string())
     }
 
+    /// As `decode`, less the running count of the turn's tokens.
+    fn decode_words(codec: &mut ClaudeCodec, value: Value) -> Vec<Update> {
+        let mut updates = decode(codec, value);
+        updates.retain(|update| !matches!(update, Update::TurnTokens(_)));
+        updates
+    }
+
     #[test]
     fn starts_the_cli_in_streaming_mode_with_prompts_routed_to_us() {
         let args = ClaudeAdapter.args();
@@ -2884,35 +2980,35 @@ mod tests {
         let stop = json!({ "type": "stream_event", "parent_tool_use_id": null,
             "event": { "type": "content_block_stop" } });
 
-        assert_eq!(decode(&mut codec, start.clone()), vec![]);
+        assert_eq!(decode_words(&mut codec, start.clone()), vec![]);
         assert_eq!(
-            decode(&mut codec, delta("Hel")),
+            decode_words(&mut codec, delta("Hel")),
             vec![Update::TextDelta {
                 key: "text-1".into(),
                 text: "Hel".into()
             }]
         );
         assert_eq!(
-            decode(&mut codec, full.clone()),
+            decode_words(&mut codec, full.clone()),
             vec![Update::TextEnd {
                 key: "text-1".into(),
                 text: Some("Hello".into())
             }]
         );
-        assert_eq!(decode(&mut codec, stop.clone()), vec![]);
+        assert_eq!(decode_words(&mut codec, stop.clone()), vec![]);
 
         // The other order: the stream stops first, then the full text arrives.
-        decode(&mut codec, start);
-        decode(&mut codec, delta("Hel"));
+        decode_words(&mut codec, start);
+        decode_words(&mut codec, delta("Hel"));
         assert_eq!(
-            decode(&mut codec, stop),
+            decode_words(&mut codec, stop),
             vec![Update::TextEnd {
                 key: "text-2".into(),
                 text: None
             }]
         );
         assert_eq!(
-            decode(&mut codec, full),
+            decode_words(&mut codec, full),
             vec![Update::TextEnd {
                 key: "text-2".into(),
                 text: Some("Hello".into())
@@ -4873,14 +4969,20 @@ mod tests {
         );
         assert_eq!(
             decode(&mut codec, count(50)),
-            vec![activity(ActivityKind::Thinking, Some(50))]
+            vec![
+                activity(ActivityKind::Thinking, Some(50)),
+                Update::TurnTokens(50)
+            ]
         );
         let delta = stream(json!({ "type": "content_block_delta", "index": 0,
             "delta": { "type": "thinking_delta", "thinking": "" } }));
         assert_eq!(decode(&mut codec, delta), vec![]);
         assert_eq!(
             decode(&mut codec, count(269)),
-            vec![activity(ActivityKind::Thinking, Some(269))]
+            vec![
+                activity(ActivityKind::Thinking, Some(269)),
+                Update::TurnTokens(269)
+            ]
         );
         let stop = stream(json!({ "type": "content_block_stop", "index": 0 }));
         assert_eq!(decode(&mut codec, stop), vec![Update::Activity(None)]);
@@ -4947,6 +5049,100 @@ mod tests {
             json!({ "type": "result", "subtype": "error_during_execution", "is_error": true }),
         );
         assert_eq!(end[0], Update::Activity(None));
+    }
+
+    /// The lines of a turn with two answers, as Claude Code 2.1.352 printed
+    /// them: a thought and a call, then a thought and the words.
+    #[test]
+    fn what_a_turn_wrote_is_counted_as_it_comes_and_as_the_cli_counts_it() {
+        let mut codec = codec();
+        let tokens = |codec: &mut ClaudeCodec, value: Value| {
+            decode(codec, value)
+                .into_iter()
+                .filter_map(|update| match update {
+                    Update::TurnTokens(tokens) => Some(tokens),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let none: Vec<u64> = Vec::new();
+        let begins = || {
+            stream(json!({ "type": "message_start",
+            "message": { "usage": { "input_tokens": 2, "output_tokens": 3 } } }))
+        };
+        let block = |kind: &str| {
+            stream(json!({ "type": "content_block_start", "index": 0,
+            "content_block": { "type": kind } }))
+        };
+        let thought = |tokens: u64| json!({ "type": "system", "subtype": "thinking_tokens", "estimated_tokens": tokens });
+        let delta = |delta: Value| stream(json!({ "type": "content_block_delta", "delta": delta }));
+        let stop = || stream(json!({ "type": "content_block_stop", "index": 0 }));
+        let counted = |tokens: u64| {
+            stream(
+                json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" },
+            "usage": { "input_tokens": 2, "output_tokens": tokens } }),
+            )
+        };
+        let ends = || stream(json!({ "type": "message_stop" }));
+
+        // The placeholder of a message's start is no count.
+        assert_eq!(tokens(&mut codec, begins()), none);
+        assert_eq!(tokens(&mut codec, block("thinking")), none);
+        assert_eq!(tokens(&mut codec, thought(50)), [50]);
+        assert_eq!(tokens(&mut codec, thought(232)), [232]);
+        assert_eq!(tokens(&mut codec, stop()), none);
+        // A call's input counts as it is written: four characters a token.
+        assert_eq!(tokens(&mut codec, block("tool_use")), none);
+        let input = delta(json!({ "type": "input_json_delta", "partial_json": "" }));
+        assert_eq!(tokens(&mut codec, input), none);
+        let input = delta(json!({ "type": "input_json_delta",
+            "partial_json": "{\"command\": \"echo" }));
+        assert_eq!(tokens(&mut codec, input), [237]);
+        assert_eq!(tokens(&mut codec, stop()), none);
+        // The answer is complete: the CLI's own count takes the place of ours.
+        assert_eq!(tokens(&mut codec, counted(171)), [171]);
+        assert_eq!(tokens(&mut codec, ends()), none);
+
+        // The next answer of the turn adds to it.
+        assert_eq!(tokens(&mut codec, begins()), none);
+        assert_eq!(tokens(&mut codec, block("thinking")), none);
+        assert_eq!(tokens(&mut codec, thought(543)), [714]);
+        assert_eq!(tokens(&mut codec, stop()), none);
+        assert_eq!(tokens(&mut codec, block("text")), none);
+        let words = delta(json!({ "type": "text_delta", "text": "The sky is blue." }));
+        assert_eq!(tokens(&mut codec, words), [718]);
+        // A sub-agent's words are not the chat's.
+        let theirs = json!({ "type": "stream_event", "parent_tool_use_id": "a1", "event": {
+            "type": "content_block_delta",
+            "delta": { "type": "text_delta", "text": "Looking into it." } } });
+        assert_eq!(tokens(&mut codec, theirs), none);
+        assert_eq!(tokens(&mut codec, stop()), none);
+        assert_eq!(tokens(&mut codec, counted(579)), [750]);
+        assert_eq!(tokens(&mut codec, ends()), none);
+
+        // The turn's end has the same count, and the next turn starts at nothing.
+        let result = json!({ "type": "result", "subtype": "success", "is_error": false,
+            "usage": { "output_tokens": 750 } });
+        let end = decode(&mut codec, result);
+        assert!(
+            matches!(
+                end.as_slice(),
+                [
+                    Update::TurnEnd {
+                        output_tokens: Some(750),
+                        ..
+                    },
+                    ..
+                ]
+            ),
+            "{end:?}"
+        );
+        assert_eq!(tokens(&mut codec, begins()), none);
+        assert_eq!(tokens(&mut codec, block("text")), none);
+        let words = delta(json!({ "type": "text_delta", "text": "Hello" }));
+        assert_eq!(tokens(&mut codec, words), [2]);
+        // An answer that was cut off has no count, and is not in the turn's.
+        assert_eq!(tokens(&mut codec, begins()), [0]);
     }
 
     #[test]
