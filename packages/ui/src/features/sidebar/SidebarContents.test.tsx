@@ -120,6 +120,9 @@ function narrowScreen() {
   }));
 }
 
+/** The marks of a workspace row's agents: their names are its label. */
+const marks = (row: HTMLElement) => row.querySelector<HTMLElement>(".sb-agents");
+
 describe("subtitle", () => {
   const workspace = (over: Partial<Workspace>): Workspace => ({
     id: "/w",
@@ -133,28 +136,31 @@ describe("subtitle", () => {
     ...over,
   });
 
-  it("says who is doing what, and for how long while working", () => {
+  it("says what the agents do and for how long, and not whose they are", () => {
     const now = 10 * 60_000;
-    expect(subtitle(workspace({ main: true }), "Claude Code", now)).toBe("your checkout");
-    expect(subtitle(workspace({ status: "needs" }), "Codex", now)).toBe("Codex · needs you");
-    expect(subtitle(workspace({ status: "done" }), "opencode", now)).toBe("opencode · done");
+    expect(subtitle(workspace({ main: true }), now)).toBe("your checkout");
+    expect(subtitle(workspace({ status: "needs" }), now)).toBe("needs you");
+    expect(subtitle(workspace({ status: "needs", since: now - 4 * 60_000 }), now)).toBe(
+      "needs you 4m",
+    );
+    expect(subtitle(workspace({ status: "done" }), now)).toBe("done");
+    expect(subtitle(workspace({ status: "done", since: now - 5 * 60_000 }), now)).toBe("done 5m");
+    expect(subtitle(workspace({ status: "done", since: now - 50 * 3_600_000 }), now)).toBe(
+      "done 2d",
+    );
     // What it waits for, when its commands say.
     const waits = workspace({ status: "working", since: now - 3 * 60_000, waits: "checks" });
-    expect(subtitle(waits, "Codex", now)).toBe("Codex · waiting on checks 3m");
-    expect(subtitle({ ...waits, waits: "merging", since: null }, "Codex", now)).toBe(
-      "Codex · merging",
+    expect(subtitle(waits, now)).toBe("waiting on checks 3m");
+    expect(subtitle({ ...waits, waits: "merging", since: null }, now)).toBe("merging");
+    expect(subtitle({ ...waits, status: "needs", since: null }, now)).toBe("needs you");
+    expect(subtitle(workspace({ status: "working", since: 8 * 60_000 }), now)).toBe("working 2m");
+    expect(subtitle(workspace({ status: "working", since: now - 5_000 }), now)).toBe("working");
+    expect(subtitle(workspace({ status: "working", since: -55 * 60_000 }), now)).toBe(
+      "working 1h 5m",
     );
-    expect(subtitle({ ...waits, status: "needs" }, "Codex", now)).toBe("Codex · needs you");
-    expect(subtitle(workspace({ status: "working", since: 8 * 60_000 }), "Claude Code", now)).toBe(
-      "Claude Code · working 2m",
-    );
-    expect(subtitle(workspace({ status: "working", since: now - 5_000 }), "Claude Code", now)).toBe(
-      "Claude Code · working",
-    );
-    expect(
-      subtitle(workspace({ status: "working", since: -55 * 60_000 }), "Claude Code", now),
-    ).toBe("Claude Code · working 1h 5m");
-    expect(subtitle(workspace({ harness: null }), null, now)).toBe("idle");
+    expect(subtitle(workspace({ harness: null }), now)).toBe("idle");
+    // No time is said of an agent that does nothing.
+    expect(subtitle(workspace({ since: now - 5 * 60_000 }), now)).toBe("idle");
   });
 });
 
@@ -177,7 +183,7 @@ describe("Workspaces", () => {
     expect(document.querySelector(".sb-hl")).toHaveClass("sb-on");
   });
 
-  it("shows the harness by name with its status and a status dot", async () => {
+  it("shows the harness's mark, its status with the time, and a status dot", async () => {
     daemon((url) =>
       url.pathname === "/api/agents/providers"
         ? json([{ id: "claude", name: "Claude Code" }])
@@ -186,8 +192,47 @@ describe("Workspaces", () => {
     open([MAIN, LOGIN], [session("/code/app-login", "running", Date.now() - 2 * 60_000 - 500)]);
     render(<SidebarContents />);
     const login = rows("Workspaces")[1] as HTMLElement;
-    await waitFor(() => expect(login).toHaveTextContent("Claude Code · working 2m"));
+    await waitFor(() => expect(marks(login)).toHaveAccessibleName("Claude Code"));
+    expect(login.querySelector(".sb-sub")).toHaveTextContent(/^working 2m$/);
+    expect(marks(login)?.querySelectorAll(".ag-logo")).toHaveLength(1);
     expect(login.querySelector(".sb-dot")).toHaveAttribute("data-status", "working");
+  });
+
+  it("stacks the marks of a workspace's harnesses, the one used last on top", async () => {
+    daemon((url) =>
+      url.pathname === "/api/agents/providers"
+        ? json([
+            { id: "claude", name: "Claude Code" },
+            { id: "codex", name: "Codex" },
+          ])
+        : undefined,
+    );
+    const now = Date.now();
+    const claude = session("/code/app-login", "running", now - 5 * 60_000);
+    const codex = (at: number) => ({ ...session("/code/app-login", "running", at), id: "s-codex" });
+    open([MAIN, LOGIN], [claude, { ...codex(now - 60_000), provider: "codex" }]);
+    render(<SidebarContents />);
+    const login = () => rows("Workspaces")[1] as HTMLElement;
+    await waitFor(() => expect(marks(login())).toHaveAccessibleName("Codex, Claude Code"));
+    const stack = () => [
+      ...(marks(login())?.querySelectorAll<HTMLElement>(".sb-agent-mark") ?? []),
+    ];
+    expect(stack()).toHaveLength(2);
+    // The first is the one used last, and lies over the next.
+    expect(Number(stack()[0]?.style.zIndex)).toBeGreaterThan(Number(stack()[1]?.style.zIndex));
+    // Two agents of one harness are one mark.
+    act(() =>
+      store().syncDaemon(listing(MAIN, LOGIN), [
+        claude,
+        { ...claude, id: "s-claude-2", started_at_ms: now - 10_000 },
+        { ...codex(now - 60_000), provider: "codex" },
+      ]),
+    );
+    expect(marks(login())).toHaveAccessibleName("Claude Code, Codex");
+    expect(stack()).toHaveLength(2);
+    // Only the status and the time are said in words.
+    expect(login().querySelector(".sb-sub")).toHaveTextContent(/^working/);
+    expect(login().querySelector(".sb-sub")).not.toHaveTextContent(/Claude|Codex/);
   });
 
   it("marks a workspace an agent opened, and says which agent", async () => {
@@ -204,7 +249,8 @@ describe("Workspaces", () => {
     const [main, login, cart] = rows("Workspaces") as HTMLElement[];
     await waitFor(() => expect(cart).toHaveTextContent("Cart, opened by Claude Code"));
     // The agent is listed where it belongs: the workspace it opened does not say it works there.
-    expect(main).toHaveTextContent("Claude Code · working");
+    expect(marks(main as HTMLElement)).toHaveAccessibleName("Claude Code");
+    expect(main).toHaveTextContent("working");
     expect(cart).not.toHaveTextContent("working");
     expect(login).not.toHaveTextContent("opened by");
     // Nothing was selected for the user.
@@ -213,7 +259,7 @@ describe("Workspaces", () => {
 
   describe("harness names", () => {
     const working = () => [session("/code/app-login", "running", Date.now())];
-    const subline = () => (rows("Workspaces")[1] as HTMLElement).querySelector(".sb-sub");
+    const subline = () => marks(rows("Workspaces")[1] as HTMLElement);
 
     /** A stream the test opens by hand, as the daemon coming (back) does. */
     function stream() {
@@ -246,12 +292,12 @@ describe("Workspaces", () => {
       open([MAIN, LOGIN], working());
       render(<SidebarContents />);
       await waitFor(() => expect(calls).toContain("GET /api/agents/providers"));
-      await waitFor(() => expect(subline()).toHaveTextContent("claude · working"));
+      await waitFor(() => expect(subline()).toHaveAccessibleName("claude"));
 
       // The daemon is up: its stream opens.
       up = true;
       events.open();
-      await waitFor(() => expect(subline()).toHaveTextContent("Claude Code · working"));
+      await waitFor(() => expect(subline()).toHaveAccessibleName("Claude Code"));
     });
 
     it("drops the last daemon's names when the daemon changes, and ignores its late answer", async () => {
@@ -283,7 +329,7 @@ describe("Workspaces", () => {
       render(<SidebarContents />);
       await waitFor(() => expect(waiting).toHaveLength(1));
       await answer(0, { claude: "Claude Code" });
-      expect(subline()).toHaveTextContent("Claude Code · working");
+      expect(subline()).toHaveAccessibleName("Claude Code");
 
       // The stream reopening asks the first daemon once more; then the window moves.
       events.open();
@@ -296,13 +342,13 @@ describe("Workspaces", () => {
         "http://other.test",
       ]);
       // At once, before the other daemon has said anything: its id, not the old name.
-      expect(subline()).toHaveTextContent("claude · working");
+      expect(subline()).toHaveAccessibleName("claude");
 
       // The other daemon answers; an answer from before the change comes after it.
       await answer(2, { claude: "Claude (other machine)" });
-      expect(subline()).toHaveTextContent("Claude (other machine) · working");
+      expect(subline()).toHaveAccessibleName("Claude (other machine)");
       await answer(1, { claude: "Stale" });
-      expect(subline()).toHaveTextContent("Claude (other machine) · working");
+      expect(subline()).toHaveAccessibleName("Claude (other machine)");
     });
   });
 
@@ -972,10 +1018,8 @@ describe("A workspace with no worktree yet", () => {
       main: false,
       draft: { chats: [] },
     };
-    expect(subtitle(draft, null, 0)).toBe("no worktree yet");
-    expect(subtitle({ ...draft, harness: "claude", status: "working" }, "Claude Code", 0)).toBe(
-      "Claude Code · working",
-    );
+    expect(subtitle(draft, 0)).toBe("no worktree yet");
+    expect(subtitle({ ...draft, harness: "claude", status: "working" }, 0)).toBe("working");
   });
 });
 

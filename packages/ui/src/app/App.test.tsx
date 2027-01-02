@@ -355,7 +355,8 @@ describe("App shell", () => {
     render(<App />);
     const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
     const row = await lists.findByRole("button", { name: /^Login/ });
-    expect(row).toHaveTextContent("claude · working");
+    expect(row).toHaveTextContent("working");
+    expect(row.querySelector(".sb-agents")).toHaveAccessibleName("claude");
     expect(lists.getByRole("button", { name: /^main/ })).toHaveAttribute("aria-current", "true");
 
     await userEvent.click(row);
