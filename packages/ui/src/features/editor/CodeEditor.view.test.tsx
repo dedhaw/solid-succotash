@@ -118,8 +118,12 @@ describe("CodeEditor and the Tab key", () => {
     await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
     // The list does not take a key in its first moments, so that one typed
     // just before it showed is not taken for a choice.
+    // What Tab will write is shown ahead of the cursor, and is not text yet.
+    expect(view.dom.querySelector(".cm-ghost")?.textContent).toBe("habet");
+    expect(view.state.doc.toString()).toBe("const alphabet = 1;\nalp");
     await new Promise((resolve) => setTimeout(resolve, 120));
     tab(view);
+    expect(view.dom.querySelector(".cm-ghost")).toBeNull();
     expect(view.state.doc.toString()).toBe("const alphabet = 1;\nalphabet");
   });
 

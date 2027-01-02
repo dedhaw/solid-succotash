@@ -36,6 +36,10 @@ and a remote one.
   language, and counts the errors it found.
 - **Tab** takes the completion that is offered, as Enter does. With none on
   screen it indents.
+- **Preview.** While a completion is offered, the rest of the selected one
+  shows in faint text after the cursor: what Tab would write. It follows the
+  selection in the list, and shows only when the completion continues the
+  word being typed (`ghost.ts`).
 - **Run**: a play button in the header of a file that can be run. It saves
   the file and types the command for it into a terminal of the worktree: see
   "Running a file" below.
