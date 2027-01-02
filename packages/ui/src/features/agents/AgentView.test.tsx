@@ -894,8 +894,14 @@ describe("a running chat", () => {
     expect(line).toHaveClass("ag-on");
     expect(line.querySelectorAll("i")).toHaveLength(3);
     expect(line.textContent).toBe("~269 tokens");
+    // What the turn has written is the agent's own count: said in place of the guess.
+    emit(
+      "session",
+      chat({ seq: 10, activity: { kind: "thinking", tokens: 269 }, turn_tokens: 171 }),
+    );
+    expect(line.textContent).toBe("171 tokens");
     // A sub-agent's row still says that it works: no dots under it.
-    emit("session", chat({ seq: 10 }));
+    emit("session", chat({ seq: 11 }));
     expect(line).not.toHaveClass("ag-on");
   });
 
