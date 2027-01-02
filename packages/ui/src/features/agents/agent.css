@@ -65,9 +65,12 @@
   max-width: calc(100% - var(--ag-tray-clear, 0px)) !important;
 }
 
-/* A block steps aside, and back, in one short move. No specificity: a row
-   with a transition of its own keeps it. */
-:where(.ag-chat *) {
+/* A block steps aside, and back, in one short move when the tray comes or
+   goes (useTrayExclusion.ts says when). Not while the transcript scrolls: a
+   block that crosses the tray's edge is wrapped again at once, so the scroll
+   position can take up its new height in the same frame. No specificity: a
+   row with a transition of its own keeps it. */
+:where(.ag-scroll[data-tray-moving] .ag-chat *) {
   transition: margin-right var(--fast) var(--ease);
 }
 

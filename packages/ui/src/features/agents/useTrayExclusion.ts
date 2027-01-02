@@ -3,6 +3,11 @@
  * over the pane: see trayExclusion.ts for the rule. This hook measures the
  * tray and the transcript, and marks the rows again when either changes size,
  * the transcript scrolls or its content changes.
+ *
+ * A block that steps aside gets taller, and one that comes back shorter. The
+ * rows under the tray must not move for that: they are what is being read.
+ * So the scroll position takes up the difference before the paint, and the
+ * change shows only beside the tray.
  */
 import { type RefObject, useLayoutEffect, useRef } from "react";
 import { useTray } from "../../app/shell/useTray";
@@ -15,6 +20,31 @@ import {
   pageReader,
   plan,
 } from "./trayExclusion";
+
+/** A block that changes moves others across the tray's edge: how often they are looked at again. */
+const PASSES = 4;
+/** How long the rows take to step aside when the tray comes or goes (`--fast`, and a little). */
+const MOVE_MS = 220;
+
+const same = (one: Marks, other: Marks) =>
+  one.wrap.length === other.wrap.length &&
+  one.free.length === other.free.length &&
+  one.wrap.every((element, index) => element === other.wrap[index]) &&
+  one.free.every((element, index) => element === other.free[index]);
+
+/**
+ * A block under the tray that neither set of marks changes: the last one
+ * that is free, since every block that steps aside or comes back is before it.
+ */
+function below(had: Marks, next: Marks): Element | null {
+  let last: Element | null = null;
+  for (const element of [...had.free, ...next.free]) {
+    if (!element.isConnected) continue;
+    if (!last || last.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)
+      last = element;
+  }
+  return last;
+}
 
 /**
  * `scroller` is the transcript's scrolling element; its rows are the children
@@ -41,7 +71,25 @@ export function useTrayExclusion(scroller: RefObject<HTMLElement | null>) {
     let marks: Marks = NO_MARKS;
 
     const apply = () => {
-      marks = mark(marks, now ? plan(chat, now.edge, read) : NO_MARKS);
+      for (let pass = 0; pass < PASSES; pass += 1) {
+        const next = now ? plan(chat, now.edge, read) : NO_MARKS;
+        if (same(marks, next)) return;
+        const kept = below(marks, next);
+        const top = kept?.getBoundingClientRect().top ?? 0;
+        marks = mark(marks, next);
+        const moved = (kept?.getBoundingClientRect().top ?? 0) - top;
+        // Nothing moved: no block crossed the edge for it either.
+        if (moved === 0) return;
+        node.scrollTop += moved;
+      }
+    };
+
+    /** The rows step aside in one short move, but only for the tray: never while scrolling. */
+    let moving = 0;
+    const move = () => {
+      node.setAttribute("data-tray-moving", "");
+      window.clearTimeout(moving);
+      moving = window.setTimeout(() => node.removeAttribute("data-tray-moving"), MOVE_MS);
     };
 
     const measure = () => {
@@ -66,6 +114,7 @@ export function useTrayExclusion(scroller: RefObject<HTMLElement | null>) {
         },
       );
       if (next?.clear !== now?.clear) {
+        move();
         if (next) node.style.setProperty("--ag-tray-clear", `${next.clear}px`);
         else node.style.removeProperty("--ag-tray-clear");
       }
@@ -88,6 +137,7 @@ export function useTrayExclusion(scroller: RefObject<HTMLElement | null>) {
       node.removeEventListener("scroll", apply);
       window.removeEventListener("resize", measure);
       observer?.disconnect();
+      move();
       mark(marks, NO_MARKS);
       node.style.removeProperty("--ag-tray-clear");
     };

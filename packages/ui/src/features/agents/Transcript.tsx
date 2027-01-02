@@ -36,6 +36,10 @@ import { useTrayExclusion } from "./useTrayExclusion";
 
 /** Within this many pixels of the end counts as "at the end". */
 const STICK_PX = 48;
+/** A glide to the end covers about two thirds of what is left in this time. */
+const GLIDE_MS = 90;
+/** This near the end a glide is over. */
+const NEAR_PX = 2;
 
 /** A user's message longer than this, in lines or in characters, starts folded. */
 const LONG_LINES = 14;
@@ -451,15 +455,53 @@ export function Transcript({
     setAsking(waits && !stick.current && askBelow());
   }, [waits, arranged, askBelow]);
 
+  /** The glide to the end that is on its way: its next frame, and how far from the end it is. */
+  const gliding = useRef<{ frame: number; left: number } | null>(null);
+  useEffect(() => () => cancelAnimationFrame(gliding.current?.frame ?? 0), []);
   const toEnd = (smooth: boolean) => {
     const node = scroller.current;
     if (!node) return;
+    const end = () => node.scrollHeight - node.clientHeight;
     const glide = smooth && !reducedMotion() && typeof node.scrollTo === "function";
-    if (!glide) node.scrollTop = node.scrollHeight;
+    const on = gliding.current;
+    if (on) {
+      // A new row: the glide goes on from here. Anything else that grew is
+      // followed at once, so the glide is as far from the end as it was.
+      if (glide) on.left = Math.max(0, end() - node.scrollTop);
+      else node.scrollTop = end() - on.left;
+      lastTop.current = node.scrollTop;
+      return;
+    }
+    const left = glide ? end() - node.scrollTop : 0;
+    if (left <= NEAR_PX) node.scrollTop = node.scrollHeight;
     // Known at once, so the next scroll is compared with where this put it, or
     // with where the glide starts.
     lastTop.current = node.scrollTop;
-    if (glide) node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+    if (left <= NEAR_PX) return;
+    // Not the browser's smooth scroll: that one goes to where the end was when
+    // it set off, and anything that sets the position meanwhile ends it. The
+    // transcript grows as the agent writes and as rows step aside for the tray.
+    const state = { frame: 0, left };
+    let before = performance.now();
+    const step = (now: number) => {
+      // The reader scrolled up, or the view is gone.
+      if (!stick.current || !node.isConnected) {
+        gliding.current = null;
+        return;
+      }
+      state.left *= Math.exp(-Math.max(0, now - before) / GLIDE_MS);
+      before = now;
+      if (state.left <= NEAR_PX) {
+        gliding.current = null;
+        node.scrollTop = node.scrollHeight;
+      } else {
+        node.scrollTop = end() - state.left;
+        state.frame = requestAnimationFrame(step);
+      }
+      lastTop.current = node.scrollTop;
+    };
+    state.frame = requestAnimationFrame(step);
+    gliding.current = state;
   };
 
   // The dots say that it thinks: the words are the count beside them, or that it compacts.
