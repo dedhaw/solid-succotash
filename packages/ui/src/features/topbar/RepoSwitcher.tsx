@@ -365,6 +365,7 @@ export function RepoSwitcher() {
           aria-haspopup="menu"
           aria-expanded={open}
           title={withKeys("Switch repository", "Mod+O")}
+          data-command="repo.open"
           onClick={() => (open ? close() : setMenu(true))}
           onKeyDown={(event) => {
             if (event.key !== "ArrowDown" || open) return;

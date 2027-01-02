@@ -64,6 +64,7 @@ export function Sidebar({
         type="button"
         className="sb-foot sb-settings"
         aria-label="Settings"
+        data-command="settings.open"
         onClick={() => openSettings()}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}

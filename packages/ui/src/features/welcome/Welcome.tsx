@@ -67,7 +67,12 @@ export function Welcome() {
   if (!asking) {
     const opener = (
       <section className="wl-welcome" aria-label="Welcome">
-        <button type="button" className="wl-open" onClick={() => void askForRepository()}>
+        <button
+          type="button"
+          className="wl-open"
+          data-command="repo.open"
+          onClick={() => void askForRepository()}
+        >
           <span>Open a repository</span>
           {touch ? null : (
             <span className="wl-keys" aria-hidden="true">

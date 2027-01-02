@@ -72,6 +72,9 @@ export function shortBranch(branch: string): string {
   return branch.split("/").filter(Boolean).pop() ?? branch;
 }
 
+/** Whichever is on closes the tab in front: the shell's, or the tab's own feature's. */
+const CLOSE_COMMANDS = "shell.closeTab terminal.close editor.close browser.closeTab";
+
 interface TabButtonProps {
   pane: Pane;
   tab: Tab;
@@ -90,6 +93,8 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
   const main = useRef<HTMLDivElement>(null);
   const renaming = useIsRenaming(tab.id, "strip") && !leaving && !solo;
   const active = !leaving && pane.active === tab.id;
+  // The close key acts on the tab in front in the pane that has the focus.
+  const closesByKey = useWorkspace((state) => active && state.focusedPane === pane.id);
   const { Icon, Label, label } = tabKind(tab.kind);
   const title = titleOf(tab, label);
   const worktree = useTabWorktree(tab);
@@ -200,6 +205,7 @@ function TabButton({ pane, tab, first, leaving, settled, solo, onGone }: TabButt
         type="button"
         className="st-tab-btn st-tab-x"
         aria-label={`Close ${tabTitle(tab) ?? label} tab${tab.dirty ? " (unsaved changes)" : ""}`}
+        data-command={closesByKey ? CLOSE_COMMANDS : undefined}
         onClick={(event) => {
           event.stopPropagation();
           closeTab(pane.id, tab.id);

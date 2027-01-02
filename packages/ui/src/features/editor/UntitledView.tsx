@@ -224,6 +224,7 @@ export function UntitledView({ tab, visible, focused }: TabViewProps) {
                 type="button"
                 className="ed-btn ed-quiet"
                 title={`Save as… (${formatShortcut(SAVE_AS_SHORTCUT)})`}
+                data-command="editor.saveAs"
                 onClick={() => askSave(tab.id)}
               >
                 Save as…

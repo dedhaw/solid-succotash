@@ -11,6 +11,7 @@
  */
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
+import { useCovers } from "../covers";
 import { shortcutsOf } from "./shortcuts";
 import type { Command, PaletteMode } from "./types";
 
@@ -83,6 +84,15 @@ export function listCommands(): Command[] {
     }
   }
   return commands;
+}
+
+/** False for a command that would act on something a cover hides. */
+export function inReach(command: Command): boolean {
+  return useCovers.getState().covers.every(({ kind }) => {
+    if (kind === "dialog") return false;
+    if (kind === "settings" || kind === "palette") return command.over?.includes(kind) ?? false;
+    return true;
+  });
 }
 
 /**

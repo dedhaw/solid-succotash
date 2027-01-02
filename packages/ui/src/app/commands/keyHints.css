@@ -1,0 +1,79 @@
+/* The keys shown while Mod is held (KeyHints.tsx): over everything, and never in the way of a press. */
+.key-hints {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  animation: key-hints-in var(--fast) var(--ease);
+}
+
+@keyframes key-hints-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The ring around one control. */
+.key-hint {
+  position: fixed;
+  box-sizing: border-box;
+  min-width: 0;
+  box-shadow:
+    0 0 0 1.5px var(--accent),
+    0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.key-hint kbd {
+  position: absolute;
+  left: 50%;
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--bg-sunken) 70%, transparent);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  translate: -50% 0;
+}
+
+/* Over the lower edge, so the control's own icon stays readable. */
+.key-hint[data-place="below"] kbd {
+  top: calc(100% - 6px);
+}
+
+.key-hint[data-place="above"] kbd {
+  bottom: calc(100% - 6px);
+}
+
+/* A wide control (a row, a tab, a field) has room inside its end. */
+.key-hint[data-place="end"] kbd {
+  top: 50%;
+  translate: 0 -50%;
+}
+
+/* Near the window's edge the label stays inside the window. */
+.key-hint[data-align="start"] kbd {
+  left: 0;
+  translate: 0 0;
+}
+
+.key-hint[data-align="end"] kbd {
+  right: 0;
+  left: auto;
+  translate: 0 0;
+}
+
+.key-hint[data-place="end"][data-align="end"] kbd {
+  right: 6px;
+  translate: 0 -50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .key-hints {
+    animation: none;
+  }
+}
