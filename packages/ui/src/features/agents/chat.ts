@@ -562,6 +562,12 @@ export interface ChatSession {
    * alone arrives about once a second.
    */
   activity?: ChatActivity;
+  /**
+   * Tokens the agent has written in the turn that is running, so far: the
+   * provider's count of the answers that are complete, and a running count
+   * of the one being written. Absent with no turn, and where it does not say.
+   */
+  turn_tokens?: number;
   /** How full the context window was when the last turn ended. Missing until then. */
   context?: ContextUsage;
   /** The account's usage limits, one entry a window. Missing until the agent reports them. */

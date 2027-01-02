@@ -59,6 +59,15 @@ describe("numbers", () => {
     expect(activityText({ kind: "thinking", tokens: 269 })).toBe("~269 tokens");
     expect(activityText({ kind: "thinking", tokens: null })).toBeNull();
     expect(activityText({ kind: "compacting", tokens: null })).toBe("Compacting the conversation…");
+    // What the turn has written is a count, not a guess: it is said in place of the thought's.
+    expect(activityText({ kind: "thinking", tokens: 269 }, 171)).toBe("171 tokens");
+    expect(activityText(undefined, 1234)).toBe("1.2k tokens");
+    expect(activityText(undefined, 1)).toBe("1 token");
+    expect(activityText(undefined, 0)).toBeNull();
+    expect(activityText(undefined)).toBeNull();
+    expect(activityText({ kind: "compacting", tokens: null }, 171)).toBe(
+      "Compacting the conversation…",
+    );
   });
 
   it("have no time for a message without one", () => {

@@ -307,6 +307,9 @@ pub enum Update {
     /// What the agent is doing right now, beyond working. `None`: nothing
     /// in particular (any more).
     Activity(Option<ChatActivity>),
+    /// Tokens the agent has written in this turn so far (see
+    /// `ChatSession::turn_tokens`).
+    TurnTokens(u64),
     /// How full the context window is now.
     Context(ContextUsage),
     /// The account's usage limits. Each replaces what was known of its
@@ -1372,6 +1375,7 @@ impl Service {
                     resumable: false,
                     questions: Vec::new(),
                     activity: None,
+                    turn_tokens: None,
                     context: None,
                     limits: Vec::new(),
                     limit_stop: None,
@@ -2512,6 +2516,7 @@ impl State {
                 current.seq = published.seq;
                 current.updated_at_ms = published.updated_at_ms;
                 current.activity = published.activity.clone();
+                current.turn_tokens = published.turn_tokens;
                 let only_activity = current == *published;
                 let kind = |activity: &Option<ChatActivity>| activity.as_ref().map(|it| it.kind);
                 (
@@ -2852,6 +2857,12 @@ impl State {
             Update::OtherMode(name) => self.session.other_mode = Some(name),
             Update::NeverAsks(never) => self.session.never_asks = never,
             Update::Activity(activity) => self.session.activity = activity,
+            // Not after the turn: its result has the final count.
+            Update::TurnTokens(tokens) => {
+                if self.turn_active {
+                    self.session.turn_tokens = Some(tokens);
+                }
+            }
             Update::Context(usage) => self.session.context = Some(usage),
             Update::Limits(limits) => {
                 for limit in limits {
@@ -3438,8 +3449,9 @@ impl State {
     /// one does, the requests stay.
     fn settle(&mut self, outcome: ToolStatus, outlives: Outlives) {
         self.end_worktree_calls(outlives != Outlives::Subagents);
-        // Thinking and compacting last no longer than the turn.
+        // Thinking and compacting last no longer than the turn, nor does its count.
         self.session.activity = None;
+        self.session.turn_tokens = None;
         let mut still_running: Vec<String> = Vec::new();
         for item in &self.items {
             let goes_on = match &item.body {
@@ -3776,6 +3788,7 @@ fn restore(
     state.note_rewindable();
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
+    state.session.turn_tokens = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     let was_over = is_over(&state.session);
     // Cut off by the restart, not by an error of their own.

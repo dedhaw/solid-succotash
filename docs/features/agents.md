@@ -1543,6 +1543,15 @@ have nothing to say, and a daemon from before them never sends them:
   It is not kept over a restart. A change of `kind`, and its going away, is
   published at once; a change of `tokens` alone at most about once a second,
   so the last count seen may be a little behind.
+- `turn_tokens` is what the agent has written in the turn that is running,
+  so far, in tokens: the provider's own count of each answer of the turn
+  that is complete, and a running count of the one being written (its
+  thinking as the provider guesses it, its text and tool input at four
+  characters a token). The provider's count takes the running one's place
+  when the answer is complete, so the number can step back a little. The
+  turn's `result` item has the final count. Absent when no turn runs, over
+  a restart, and for a provider that does not say (Codex). A change of it
+  alone is published as a change of an activity's `tokens` is.
 - `context` is the provider's own count of how full the context window is,
   asked for after every turn: it is as of the end of the last turn, and
   arrives a moment after that turn's `result` item.
@@ -1783,7 +1792,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 | kind | payload | Means |
 |---|---|---|
 | `settings` | `ChatSettings` | How the daemon looks after chats was changed. Not about one chat: it has no `seq` |
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `still_working`, `pull_step`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `still_working`, `pull_step`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `turn_tokens`, `context`, `limits` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |
@@ -1988,6 +1997,13 @@ What a Claude Code chat does and does not do:
   the count from the `system`/`thinking_tokens` lines (`estimated_tokens`)
   the CLI prints meanwhile. Those lines do not say whose thinking they
   count, so one outside such a block (a sub-agent's) is not read.
+- **What a turn has written** (`turn_tokens`, `Written` in `claude.rs`): an
+  answer's `message_delta` has `usage.output_tokens`, thinking included, and
+  those of a turn add up to its `result`'s. Until an answer has one it is
+  counted as it comes: the `thinking_tokens` of its thinking blocks, and the
+  characters of its text and tool input, four to a token. The
+  `output_tokens` of `message_start` and of `assistant` lines is a
+  placeholder and is not read, nor is a sub-agent's stream.
 - **A line has a limit.** What the CLI prints is read line by line, for every
   provider. A line of more than 64 MB is skipped and the chat says so; the next
   line is read as usual. If its start says that it ended the turn, the turn is
@@ -2444,7 +2460,9 @@ the Environment's Agents tab, "needs you", the notification history, a tab's
 chat history, Settings > Agent accounts and Terminal agents. `AgentLogo`
 (`features/agents/AgentLogo.tsx`) draws it, in the desktop app and on the
 phone alike. It is decoration (`aria-hidden`); the name is always said beside
-it.
+it. On an agent tab, and the sidebar row that mirrors it, the name beside the
+mark is not drawn: the mark and the model name the tab, and the name is there
+for a screen reader (`.sr-only`) and in the tooltip.
 
 Claude Code, Codex and Antigravity get their maker's own mark on the maker's
 own background. The agent is matched by its name or id (`brandOf`):
@@ -2745,7 +2763,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   slash menu, and the command `agents.rename` ("Rename chat") write
   `/rename ` and the title in use into the text bar, to be changed and sent
   with Enter. Without a chat there is nothing to rename, and a line says so.
-  The title shows on the tab after the harness (`.ag-tab-chat`; `chatTitle`
+  The title shows on the tab after the model (`.ag-tab-chat`; `chatTitle`
   leaves out a title that is empty or only repeats the harness's name), in
   the Environment tray's Agents tab (where a name typed for the tab wins), and
   in the Agents rows of a narrow screen's sidebar. In a
@@ -2855,9 +2873,13 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   - **What the agent is doing** (`activityText`): the waiting line at the
     end is three animated dots while the agent thinks: while the session's
     `activity` says so, or while the agent works and no row says so
-    (`showsThinking`, `composer.ts`). It never reads "Thinking…": a
-    thinking `activity` that has a count puts it beside the dots,
-    "~269 tokens". A `compacting` activity reads "Compacting the
+    (`showsThinking`, `composer.ts`). It never reads "Thinking…": beside
+    the dots is what the turn has written so far (`turn_tokens`),
+    "1.2k tokens", going up from the number on screen to the new one over
+    the second the next takes to come (`useCountUp`, `motion.ts`; at once
+    with reduced motion, and when it steps back). With a daemon that does
+    not count the turn, a thinking `activity` that has a count puts that
+    there, "~269 tokens". A `compacting` activity reads "Compacting the
     conversation…" in place of the dots. The line shows for an `activity` also while a sub-agent or a
     command runs: it is the agent's own.
   - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
@@ -3055,8 +3077,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   is answered.
 - **Model**: it is a selector on the text bar's top-left while the agent
   has the whole stage (not in a pane beside others, nor on a phone); under a
-  tab strip the tab in front has the provider, its model and the menu button
-  together, before the chat's title. With both, the menu opens beside the
+  tab strip every agent tab has the provider's mark and its model (not the
+  provider's name), and the tab in front the menu button right after them,
+  before the chat's title. With both, the menu opens beside the
   one pressed. Both say the model the agent is on
   (`runningModel.ts`): the chat's `model`, in words ("claude-opus-5-5" is
   "Opus 5.5"); until the agent has reported one, and for a terminal agent,

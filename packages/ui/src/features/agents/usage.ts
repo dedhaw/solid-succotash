@@ -42,12 +42,18 @@ export function turnSummary(
 }
 
 /**
- * What to say of it on the waiting line. Compacting is said in place of the dots;
- * thinking is what the dots say, so only its count is words: "~269 tokens". Null: nothing.
+ * What to say on the waiting line. Compacting is said in place of the dots.
+ * Else what the turn has written so far, "1.2k tokens": the dots say that it
+ * works, so only the count is words. A daemon that does not count the turn
+ * says how much it has thought, which is a guess: "~269 tokens". Null: nothing.
  */
-export function activityText(activity: ChatActivity): string | null {
-  if (activity.kind === "compacting") return "Compacting the conversation…";
-  return activity.tokens ? `~${counted(activity.tokens)}` : null;
+export function activityText(
+  activity: ChatActivity | undefined,
+  turnTokens?: number,
+): string | null {
+  if (activity?.kind === "compacting") return "Compacting the conversation…";
+  if (turnTokens) return counted(turnTokens);
+  return activity?.tokens ? `~${counted(activity.tokens)}` : null;
 }
 
 /** When something was said, for a tooltip. Undefined: not known. */

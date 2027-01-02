@@ -725,7 +725,7 @@ describe("a running chat", () => {
     expect(said).toHaveTextContent(/^Monitoring #532$/);
     expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
     // The tab's tooltip has it too.
-    expect(document.querySelector(".st-tab-title")?.getAttribute("title")).toContain(
+    expect(document.querySelector(".ag-tab-model")?.getAttribute("title")).toContain(
       "Monitoring #532 · 5 of 7 checks left",
     );
 
@@ -894,8 +894,14 @@ describe("a running chat", () => {
     expect(line).toHaveClass("ag-on");
     expect(line.querySelectorAll("i")).toHaveLength(3);
     expect(line.textContent).toBe("~269 tokens");
+    // What the turn has written is the agent's own count: said in place of the guess.
+    emit(
+      "session",
+      chat({ seq: 10, activity: { kind: "thinking", tokens: 269 }, turn_tokens: 171 }),
+    );
+    expect(line.textContent).toBe("171 tokens");
     // A sub-agent's row still says that it works: no dots under it.
-    emit("session", chat({ seq: 10 }));
+    emit("session", chat({ seq: 11 }));
     expect(line).not.toHaveClass("ag-on");
   });
 
@@ -3768,12 +3774,19 @@ describe("the model", () => {
     expect(within(menu).queryByRole("menuitem")).toBeNull();
   });
 
-  it("shows on the tab too: the harness, never the model or the branch", async () => {
+  it("shows on the tab too: the mark and the model, the harness unwritten, never the branch", async () => {
     localStorage.setItem("agents.harness", "claude");
     localStorage.setItem("agents.model", FABLE.id);
     await show();
     const tab = screen.getByTestId(`view-${onlyTab().id}`);
-    expect(tab.querySelector(".st-tab-title")).toHaveTextContent("Claude Code");
+    expect(tab.querySelector(".ag-tab-model")).toHaveTextContent("Fable 5.2");
+    // The harness is its mark: the name is there for a screen reader only.
+    expect(tab.querySelector(".st-tab-title")).toBeNull();
+    expect(tab.querySelector(".ag-tab-mark .ag-logo")).toHaveAttribute("data-brand", "claude");
+    expect(tab.querySelector(".ag-tab-mark .sr-only")).toHaveTextContent("Claude Code");
+    expect(
+      within(tab.querySelector(".ag-tab-mark") as HTMLElement).getByText(/Claude Code/),
+    ).toHaveClass("sr-only");
     expect(tab).not.toHaveTextContent("main");
     expect(selector("Claude Code, Fable 5.2")).toHaveTextContent("Fable 5.2");
     expect(screen.getByRole("button", { name: "Change model" })).toHaveAttribute(
@@ -4941,13 +4954,13 @@ describe("a chat's title", () => {
   };
   const renames = () => calls("POST", "/api/agents/chats/c1/title");
 
-  it("is on the tab after the harness, and in full when pointed at", async () => {
+  it("is on the tab after the model, and in full when pointed at", async () => {
     bind(chat({ status: "idle", title: "Fix the redirect" }));
     await ready();
     const tab = screen.getByTestId(`view-${onlyTab().id}`);
-    expect(tab.querySelector(".st-tab-title")).toHaveTextContent("Claude Code");
+    expect(tab.querySelector(".ag-tab-model")).toHaveTextContent("Default");
     expect(tab.querySelector(".ag-tab-chat")).toHaveTextContent("Fix the redirect");
-    expect(tab.querySelector(".st-tab-title")).toHaveAttribute(
+    expect(tab.querySelector(".ag-tab-model")).toHaveAttribute(
       "title",
       "Claude Code: Fix the redirect\nModel: Default",
     );
@@ -4963,13 +4976,13 @@ describe("a chat's title", () => {
     bind(chat({ status: "idle", title: "Claude Code" }));
     await ready();
     expect(document.querySelector(".ag-tab-chat")).toBeNull();
-    expect(document.querySelector(".st-tab-title")).toHaveAttribute(
+    expect(document.querySelector(".ag-tab-model")).toHaveAttribute(
       "title",
       "Claude Code\nModel: Default",
     );
   });
 
-  it("comes after the harness, the model it reports and the arrow, which are together", async () => {
+  it("comes after the mark, the model it reports and the arrow, which are together", async () => {
     // Asked for Opus; the agent says that it runs another.
     bind(
       chat({
@@ -4985,7 +4998,7 @@ describe("a chat's title", () => {
     const arrow = screen.getByRole("button", { name: "Change model" });
     expect(arrow.previousElementSibling).toHaveClass("ag-tab-model");
     expect(arrow.previousElementSibling).toHaveTextContent("Sonnet 5.5");
-    expect(arrow.previousElementSibling?.previousElementSibling).toHaveTextContent("Claude Code");
+    expect(arrow.previousElementSibling?.previousElementSibling).toHaveClass("ag-tab-mark");
     expect(arrow.nextElementSibling).toBe(tab.querySelector(".ag-tab-chat"));
     // The selector on the text bar says the same.
     expect(selector("Claude Code, Sonnet 5.5")).toHaveTextContent("Claude CodeSonnet 5.5");

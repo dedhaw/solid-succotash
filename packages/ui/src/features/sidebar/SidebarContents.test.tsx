@@ -998,8 +998,10 @@ describe("Agents (on a narrow screen)", () => {
     act(() => useAgentData.setState({ picked: { [firstTab?.id ?? ""]: "claude" } }));
     const [first, second] = rowButtons();
     if (!first || !second || rowButtons().length !== 2) throw new Error("two agent rows expected");
-    expect(first).toHaveTextContent("Claude Code");
-    // The harness and its status dot only: the tab's menu button is not in a row.
+    // As the tab: the mark and the model. The harness's name is for a screen reader.
+    expect(within(first).getByText(/Claude Code/)).toHaveClass("sr-only");
+    expect(first.querySelector(".ag-tab-model")).toHaveTextContent("Default");
+    // No control in a row: the tab's menu button is not in it.
     expect(first.querySelector(".st-dot")).not.toBeNull();
     expect(within(first).queryByRole("button")).toBeNull();
     expect(first).not.toHaveAttribute("aria-current");

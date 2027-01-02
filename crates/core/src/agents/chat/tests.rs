@@ -4036,6 +4036,8 @@ async fn thinking_is_shown_while_it_lasts_without_an_event_for_every_count() {
         })
         .await;
     assert_eq!(transcript.session.status, ChatStatus::Working);
+    // What the turn has written so far comes with it: here, the thought.
+    assert_eq!(transcript.session.turn_tokens, Some(450));
     let told = told_activity(&h.drain());
     assert!(
         !told.is_empty() && told.iter().all(|(kind, _)| kind == "thinking"),
@@ -4048,10 +4050,12 @@ async fn thinking_is_shown_while_it_lasts_without_an_event_for_every_count() {
     h.nudge(&session.id);
     let transcript = h.until_status(&session.id, ChatStatus::Done).await;
     assert_eq!(transcript.session.activity, None);
+    assert_eq!(transcript.session.turn_tokens, None);
     assert_eq!(texts(&transcript), vec!["Thought it through"]);
     let events = h.drain();
     let last = events.iter().rev().find(|event| event.kind == "session");
     assert!(last.unwrap().payload.get("activity").is_none());
+    assert!(last.unwrap().payload.get("turn_tokens").is_none());
 }
 
 #[tokio::test]

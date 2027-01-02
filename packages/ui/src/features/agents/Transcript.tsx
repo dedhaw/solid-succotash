@@ -23,7 +23,7 @@ import { lastOfAgent } from "./composer";
 import { FILES_STAY } from "./fork";
 import { Markdown } from "./Markdown";
 import type { MessageImage } from "./messageImages";
-import { reducedMotion } from "./motion";
+import { reducedMotion, useCountUp } from "./motion";
 import { Pictures } from "./Pictures";
 import { type AnswerQuestion, QuestionRow } from "./Question";
 import { ShellRow } from "./ShellRow";
@@ -281,8 +281,10 @@ export interface TranscriptProps {
   pendingImages?: readonly MessageImage[] | undefined;
   /** The agent works and nothing on screen says so yet. */
   thinking: boolean;
-  /** What it is doing meanwhile, when it says so: a count beside the dots, or compacting in their place. */
+  /** What it is doing meanwhile, when it says so: compacting, in place of the dots. */
   activity?: ChatActivity | undefined;
+  /** What the turn has written so far, in tokens: a count beside the dots, which goes up. */
+  turnTokens?: number | undefined;
   /** Something the app could not do (send, answer), said under the transcript. */
   error: string | null;
   /** The harness's name, for "Codex wants to run a command". */
@@ -333,6 +335,7 @@ export function Transcript({
   pendingImages,
   thinking,
   activity,
+  turnTokens,
   error,
   harness,
   visible,
@@ -504,8 +507,9 @@ export function Transcript({
     gliding.current = state;
   };
 
-  // The dots say that it thinks: the words are the count beside them, or that it compacts.
-  const doing = activity ? activityText(activity) : null;
+  // The dots say that it works: the words are the count beside them, or that it compacts.
+  const written = useCountUp(turnTokens);
+  const doing = activityText(activity, written);
   const dots = activity?.kind !== "compacting";
 
   // What makes the transcript taller: more rows, more text in the last one, the dots.
