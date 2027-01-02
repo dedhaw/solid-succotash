@@ -28,8 +28,8 @@ use workspace_core::{
         self,
         testing::{scripted_claude, FakeRunner, FakeSpawner},
     },
-    changes, fs, models, network, notify, relay, search, statusline, terminal, worktrees, Context,
-    Core, EventBus,
+    changes, fs, lsp, models, network, notify, relay, search, statusline, terminal, worktrees,
+    Context, Core, EventBus,
 };
 
 /// Runs git for test setup, ignoring the user's and the system's git config.
@@ -96,6 +96,7 @@ impl Daemon {
         let core = Arc::new(Core {
             changes: Arc::new(changes::Service::new(ctx.clone(), worktrees.clone())),
             statusline: Arc::new(statusline::Service::new(ctx.clone(), worktrees.clone())),
+            lsp: Arc::new(lsp::Service::new(ctx.clone(), worktrees.clone())),
             worktrees,
             terminal: Arc::new(terminal::Service::new(ctx.clone())),
             agents,

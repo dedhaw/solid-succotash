@@ -8,6 +8,7 @@ pub mod agents;
 pub mod changes;
 pub mod event;
 pub mod fs;
+pub mod lsp;
 pub mod models;
 pub mod network;
 pub mod notify;

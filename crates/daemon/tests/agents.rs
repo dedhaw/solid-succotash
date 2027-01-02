@@ -20,8 +20,8 @@ use workspace_core::{
         self,
         testing::{scripted_claude, FakeRunner, FakeSpawner},
     },
-    changes, fs, models, network, notify, relay, search, statusline, terminal, worktrees, Context,
-    Core, EventBus,
+    changes, fs, lsp, models, network, notify, relay, search, statusline, terminal, worktrees,
+    Context, Core, EventBus,
 };
 
 /// What Claude Code answers to `initialize`, shortened, with made-up account
@@ -73,6 +73,7 @@ impl Harness {
         let core = Arc::new(Core {
             changes: Arc::new(changes::Service::new(ctx.clone(), worktrees.clone())),
             statusline: Arc::new(statusline::Service::new(ctx.clone(), worktrees.clone())),
+            lsp: Arc::new(lsp::Service::new(ctx.clone(), worktrees.clone())),
             worktrees,
             terminal: Arc::new(terminal::Service::new(ctx.clone())),
             agents: Arc::new(if scripted_chat {

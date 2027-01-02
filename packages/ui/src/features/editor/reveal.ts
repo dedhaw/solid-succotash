@@ -15,6 +15,7 @@ export interface Position {
 
 const views = new Map<string, EditorView>();
 const waiting = new Map<string, Position>();
+const awaited = new Map<string, Set<(view: EditorView) => void>>();
 
 /** Moves the cursor there and brings the line to the middle of the editor. Out-of-range numbers are clamped. */
 function moveTo(view: EditorView, position: Position): void {
@@ -36,6 +37,9 @@ export function attachView(docId: string, view: EditorView): () => void {
     waiting.delete(docId);
     moveTo(view, position);
   }
+  const asked = awaited.get(docId);
+  awaited.delete(docId);
+  for (const answer of asked ?? []) answer(view);
   return () => {
     if (views.get(docId) === view) views.delete(docId);
   };
@@ -63,4 +67,24 @@ export function cursorOf(docId: string): { line: number; column: number; lines: 
   const head = view.state.selection.main.head;
   const line = view.state.doc.lineAt(head);
   return { line: line.number, column: head - line.from + 1, lines: view.state.doc.lines };
+}
+
+/**
+ * The editor of an open file, once it is mounted: at once if it is, else when
+ * it gets there (the file was just opened), or null after `patienceMs`.
+ */
+export function viewWhenShown(docId: string, patienceMs = 5000): Promise<EditorView | null> {
+  const view = views.get(docId);
+  if (view) return Promise.resolve(view);
+  return new Promise((resolve) => {
+    const asked = awaited.get(docId) ?? new Set();
+    awaited.set(docId, asked);
+    const answer = (shown: EditorView | null) => {
+      clearTimeout(timer);
+      asked.delete(answer);
+      resolve(shown);
+    };
+    const timer = setTimeout(() => answer(null), patienceMs);
+    asked.add(answer);
+  });
 }

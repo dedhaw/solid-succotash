@@ -15,6 +15,7 @@ mod unseen;
 pub mod agents;
 pub mod changes;
 pub mod fs;
+pub mod lsp;
 pub mod models;
 pub mod network;
 pub mod notify;
@@ -43,6 +44,7 @@ pub struct Core {
     pub terminal: Arc<terminal::Service>,
     pub agents: Arc<agents::Service>,
     pub fs: Arc<fs::Service>,
+    pub lsp: Arc<lsp::Service>,
     pub network: Arc<network::Service>,
     pub notify: Arc<notify::Service>,
     pub models: Arc<models::Service>,
@@ -74,6 +76,7 @@ impl Core {
         Ok(Self {
             changes: Arc::new(changes::Service::new(ctx.clone(), worktrees.clone())),
             statusline: Arc::new(statusline::Service::new(ctx.clone(), worktrees.clone())),
+            lsp: Arc::new(lsp::Service::new(ctx.clone(), worktrees.clone())),
             worktrees,
             agents,
             fs: Arc::new(fs::Service::new(ctx.clone())),

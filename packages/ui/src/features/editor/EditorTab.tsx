@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { CodeIcon } from "../../app/icons/ws";
 import { confirm } from "../../app/overlays";
 import { everyTab, findTabAnywhere, showTab, useWorkspace } from "../../app/workspace/store";
+import { LanguageServerChip, useLanguageServer } from "../lsp";
 import type { TabLabelProps, TabViewProps } from "../tabs";
 import { fileDiff } from "./api";
 import { CodeEditor } from "./CodeEditor";
@@ -333,6 +334,8 @@ function FileView({
   }, []);
 
   const marks = useMarks(doc);
+  // Not for a file that can no longer be saved: its folder may be gone.
+  const support = useLanguageServer(root, path, doc?.status === "ready" && !doc.gone);
 
   const parts = path.split("/");
   const name = parts.pop() ?? path;
@@ -393,6 +396,9 @@ function FileView({
         </div>
         {doc?.status === "ready" ? <StatusWord status={status} /> : null}
         {language ? <span className="ed-lang ws-mono">{languageLabel(language)}</span> : null}
+        {doc?.status === "ready" && !doc.gone ? (
+          <LanguageServerChip root={root} path={path} />
+        ) : null}
         {doc && dirty && !doc.gone ? (
           // Drawn on a phone or tablet only (editor.css): it may have no Cmd or Ctrl key.
           <button
@@ -427,7 +433,7 @@ function FileView({
         ) : isMarkdown(path) ? (
           <MarkdownEditor root={root} {...text} />
         ) : (
-          <CodeEditor {...text} />
+          <CodeEditor {...text} support={support} />
         )}
       </div>
     </div>

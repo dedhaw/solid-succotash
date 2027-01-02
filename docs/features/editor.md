@@ -30,6 +30,10 @@ and a remote one.
 - A CodeMirror editor with syntax highlighting chosen by extension (JS/TS/
   JSX/TSX, JSON, CSS, HTML/XML/SVG/Vue, Markdown, Python, Rust; anything else
   is plain text), in Geist Mono with the prototype's colours.
+- **Completions, errors, hover and go to definition** from the language's own
+  server, where the machine has one and the user turned it on for the
+  repository: see [lsp.md](lsp.md). The header names the server beside the
+  language, and counts the errors it found.
 - **Markdown** (`.md`, `.markdown`) opens rendered and is edited that way,
   with a formatting bar over it: see "Markdown" below.
 - Lines that differ from the last commit carry a thin bar beside their number:
@@ -385,7 +389,8 @@ save that fails that way has the same effect. A change of daemon URL
   `path`, `initialValue` and `onChange`, plus optionally `value` + `revision`
   (replace the text in place), `language` (a key of `language.ts` or null,
   used instead of the path's and followed when it changes), `marks`,
-  `visible`, `takeFocus` and `docId` (so `reveal.ts` can move its cursor), and is
+  `visible`, `takeFocus`, `docId` (so `reveal.ts` can move its cursor) and
+  `support` (an extension that can come and go: the language server's), and is
   replaced by a textarea in the view tests. Tab views stay mounted and are
   hidden with `visibility`, so the editor keeps its size; it measures again
   when its tab is shown and whenever its box changes (a `ResizeObserver`: a
