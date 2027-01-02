@@ -102,6 +102,14 @@ export function CodeIcon(props: WsIconProps) {
   );
 }
 
+export function PlayIcon(props: WsIconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M7.500 4.800v14.400a.8.800 0 0 0 1.220.680l11.400-7.200a.8.800 0 0 0 0-1.360l-11.400-7.200a.8.800 0 0 0-1.220.680z" />
+    </Svg>
+  );
+}
+
 export function ShapesIcon(props: WsIconProps) {
   return (
     <Svg {...props}>

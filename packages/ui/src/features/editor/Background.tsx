@@ -13,10 +13,11 @@ import { subscribe } from "../../lib/events";
 import { setDisplay } from "../lsp";
 import { useOffered } from "../offered";
 import { locate } from "./api";
-import { saveDoc } from "./EditorTab";
+import { runDoc, saveDoc } from "./EditorTab";
 import { isUntitled, openFile, openFileAt, parseFileRef } from "./open";
 import { filesMode, lineMode, setFrontFile } from "./quickOpen";
 import { viewWhenShown } from "./reveal";
+import { canRun } from "./run";
 import { tabId, useEditor } from "./store";
 import { SAVE_AS_SHORTCUT } from "./UntitledView";
 import { askSave } from "./untitled";
@@ -128,6 +129,16 @@ export function EditorBackground() {
       run: async () => {
         if (docId) await saveDoc(docId);
         else if (untitled) askSave(untitled);
+      },
+    },
+    {
+      id: "editor.run",
+      title: "Run file",
+      group: "Editor",
+      keywords: ["play", "start", "execute", "terminal"],
+      enabled: front && docId !== null && file !== null && canRun(file.path),
+      run: async () => {
+        if (docId) await runDoc(docId);
       },
     },
     {
