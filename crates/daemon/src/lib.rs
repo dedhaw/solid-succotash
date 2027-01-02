@@ -23,7 +23,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::{middleware, routing::get, Json, Router};
+use axum::{extract::Request, middleware, routing::get, Json, Router};
 use tokio::net::TcpListener;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use workspace_core::Core;
@@ -94,7 +94,13 @@ pub fn app_with(core: Arc<Core>, access: Access) -> Router {
         // origin does not let a web page act with the user's credentials. This
         // relies on there being a token.
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(
+            // Without the query: a WebSocket has its token there.
+            |request: &Request| {
+                let path = request.uri().path();
+                tracing::debug_span!("request", method = %request.method(), path)
+            },
+        ))
 }
 
 /// Serves the application on `listener` until the task is cancelled.

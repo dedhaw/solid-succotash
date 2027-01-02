@@ -506,6 +506,18 @@ mod tests {
         }
     }
 
+    /// Off: a launch must not open anything to other devices by itself.
+    #[cfg(desktop)]
+    #[test]
+    fn the_embedded_daemon_offers_phone_access_and_has_it_off() {
+        let dir = temp_dir("phone");
+        let (info, _core) = start_embedded_daemon(dir.clone()).unwrap();
+        let response = get(&info, "/api/network/phone", Some(&info.token));
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains(r#""on":false,"port":null"#), "{response}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn daemon_info_has_the_fields_the_ui_reads() {
         let info = DaemonInfo {
