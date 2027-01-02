@@ -89,7 +89,6 @@ import {
   renameChat,
   runShell,
   sendChatMessage,
-  withdrawChatMessage,
   setChatEffort,
   setChatMode,
   setChatModel,
@@ -98,6 +97,7 @@ import {
   stopShell,
   watchChat,
   wholeRequest,
+  withdrawChatMessage,
 } from "./chat";
 import { type Choice, choiceQuery, hintChoices, matchChoices, modelChoices } from "./choices";
 import {
@@ -1303,7 +1303,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (toHand.sent === undefined) {
       editDraft(key, (draft) => ({
         ...draft,
-        queue: draft.queue.map((entry) => (entry.id === toHand.id ? { ...entry, sent: as } : entry)),
+        queue: draft.queue.map((entry) =>
+          entry.id === toHand.id ? { ...entry, sent: as } : entry,
+        ),
       }));
     }
     handing.current = true;
@@ -1438,7 +1440,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       queue: draft.queue.filter((entry) => entry.id !== next.id),
     }));
     sendNext.current(next);
-  }, [next, busy, ready, held, stalled, limited, chatsKnown, editingId, key, tab.id, tab.ref, read]);
+  }, [
+    next,
+    busy,
+    ready,
+    held,
+    stalled,
+    limited,
+    chatsKnown,
+    editingId,
+    key,
+    tab.id,
+    tab.ref,
+    read,
+  ]);
 
   /** "Send" on a paused queue: its first message goes now, or when the turn that runs ends. */
   const resumeQueue = () => {
