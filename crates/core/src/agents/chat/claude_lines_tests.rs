@@ -106,6 +106,12 @@ fn a_block_that_lacks_a_field_does_not_cost_the_ones_beside_it() {
 #[test]
 fn a_text_block_that_never_stopped_is_closed_by_the_next_one() {
     let mut codec = codec();
+    // Less the running count of the turn's tokens.
+    let decode = |codec: &mut ClaudeCodec, value: Value| {
+        let mut updates = decode(codec, value);
+        updates.retain(|update| !matches!(update, Update::TurnTokens(_)));
+        updates
+    };
     let start = || {
         stream(json!({
             "type": "content_block_start", "content_block": { "type": "text", "text": "" },
