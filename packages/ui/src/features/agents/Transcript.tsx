@@ -36,6 +36,8 @@ import { useTrayExclusion } from "./useTrayExclusion";
 
 /** Within this many pixels of the end counts as "at the end". */
 const STICK_PX = 48;
+/** A glide to the end covers about two thirds of what is left in this time. */
+const GLIDE_MS = 90;
 
 /** A user's message longer than this, in lines or in characters, starts folded. */
 const LONG_LINES = 14;
@@ -451,15 +453,41 @@ export function Transcript({
     setAsking(waits && !stick.current && askBelow());
   }, [waits, arranged, askBelow]);
 
+  /** The glide to the end that is on its way: its next frame. */
+  const gliding = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(gliding.current), []);
   const toEnd = (smooth: boolean) => {
     const node = scroller.current;
     if (!node) return;
+    // A glide already goes to the end, wherever that is by now.
+    if (gliding.current !== 0) return;
     const glide = smooth && !reducedMotion() && typeof node.scrollTo === "function";
     if (!glide) node.scrollTop = node.scrollHeight;
     // Known at once, so the next scroll is compared with where this put it, or
     // with where the glide starts.
     lastTop.current = node.scrollTop;
-    if (glide) node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+    if (!glide) return;
+    // Not the browser's smooth scroll: that one goes to where the end was when
+    // it set off, and anything that sets the position meanwhile ends it. The
+    // transcript grows as the agent writes and as rows step aside for the tray.
+    let before = performance.now();
+    const step = (now: number) => {
+      gliding.current = 0;
+      // The reader scrolled up, or the view is gone.
+      if (!stick.current || !node.isConnected) return;
+      const left = node.scrollHeight - node.clientHeight - node.scrollTop;
+      const part = 1 - Math.exp(-Math.max(0, now - before) / GLIDE_MS);
+      before = now;
+      if (left <= 2) {
+        node.scrollTop = node.scrollHeight;
+        lastTop.current = node.scrollTop;
+        return;
+      }
+      node.scrollTop += Math.max(1, left * part);
+      lastTop.current = node.scrollTop;
+      gliding.current = requestAnimationFrame(step);
+    };
+    gliding.current = requestAnimationFrame(step);
   };
 
   // The dots say that it thinks: the words are the count beside them, or that it compacts.

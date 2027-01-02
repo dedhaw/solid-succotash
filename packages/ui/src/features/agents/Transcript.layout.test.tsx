@@ -106,6 +106,7 @@ describe("the end of the transcript", () => {
     ["alone", []],
     ["with a new row", [user("u2")]],
   ])("stays in view when an answered card folds, %s", (_, more) => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
     Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
     // Laid out small to start the fold, the transcript is shorter: the browser clamps the view.
     let answered = false;
@@ -121,7 +122,14 @@ describe("the end of the transcript", () => {
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
     height = 1300; // what the agent says next
     resized();
-    expect(scroller().scrollTop).toBe(1300);
+    // A new row glides into view: a few frames.
+    for (let frames = 0; frames < 200; frames += 1) {
+      act(() => {
+        vi.advanceTimersToNextFrame();
+        scroller().scrollTop = Math.min(scroller().scrollTop, height - view);
+      });
+    }
+    expect(scroller().scrollTop).toBe(height - view);
   });
 
   it("is not watched any more once the transcript is gone", () => {
@@ -132,20 +140,52 @@ describe("the end of the transcript", () => {
   });
 
   it("glides into view for a new row, and is there at once when motion is reduced", () => {
-    const glided = vi.fn();
-    Element.prototype.scrollTo = glided as unknown as typeof Element.prototype.scrollTo;
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
+    // The browser keeps the position within what there is to scroll.
+    const frame = () =>
+      act(() => {
+        vi.advanceTimersToNextFrame();
+        scroller().scrollTop = Math.min(scroller().scrollTop, height - view);
+      });
     motion(false);
     const { rerender } = render(<Transcript {...props} items={[user("u1")]} />);
-    glided.mockClear();
+    scroller().scrollTop = 800;
+    height = 2000;
     rerender(<Transcript {...props} items={[user("u1"), user("u2")]} />);
-    expect(glided).toHaveBeenCalledExactlyOnceWith({ top: 1000, behavior: "smooth" });
+    // Not there at once, and nearer with every frame.
+    expect(scroller().scrollTop).toBe(800);
+    frame();
+    frame();
+    const first = scroller().scrollTop;
+    expect(first).toBeGreaterThan(800);
+    expect(first).toBeLessThan(1800);
+    // The agent writes on meanwhile: the glide is not cut short, and goes to the new end.
+    height = 2400;
+    resized();
+    expect(scroller().scrollTop).toBe(first);
+    for (let frames = 0; frames < 200; frames += 1) frame();
+    expect(scroller().scrollTop).toBe(2200);
 
-    glided.mockClear();
     motion(true);
-    height = 1200;
+    height = 2600;
     rerender(<Transcript {...props} items={[user("u1"), user("u2"), user("u3")]} />);
-    expect(glided).not.toHaveBeenCalled();
-    expect(scroller().scrollTop).toBe(1200);
+    expect(scroller().scrollTop).toBe(2600);
+  });
+
+  it("gives up a glide when the reader scrolls up", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
+    motion(false);
+    const { rerender } = render(<Transcript {...props} items={[user("u1")]} />);
+    scroller().scrollTop = 800;
+    height = 2000;
+    rerender(<Transcript {...props} items={[user("u1"), user("u2")]} />);
+    act(() => void vi.advanceTimersToNextFrame());
+    act(() => void vi.advanceTimersToNextFrame());
+    scrollTo(300);
+    for (let frames = 0; frames < 20; frames += 1) act(() => void vi.advanceTimersToNextFrame());
+    expect(scroller().scrollTop).toBe(300);
   });
 });
 
