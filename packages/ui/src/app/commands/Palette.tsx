@@ -2,7 +2,8 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { AnimatePresence, MotionConfig, motion, useIsPresent } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { useCover, useCovers, useKeyboardReturn } from "../covers";
+import { useCover, useKeyboardReturn } from "../covers";
+import { KeyHints } from "./KeyHints";
 import {
   formatShortcut,
   isComposing,
@@ -11,8 +12,8 @@ import {
   matchesShortcut,
   shortcutsOf,
 } from "./shortcuts";
-import { COMMANDS_PREFIX, execute, listCommands, useCommandStore } from "./store";
-import type { Command, PaletteItem, PaletteMode } from "./types";
+import { COMMANDS_PREFIX, execute, inReach, listCommands, useCommandStore } from "./store";
+import type { PaletteItem, PaletteMode } from "./types";
 import "./palette.css";
 
 /**
@@ -88,15 +89,6 @@ export function modeFor(text: string, modes: PaletteMode[]): { mode: PaletteMode
   }
   if (!mode) return { mode: commandsMode, query: text };
   return { mode, query: text.slice(mode.prefix.length) };
-}
-
-/** False for a command that would act on something a cover hides. */
-function inReach(command: Command): boolean {
-  return useCovers.getState().covers.every(({ kind }) => {
-    if (kind === "dialog") return false;
-    if (kind === "settings" || kind === "palette") return command.over?.includes(kind) ?? false;
-    return true;
-  });
 }
 
 /** Runs the command whose shortcut was pressed, wherever the focus is. */
@@ -346,7 +338,7 @@ function Failure() {
   );
 }
 
-/** Mount once per window: listens for shortcuts and shows the palette when asked. */
+/** Mount once per window: listens for shortcuts, shows the palette when asked, and the keys while Mod is held. */
 export function CommandLayer() {
   useShortcuts();
   useKeyboardReturn();
@@ -362,6 +354,7 @@ export function CommandLayer() {
         ) : null}
       </AnimatePresence>
       <Failure />
+      <KeyHints />
     </MotionConfig>
   );
 }

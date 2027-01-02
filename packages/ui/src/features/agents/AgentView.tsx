@@ -2495,6 +2495,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 className="ag-mode"
                 data-mode={otherMode ? "other" : mode}
                 aria-label={`Mode: ${otherMode ?? chatModeName(mode)}`}
+                data-command={focused && visible ? "agents.cycleMode" : undefined}
                 title={
                   otherMode
                     ? `The agent says it is in this mode, which is not one of the app's. A press puts it in ${chatModeName(mode)}.`

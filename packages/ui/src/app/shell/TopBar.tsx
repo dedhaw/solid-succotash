@@ -67,6 +67,7 @@ function EnvironmentButton() {
       aria-expanded={tray.open}
       aria-controls="env-tray"
       title={withKeys(tray.open ? "Hide environment" : "Show environment", "Mod+Alt+B")}
+      data-command="shell.tray"
       onClick={tray.toggle}
     >
       <span className="tb-env-label">Environment</span>
@@ -90,6 +91,7 @@ function SidebarToggle({ hasRepo, away }: { hasRepo: boolean; away: boolean }) {
       aria-pressed={hasRepo && open}
       aria-controls="sidebar"
       title={withKeys("Toggle sidebar", "Mod+B")}
+      data-command="shell.sidebar"
       inert={!hasRepo || away}
       onClick={toggle}
     >

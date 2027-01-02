@@ -223,6 +223,7 @@ function NewAgent() {
       type="button"
       className="env-new"
       title={`New agent (${formatShortcut(NEW_AGENT_SHORTCUT[0] ?? "")})`}
+      data-command="agents.newTab"
       disabled={!hasRepo}
       onClick={() => {
         newAgentTab();

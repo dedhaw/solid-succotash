@@ -155,6 +155,38 @@ The keymap is assigned here, so features do not collide:
 
 A feature that adds a shortcut adds a row here.
 
+### Hold Mod to see the keys
+
+While Mod is held by itself (Command on a Mac, Control elsewhere), every
+control on screen that a shortcut also does is ringed, with its keys beside
+it: `⌘B` on the sidebar button, `⌘W` on the tab in front. It is
+`app/commands/KeyHints.tsx`, mounted with the command layer.
+
+A control says which command it does:
+
+    <button data-command="shell.sidebar" … />
+
+- The keys are read from the registry, not written on the control. A control
+  is marked only while its command is registered, on (`enabled`), has a
+  shortcut and is in reach of the keys (`over`, see above). The first shortcut
+  of a command is the one shown.
+- Several ids, space between, when which command answers depends on what is
+  in front: a tab's close button names the shell's "Close this tab" and the
+  terminal's, the editor's and the browser's own.
+- A view that can be on screen twice (a browser in each pane) sets the
+  attribute only on the one its commands act on: `data-command={focused ?
+  "browser.reload" : undefined}`.
+- A control that is not drawn, is inside something `inert`, or has a menu or
+  a dialog over it is left out. So is one whose command is off: the row of
+  the workspace you are in has no `⌘1`.
+- The keys show after 400 ms, so a quick `Mod+C` never sees them. Another key,
+  a press of the mouse, or the window losing the keyboard takes them away;
+  Shift and Alt do not. There is nothing to see where there is no keyboard.
+
+A feature that adds a button for a command with keys gives it `data-command`.
+A command with keys and no control on screen (`Mod+Shift+P`, `Mod+J`) is not
+shown here: the Keyboard shortcuts page lists those.
+
 ### Keyboard shortcuts page
 
 Settings → Keyboard shortcuts (`features/shortcuts`) is the same table for the

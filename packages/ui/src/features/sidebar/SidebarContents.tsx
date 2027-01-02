@@ -316,6 +316,7 @@ function WorkspaceRow({
             className={selected ? "sb-row sb-row-ws sb-sel" : "sb-row sb-row-ws"}
             aria-current={selected ? "true" : undefined}
             title={`${rowTitle(workspace, opener, pull)}${grouped && !touch ? "\nDouble-click to rename" : ""}`}
+            data-command={index < 9 && !row.leaving ? `workspace.select.${index + 1}` : undefined}
             onClick={() => {
               selectWorkspace(workspace.id);
               // Also when it was selected already: the phone's drawer has done its job.
@@ -1005,6 +1006,7 @@ function ToolList({
   title,
   add,
   shortcut,
+  command,
   onAdd,
   RowLabel,
   rows,
@@ -1016,6 +1018,8 @@ function ToolList({
   add: string;
   /** Keys that do what the "+" does, shown in its tooltip. */
   shortcut?: string;
+  /** The command the "+" does, when it has one with keys: marked while Mod is held. */
+  command?: string;
   /** What the "+" does. Default: opens a new tab of the kind. */
   onAdd?: () => void;
   /**
@@ -1051,6 +1055,7 @@ function ToolList({
             className="ws-iconbtn"
             aria-label={add}
             title={shortcut ? withKeys(add, shortcut) : add}
+            data-command={command}
             onClick={() => {
               if (onAdd) onAdd();
               else openTab(kind, { fresh: true });
@@ -1237,6 +1242,7 @@ function Lists() {
           title="Agents"
           add="New agent"
           shortcut={NEW_AGENT_SHORTCUT[0]}
+          command="agents.newTab"
           onAdd={newAgentTab}
           RowLabel={AgentName}
           rows={agents}
@@ -1259,6 +1265,7 @@ function Lists() {
         kind="term"
         title="Terminals"
         add="New terminal"
+        command="terminal.new"
         onAdd={newTerminalTab}
         rows={terminals}
         from={afterAgents}

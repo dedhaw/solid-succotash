@@ -81,6 +81,7 @@ export function Bell() {
         aria-haspopup="dialog"
         aria-expanded={open}
         title="Needs your attention"
+        data-command="attention.next"
         onClick={() => (open ? close() : setOpen(true))}
       >
         <span key={shakes} className={shakes > 0 ? "at-bell-icon at-shake" : "at-bell-icon"}>

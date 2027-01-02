@@ -493,6 +493,7 @@ export function BrowserView({
           className="tl-nb"
           aria-label="Back"
           title="Back"
+          data-command={focused ? "browser.back" : undefined}
           disabled={!canBack}
           onClick={() => step(-1)}
         >
@@ -505,6 +506,7 @@ export function BrowserView({
           className="tl-nb"
           aria-label="Forward"
           title="Forward"
+          data-command={focused ? "browser.forward" : undefined}
           disabled={!canForward}
           onClick={() => step(1)}
         >
@@ -517,6 +519,7 @@ export function BrowserView({
           className="tl-nb"
           aria-label="Reload"
           title="Reload"
+          data-command={focused ? "browser.reload" : undefined}
           disabled={!hasPage}
           onClick={reload}
         >
@@ -545,6 +548,7 @@ export function BrowserView({
               autoCorrect="off"
               spellCheck={false}
               aria-label="Address"
+              data-command={focused ? "browser.focusAddress" : undefined}
               aria-invalid={inputError ? true : undefined}
               aria-describedby={inputError ? errorId : undefined}
               placeholder="Search Google or enter a URL"

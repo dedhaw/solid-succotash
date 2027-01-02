@@ -232,6 +232,7 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
               className="env-tab"
               aria-selected={at === index}
               aria-controls={`env-page-${tab.id}`}
+              data-command={`shell.tray.${tab.id}`}
               tabIndex={at === index ? 0 : -1}
               onClick={() => setTrayTab(tab.id)}
             >
