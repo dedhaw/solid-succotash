@@ -97,6 +97,7 @@ import {
   stopShell,
   watchChat,
   wholeRequest,
+  withdrawChatMessage,
 } from "./chat";
 import { type Choice, choiceQuery, hintChoices, matchChoices, modelChoices } from "./choices";
 import {
@@ -128,6 +129,7 @@ import {
   editDraft,
   type QueuedMessage,
   queuedMessage,
+  queueId,
   saveEdit,
   useDrafts,
 } from "./drafts";
@@ -212,6 +214,8 @@ interface Pending {
 
 /** No pictures, the same list every time, so that nothing is drawn again for it. */
 const NO_IMAGES: MessageImage[] = [];
+const NO_IDS: readonly string[] = [];
+const NOTHING_HANDED: { chat: string; ids: readonly string[] } = { chat: "", ids: NO_IDS };
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : "Something went wrong.";
@@ -771,12 +775,18 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
+  // The model can change under a turn that runs: the agent takes it with its
+  // next request. Not while the first message is on its way to a chat the
+  // daemon has not answered with yet: there is nothing to change then.
+  const canPick = session !== null || !pendingShown;
   /** The turn is over and a sub-agent goes on; a message can be sent all the same. */
   const stillWorking = !turn && session?.still_working === true;
   /** The agent waits for a pull request's checks, merges one, or monitors one. */
   const pullStep = session?.status === "needs" ? undefined : session?.pull_step;
   /** What the agent says it is doing; said also while a sub-agent's row shows that it works. */
   const activity = session?.status === "working" ? session.activity : undefined;
+  /** What the turn has written so far: said beside the dots, whenever they show. */
+  const turnTokens = session?.status === "working" ? session.turn_tokens : undefined;
   const thinking = pendingShown || activity !== undefined || showsThinking(items, session?.status);
   /** A call of the sub-agent on show is running: its row says that it works. */
   const subLast = sub?.items[sub.items.length - 1];
@@ -1140,7 +1150,11 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   /** Sends one message now: to the running chat, else as the first of a new one. True when it went. */
-  const send = async (words: string, sentImages: MessageImage[] = []): Promise<boolean> => {
+  const send = async (
+    words: string,
+    sentImages: MessageImage[] = [],
+    sentAs?: string,
+  ): Promise<boolean> => {
     if (!worktree) return false;
     // The agent's CLI would run it, with the quote as its arguments.
     if (holdsQuote(words) && words.trimStart().startsWith("/")) {
@@ -1178,7 +1192,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     try {
       const to = known ?? (await chatHere())?.id;
       if (to) {
-        const item = await sendChatMessage(to, value, named);
+        const item = await sendChatMessage(to, value, named, sentAs);
         const id = typeof item?.id === "string" ? item.id : null;
         setPending((current) =>
           current === mine ? { ...mine, chat: to, id, taken: true } : current,
@@ -1220,10 +1234,104 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   /** Sends a message that has left the queue. If it cannot be sent it is first in it again. */
   const sendQueued = (entry: QueuedMessage) => {
-    void send(entry.text, entry.images).then((went) => {
+    // Under the id the agent may have held it as, so that it is said once.
+    void send(entry.text, entry.images, entry.sent).then((went) => {
       if (!went) putBack(entry);
     });
   };
+
+  // While the agent works, a chat that `holds` is given the queue at once:
+  // the agent reads each message at its next step (after the tool call that
+  // runs) instead of when the whole turn has ended. The messages stay in the
+  // queue, where they can be changed and removed, until their items arrive.
+  const holds = session?.holds === true && alive;
+  /** The queue ids the agent holds in this turn of this chat. */
+  const [handed, setHanded] = useState<{ chat: string; ids: readonly string[] }>(NOTHING_HANDED);
+  const agentHas = chatId !== undefined && handed.chat === chatId ? handed.ids : NO_IDS;
+  /** A message is on its way to the agent. */
+  const handing = useRef(false);
+  /** Nothing more is handed over in this turn: it is being stopped, or the daemon refused. */
+  const [noMore, setNoMore] = useState(false);
+  if (!turn && (noMore || handed.ids.length > 0)) {
+    setNoMore(false);
+    setHanded(NOTHING_HANDED);
+  }
+  /** The queued messages whose items the transcript has: the agent read them. */
+  const read = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of items) if (item.type === "user" && item.queue_id) ids.add(item.queue_id);
+    return ids;
+  }, [items]);
+  const someRead = queue.some((entry) => entry.sent !== undefined && read.has(entry.sent));
+  useEffect(() => {
+    if (!someRead) return;
+    editDraft(key, (draft) => ({
+      ...draft,
+      queue: draft.queue.filter((entry) => entry.sent === undefined || !read.has(entry.sent)),
+    }));
+  }, [someRead, read, key]);
+  /** Takes back from the agent what it holds of `entries`. One it has read stays read. */
+  const takeBack = (entries: readonly QueuedMessage[]) => {
+    if (chatId === undefined) return;
+    const ids = entries.flatMap((entry) =>
+      entry.sent !== undefined && agentHas.includes(entry.sent) ? [entry.sent] : [],
+    );
+    if (ids.length === 0) return;
+    setHanded((now) => ({ ...now, ids: now.ids.filter((id) => !ids.includes(id)) }));
+    // Refused: the agent has read it, and its item says so.
+    for (const id of ids) withdrawChatMessage(chatId, id).catch(() => undefined);
+  };
+  const takeBackNext = useRef(takeBack);
+  takeBackNext.current = takeBack;
+  // A paused queue is not the agent's to read.
+  const pausedInTurn = turn && queue.length > 0 && (held || limited) && agentHas.length > 0;
+  useEffect(() => {
+    if (pausedInTurn) takeBackNext.current(draftOf(key).queue);
+  }, [pausedInTurn, key]);
+  /** The first message the agent does not have yet, unless it is being changed. */
+  const toHand = (() => {
+    if (!holds || !turn || noMore || held || limited || !ready || !chatsKnown) return null;
+    const first = queue.find(
+      (entry) =>
+        entry.sent === undefined || !(agentHas.includes(entry.sent) || read.has(entry.sent)),
+    );
+    if (!first || first.id === editingId) return null;
+    // What the turn's end has to say no to (`send`) waits for it.
+    if (first.images?.length && (blind !== null || !takesPictures(provider))) return null;
+    if (holdsQuote(first.text) && first.text.trimStart().startsWith("/")) return null;
+    return first;
+  })();
+  useEffect(() => {
+    if (!toHand || chatId === undefined || handing.current) return;
+    const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
+    if (bound !== tab.ref) return;
+    const as = toHand.sent ?? queueId();
+    if (toHand.sent === undefined) {
+      editDraft(key, (draft) => ({
+        ...draft,
+        queue: draft.queue.map((entry) =>
+          entry.id === toHand.id ? { ...entry, sent: as } : entry,
+        ),
+      }));
+    }
+    handing.current = true;
+    const named = (toHand.images ?? NO_IMAGES).map(({ path, name }) => ({ path, name }));
+    sendChatMessage(chatId, toHand.text, named, as).then(
+      () => {
+        handing.current = false;
+        setSentHere((earlier) => [...earlier, asTyped(toHand.text)]);
+        setHanded((now) => ({
+          chat: chatId,
+          ids: now.chat === chatId ? [...now.ids.filter((id) => id !== as), as] : [as],
+        }));
+      },
+      () => {
+        // It stays queued, and goes when the turn ends as it did before.
+        handing.current = false;
+        setNoMore(true);
+      },
+    );
+  }, [toHand, chatId, key, tab.id, tab.ref]);
 
   /**
    * Enter. With the agent idle the message goes at once. While it works the
@@ -1303,6 +1411,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       held: now ? false : draft.held,
     }));
     if (now && turn && session) {
+      setNoMore(true);
       interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
     }
   };
@@ -1326,6 +1435,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (!next || busy || !ready || held || stalled || limited || !chatsKnown) return;
     // The next one is being changed: it goes once the change is saved.
     if (next.id === editingId) return;
+    // The agent read it during the turn: it leaves the queue, and is not sent again.
+    if (next.sent !== undefined && read.has(next.sent)) return;
     // The tab is about to show another chat (the one it had before a reload,
     // say): the message is for that one, once it is here.
     const bound = findTabAnywhere(useWorkspace.getState(), (other) => other.id === tab.id)?.tab.ref;
@@ -1335,7 +1446,20 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       queue: draft.queue.filter((entry) => entry.id !== next.id),
     }));
     sendNext.current(next);
-  }, [next, busy, ready, held, stalled, limited, chatsKnown, editingId, key, tab.id, tab.ref]);
+  }, [
+    next,
+    busy,
+    ready,
+    held,
+    stalled,
+    limited,
+    chatsKnown,
+    editingId,
+    key,
+    tab.id,
+    tab.ref,
+    read,
+  ]);
 
   /** "Send" on a paused queue: its first message goes now, or when the turn that runs ends. */
   const resumeQueue = () => {
@@ -1357,6 +1481,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   };
 
   const clearQueue = () => {
+    takeBack(draftOf(key).queue);
     editDraft(key, (draft) => ({ ...draft, queue: [], held: false }));
     focusInput();
   };
@@ -1718,7 +1843,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           null;
         // A name only the agent's CLI knows (`sonnet`) is the agent's to take.
         if (!section || (!model && wanted !== "default")) return false;
-        if (busy) setError("The model can be changed when the agent is done.");
+        if (!canPick) setError("The model can be changed once the chat has started.");
         else if ((model?.id ?? null) !== modelId) pickModel(section, model);
         return true;
       }
@@ -1755,6 +1880,9 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
    * kept, and is back when the change is done.
    */
   const editQueued = (entry: QueuedMessage) => {
+    // The agent is not to read what is being changed. If it already has, the
+    // message leaves the queue, and the text bar has what was typed before.
+    takeBack([entry]);
     editDraft(key, (draft) => {
       const saved = saveEdit(draft);
       const current = saved.queue.find((other) => other.id === entry.id);
@@ -1800,6 +1928,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       queue: [entry, ...draft.queue.filter((other) => other.id !== entry.id)],
       held: false,
     }));
+    // The daemon takes back what the agent holds when it stops the turn.
+    setNoMore(true);
     if (turn && session) {
       interruptChat(session.id).catch((cause: unknown) => setError(message(cause)));
     }
@@ -1865,8 +1995,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (ofModel) {
       setText("");
       if (choice.current) return;
-      if (busy) {
-        setError("The model can be changed when the agent is done.");
+      if (!canPick) {
+        setError("The model can be changed once the chat has started.");
         return;
       }
       const section = models?.find((entry) => entry.provider === providerId);
@@ -2329,6 +2459,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
             pendingImages={pendingShown && pending ? pending.images : undefined}
             thinking={thinking}
             activity={activity}
+            turnTokens={turnTokens}
             error={error}
             harness={name}
             visible={visible && !sub && !flow}
@@ -2351,6 +2482,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 onEdit={editQueued}
                 onSendNow={sendQueuedNow}
                 onRemove={(entry) => {
+                  takeBack([entry]);
                   editDraft(key, (draft) => ({
                     ...draft,
                     queue: draft.queue.filter((other) => other.id !== entry.id),
@@ -2482,7 +2614,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 tabId={tab.id}
                 placement="up"
                 current={current}
-                canChange={!busy}
+                canChange={canPick}
                 onPick={pickModel}
                 onDone={focusInput}
               />
@@ -2661,7 +2793,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                   : shell !== null
                     ? "Enter runs it in the worktree now, also while the agent works. The agent sees it with your next message. Escape makes it a message again; a message that starts with ! needs a space before it."
                     : turn
-                      ? `Enter queues it for when the agent is done. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
+                      ? `Enter queues it for ${holds ? "the agent's next step" : "when the agent is done"}. ${formatShortcut("Ctrl+Enter")} stops the agent and sends it now. Escape stops the agent.`
                       : undefined
               }
               aria-label="Message"
@@ -2766,7 +2898,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           tabId={tab.id}
           placement="down"
           current={current}
-          canChange={!busy}
+          canChange={canPick}
           onPick={pickModel}
           onDone={focusInput}
         />

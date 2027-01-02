@@ -1,9 +1,21 @@
 import type { VerbContext } from "@sageox/attest";
-import { click, clickText, fill, functionKey, gone, open, press, q, read, see } from "./page.js";
+import {
+  click,
+  clickText,
+  fill,
+  functionKey,
+  gone,
+  open,
+  press,
+  q,
+  read,
+  see,
+  shortcut,
+} from "./page.js";
 import { connected, openRepository, rowAt, WORKSPACE_ROW, WORKSPACES, WORKTREE_ROW } from "./shell.js";
 
 // Workspaces of several worktrees in the sidebar (docs/features/worktrees.md,
-// "Workspaces: groups of worktrees"). A row's own buttons (add, close, move)
+// "Workspaces: groups of worktrees"). A row's own buttons (add, close)
 // show while the pointer or the keyboard is on the row, so each step selects
 // the row first, as a person on a touch screen does.
 
@@ -92,14 +104,17 @@ export const verbs = {
       .flatMap((each) => each.worktrees)
       .find((worktree) => worktree.branch === body.branch);
     if (!found) throw new Error(`The sidebar lists no worktree ${body.branch} under a workspace.`);
+    // In the sidebar a branch is moved by dragging it, which the executor
+    // cannot do: the command palette has the same move for the branch that
+    // is current in the selected workspace.
     await click(ctx, rowAt(found.path, WORKTREE_ROW), `Select the worktree ${body.branch}`);
-    const button = `${WORKSPACES} button[aria-label=${q(`Move ${body.branch} to another workspace`)}]`;
-    await click(ctx, button, "Open Move to…");
-    const menu = `[role="menu"][aria-label=${q(`Move ${body.branch} to`)}]`;
-    await see(ctx, menu, "The other workspaces are offered");
+    await shortcut(ctx, "k", "Open the command palette");
+    const palette = '[role="dialog"][aria-label="Command palette"]';
+    const title = `Move ${body.branch} to workspace: ${body.workspace}`;
+    await fill(ctx, `${palette} [role="combobox"]`, title, "Look for the move");
     await clickText(
       ctx,
-      { within: menu, candidates: '[role="menuitem"]', text: body.workspace },
+      { within: palette, candidates: '[role="option"]', text: title },
       `Move it to ${body.workspace}`,
     );
     return { moved: true };

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatItem, PermissionItem, ToolItem } from "./chat";
@@ -242,6 +242,39 @@ describe("Transcript", () => {
     rerender(<Transcript {...at} activity={{ kind: "compacting", tokens: null }} />);
     expect(line).toHaveTextContent("Compacting the conversation…");
     expect(line.querySelector("i")).toBeNull();
+  });
+
+  it("says what the turn has written beside the dots, and counts up to each new number", () => {
+    vi.useFakeTimers();
+    try {
+      const at = { ...props, items: [user("u1")], onAnswer: () => {}, thinking: true };
+      const { rerender } = render(<Transcript {...at} turnTokens={50} />);
+      const line = document.querySelector(".ag-thinking") as HTMLElement;
+      // The first number is there at once, and is no guess: no "~".
+      expect(line.textContent).toBe("50 tokens");
+      expect(line.querySelectorAll("i")).toHaveLength(3);
+
+      // The thought's own count is a guess: the turn's is said in its place.
+      rerender(
+        <Transcript {...at} turnTokens={250} activity={{ kind: "thinking", tokens: 400 }} />,
+      );
+      act(() => void vi.advanceTimersByTime(500));
+      const midway = Number.parseInt(line.textContent ?? "", 10);
+      expect(midway).toBeGreaterThan(50);
+      expect(midway).toBeLessThan(250);
+      act(() => void vi.advanceTimersByTime(600));
+      expect(line.textContent).toBe("250 tokens");
+
+      // The answer is complete and the agent counted less than we did: said at once.
+      rerender(<Transcript {...at} turnTokens={171} />);
+      expect(line.textContent).toBe("171 tokens");
+
+      // The turn is over: nothing to count.
+      rerender(<Transcript {...at} thinking={false} />);
+      expect(line.textContent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("folds a very long message of the reader's, and opens it", async () => {

@@ -35,7 +35,26 @@
 //   greeting back"
 //   "please write a list"     asks to write the new file `shopping.txt`, writes
 //                             it, then says "Wrote shopping.txt" or "Left it: ..."
+//   "please tell the long     says a long story at once: forty chapters of
+//   story"                    paragraphs, lists and code, and reads a file
+//                             before each (nothing is read). Its last words:
+//                             "That is the whole story"
+//   "please tell it slowly"   says a story a few words at a time, for about
+//                             twenty seconds, as a model writes. Its last
+//                             words: "That was all of it"
 //   anything else             "Noted: <the message>"
+//   "take notes while you     does what the rest of the message says, and in
+//   <any of the above>"       that turn holds the messages it is sent, as the
+//                             CLI does (it says so in `init`:
+//                             `msg_lifecycle_v1`). It gives one back when
+//                             asked (`cancel_async_message`). What it still
+//                             holds when its answer is ready it reads in the
+//                             same turn, and says after the answer
+//                             "Read meanwhile: <the message>" for each.
+//                             Stopped, it answers them one by one afterwards.
+//                             In any other turn a message sent meanwhile
+//                             waits for the turn to end and gets a turn of
+//                             its own.
 //
 // It keeps the rules it is given (the app's settings, "always allow") as the
 // CLI does: a command they allow is run unasked ("Ran without asking:
@@ -293,6 +312,56 @@ function writeList() {
   );
 }
 
+/** One chapter of the story: a heading, paragraphs, a list and some code. */
+function chapter(n) {
+  const line = `In chapter ${n} the kettle was carried from one shelf to the next, and nothing was spilled on the way. `;
+  return [
+    `## Chapter ${n}`,
+    line.repeat(4).trim(),
+    `- the kettle of chapter ${n}\n- its lid, which rattles\n- the shelf it stands on, ${"which is long and made of oak and holds a good many things besides ".repeat(3).trim()}`,
+    `\`\`\`sh\n# chapter ${n}\nfor shelf in top middle bottom; do\n  echo "move the kettle to the $shelf shelf"\ndone\n\`\`\``,
+    line.repeat(3).trim(),
+  ].join("\n\n");
+}
+
+const CHAPTERS = 40;
+
+/** Says the long story at once, reading a file before each chapter. */
+function tellLongStory() {
+  for (let n = 1; n <= CHAPTERS; n++) {
+    const id = `toolu_${randomUUID()}`;
+    const path = join(process.cwd(), `chapter-${n}.md`);
+    assistant({ type: "tool_use", id, name: "Read", input: { file_path: path } });
+    result(id, `the notes for chapter ${n}`, false);
+    assistant({ type: "text", text: chapter(n) });
+  }
+  return "That is the whole story";
+}
+
+const pause = (ms) => new Promise((later) => setTimeout(later, ms));
+
+/** Says a story a few words at a time, as the CLI prints what a model writes. Null: stopped. */
+async function tellSlowly() {
+  let stopped = false;
+  waiting.set("me", () => {
+    stopped = true;
+  });
+  const event = (body) => out({ type: "stream_event", parent_tool_use_id: null, event: body });
+  const text = Array.from({ length: 12 }, (_, at) => chapter(at + 1)).join("\n\n");
+  const words = text.split(/(?<=\s)/);
+  event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+  for (let at = 0; at < words.length && !stopped; at += 4) {
+    const delta = { type: "text_delta", text: words.slice(at, at + 4).join("") };
+    event({ type: "content_block_delta", index: 0, delta });
+    await pause(25);
+  }
+  event({ type: "content_block_stop", index: 0 });
+  waiting.delete("me");
+  if (stopped) return null;
+  assistant({ type: "text", text });
+  return "That was all of it";
+}
+
 async function answerTo(text) {
   if (text.startsWith("The app was closed during this turn")) {
     if (said.at(-1) === "please run the slow job") return runSlowJob();
@@ -313,6 +382,8 @@ async function answerTo(text) {
     return changeGreeting("good morning", "greetings");
   }
   if (text === "please write a list") return writeList();
+  if (text === "please tell the long story") return tellLongStory();
+  if (text === "please tell it slowly") return tellSlowly();
   if (text === "please run the slow job") {
     return (await run({ command: SLOW_JOB }))?.startsWith("Ran") ? runSlowJob() : null;
   }
@@ -350,7 +421,15 @@ function hear(text) {
   writeFileSync(heardFile, JSON.stringify([...heard, text]));
 }
 
+const NOTES = "take notes while you ";
+/** The messages held in the turn that runs, oldest first. Null: this turn holds none. */
+let held = null;
+
+const lifecycle = (uuid, state) => out({ type: "command_lifecycle", command_uuid: uuid, state });
+
 async function turn(text) {
+  const notes = text.trim().startsWith(NOTES);
+  if (notes) held = [];
   out({
     type: "system",
     subtype: "init",
@@ -358,10 +437,18 @@ async function turn(text) {
     cwd: process.cwd(),
     tools: [],
     permissionMode: mode,
+    ...(notes ? { capabilities: ["msg_lifecycle_v1"] } : {}),
   });
-  const answer = await answerTo(text.trim());
+  const answer = await answerTo((notes ? text.trim().slice(NOTES.length) : text).trim());
   const stopped = answer === null;
+  const kept = held ?? [];
+  held = null;
+  // Read in this turn, after the call that ran. A stopped turn reads none.
+  const read = stopped ? [] : kept;
+  for (const { uuid } of read) lifecycle(uuid, "started");
   if (!stopped) assistant({ type: "text", text: answer });
+  for (const message of read) assistant({ type: "text", text: `Read meanwhile: ${message.text}` });
+  if (stopped) for (const message of kept) turns = turns.then(() => turn(message.text));
   out({
     type: "result",
     subtype: stopped ? "error_during_execution" : "success",
@@ -381,9 +468,19 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue;
   const message = JSON.parse(line);
   if (message.type === "control_request") {
+    let response = {};
+    if (message.request?.subtype === "cancel_async_message") {
+      const uuid = message.request.message_uuid;
+      const at = (held ?? []).findIndex((one) => one.uuid === uuid);
+      if (at >= 0) {
+        held.splice(at, 1);
+        lifecycle(uuid, "cancelled");
+      }
+      response = at >= 0 ? { cancelled: true, message_uuid: uuid } : { cancelled: false };
+    }
     out({
       type: "control_response",
-      response: { subtype: "success", request_id: message.request_id, response: {} },
+      response: { subtype: "success", request_id: message.request_id, response },
     });
     if (message.request?.subtype === "apply_flag_settings") takeSettings(message.request.settings);
     if (message.request?.subtype === "set_permission_mode") mode = message.request.mode;
@@ -400,7 +497,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     const text =
       typeof content === "string" ? content : content.map((block) => block.text ?? "").join(" ");
     hear(text);
-    turns = turns.then(() => turn(text));
+    if (held !== null && typeof message.uuid === "string") {
+      held.push({ uuid: message.uuid, text });
+      lifecycle(message.uuid, "queued");
+    } else {
+      turns = turns.then(() => turn(text));
+    }
   }
 }
 // The app let go: a turn that still waits must not keep this alive.

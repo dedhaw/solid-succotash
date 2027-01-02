@@ -29,6 +29,11 @@ export interface QueuedMessage {
   text: string;
   /** Missing: none. With pictures `text` may be empty. */
   images?: MessageImage[] | undefined;
+  /**
+   * The id it was given to a daemon under (`sendChatMessage`'s `queueId`),
+   * once it was. A message sent again under its id is still one message.
+   */
+  sent?: string | undefined;
 }
 
 export interface Draft {
@@ -79,7 +84,10 @@ function isDraft(value: unknown): value is Draft {
     isImages(draft.images) &&
     draft.queue.every(
       (entry) =>
-        typeof entry?.id === "number" && typeof entry.text === "string" && isImages(entry.images),
+        typeof entry?.id === "number" &&
+        typeof entry.text === "string" &&
+        isImages(entry.images) &&
+        (entry.sent === undefined || typeof entry.sent === "string"),
     ) &&
     (draft.editing == null ||
       (typeof draft.editing.id === "number" &&
@@ -138,6 +146,17 @@ let lastId = Math.max(
 export function queuedMessage(text: string, images: MessageImage[] = []): QueuedMessage {
   lastId += 1;
   return images.length > 0 ? { id: lastId, text, images } : { id: lastId, text };
+}
+
+/** A UUID for `QueuedMessage.sent`. */
+export function queueId(): string {
+  // Not there on a page that was not loaded safely (a phone, over plain HTTP).
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /** The draft as it is now, not as the last render saw it. */

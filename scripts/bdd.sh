@@ -22,7 +22,7 @@
 #   BDD_DAEMON_PORT  daemon port (default 7540). Never 7433: that is `make daemon`.
 #                    The seven ports after it are the spare daemons'.
 #   BDD_HOST         address the microVMs dial (default: this machine's LAN IPv4).
-#   BDD_REPOS        how many fixture repositories to create (default 90).
+#   BDD_REPOS        how many fixture repositories to create (default 94).
 #   BDD_UI_MODE      `build` (default): build the UI once and serve the files.
 #                    `dev`: the Vite dev server, exactly as `make dev-web`.
 #   BDD_SHELL        shell the daemon's terminals run (default /bin/sh, with an
@@ -39,7 +39,7 @@ cd "$ROOT"
 
 UI_PORT="${BDD_UI_PORT:-1520}"
 DAEMON_PORT="${BDD_DAEMON_PORT:-7540}"
-REPOS="${BDD_REPOS:-90}"
+REPOS="${BDD_REPOS:-94}"
 ATTEST=(npx --no-install attest)
 
 say() { printf 'bdd: %s\n' "$*" >&2; }

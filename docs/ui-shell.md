@@ -443,7 +443,8 @@ workspace of its own.
   the workspace with that worktree current).
 - **Otherwise** (it started a workspace of its own, or joined one that is
   not selected), the rules below hold.
-- The new workspace's row appears, marked as opened by that agent.
+- The new workspace's row appears; its accessible name says it was opened
+  by that agent (the row has no icon to show it).
 - **The agent moved there** (`moved`): it is listed in the new workspace at
   once and no longer in `from`, without waiting for the lists (`agentMoved`
   on both stores; `agents`/`moved` does the same for a terminal agent, whose
@@ -614,7 +615,7 @@ interface TabKindDef {
 
 | Kind | File | Owner | Now |
 |---|---|---|---|
-| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + the agent's mark + harness name, on the tab in front the model it is on (`runningModel`: what its CLI reports; what was asked for until then; else `Default`) and the model menu's button ("Change model") right after it, then the chat's title when it says more than the harness (`.ag-tab-chat`: plain text, dimmer). In a narrow strip the title gives way first, then the worktree chip, then the model, each with an ellipsis; under 340px the title and the chip go, under 260px the mark stands for the harness (a name the user typed stays, and the model goes), and under 170px the status, the mark and the arrow are left. The tooltip has it all: "<harness>: <title>", the model and the worktree. The sidebar's Agents rows show the same dot, name and title. `/resume` in the text bar (or the command "Show chat history") lists the workspace's chats to open, rename or delete one, and `/rename <title>` renames the tab's chat. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the same mark, harness and model as the tab; it is there when the agent has the whole stage (one pane, with or without a tab strip; `data-sel` on `.ag-root`), not in a pane beside others nor on a phone, and opens the same menu, which opens beside the button pressed (`menuFrom` in `agentData.ts`: up from the selector, down under the tab). The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
+| `agent` | `features/agents/tab.tsx` | agent / chat PR | **Real.** `AgentView.tsx`: one chat per tab (`tab.ref` = the daemon's chat id, or a terminal agent session's id; an agent belongs to one workspace, see "Which workspace an agent belongs to"), transcript, text bar, status pills, approvals; a provider without a chat shows its terminal (`TerminalEmbed`). `Label` = status dot + the agent's mark + the model it is on (`runningModel`: what its CLI reports; what was asked for until then; else `Default`), on every agent tab, in front or not; the harness's name is not written on the tab (the mark stands for it; it is said to a screen reader, `.ag-tab-mark > .sr-only`, and in the tooltip). A name the user typed comes before the model (`.st-tab-title[data-named]`), which is then dimmer. The tab in front has the model menu's button ("Change model") right after the model. Then the chat's title when it says more than the harness (`.ag-tab-chat`: plain text, dimmer). In a narrow strip the title gives way first, then the worktree chip, then the model, each with an ellipsis; under 340px the title and the chip go, under 260px the model after a typed name goes (the name stays), and under 170px the status, the mark and the arrow are left. The tooltip has it all: "<harness>: <title>" (with a typed name, "<name>: <title>" and "Agent: <harness>"), the model and the worktree. The sidebar's Agents rows show the same dot, mark, model and title. `/resume` in the text bar (or the command "Show chat history") lists the workspace's chats to open, rename or delete one, and `/rename <title>` renames the tab's chat. The selector on the text bar (`.ag-sel`, "Agent model: <harness>, <model>") shows the same mark, harness and model as the tab; it is there when the agent has the whole stage (one pane, with or without a tab strip; `data-sel` on `.ag-root`), not in a pane beside others nor on a phone, and opens the same menu, which opens beside the button pressed (`menuFrom` in `agentData.ts`: up from the selector, down under the tab). The model menu (`ModelMenu.tsx`, `role="menu"`, "Agent model") has one section per entry of `GET /api/agents/models` (the providers that are installed and not signed out): the provider's name as a heading, a `Default` row (with the default's model name when the daemon knows it), then one row per model the CLI lists. The checked row is the tab's provider and model. Nothing to list: "No agents available" and a row that opens Settings > Accounts. The menu scrolls when it is long and the headings stay at the top. Picking a model of the provider a running chat has changes that chat's model in place (`POST /api/agents/chats/{id}/model`; the pick goes back and the error shows if that fails); on a chat that has ended, or with no chat, it is kept for the tab's next chat (`startChat` and `startSession` take `model`). Picking a model of another provider gives the tab a new, empty chat. Rows other than the checked one are off while a turn runs. A terminal agent that runs shows the model it started with. The pick is kept per tab (`picked`, `pickedModel` in `agentData.ts`) and the last one in localStorage (`agents.harness`, `agents.model`); a remembered model the provider no longer lists is `Default`. A daemon from before models answers 404: the sections are then the installed, not signed-out providers of `GET /api/agents/providers`, each with `Default` only. See docs/features/agents.md, "UI". |
 | `term` | `features/terminal/tab.tsx` | terminal PR | **Real.** One tab = one daemon terminal, `ref` = terminal id. A tab opened without a `ref` starts a shell in its own workspace's worktree and sets `ref`. It keeps `title` and `sub` current with `updateTab`, parked or not: the foreground command and the folder ("npm run dev" / "app"), or the folder and the shell at a prompt ("app" / "zsh"). Closing the tab, or its workspace going away, ends the shell; selecting another workspace does not. Find a terminal's tab with `openTerminalTab(id)`, which looks in every stage. For another terminal tab open `openTab("term", { fresh: true })` or call `newTerminalTab()`; plain `openTab("term")` jumps to an open one. See docs/features/terminal.md. |
 | `browser` | `features/browser/tab.tsx` | browser PR | **Real: one tab per page.** `ref` is the page's URL (absent: an empty tab with the caret in its address row), `title` its document title (its host until the page has said one) and `sub` its host (`localhost:3000`); all three follow the page as it navigates (`updateTab`), so they are saved with the layout. Any number of browser tabs, in any panes. See "Browser tabs" below. |
 | `draw` | `features/diagrams/tab.tsx` | diagrams PR | Real: one tab browses its workspace's diagrams (list, header, banner, zoom strip around Excalidraw): the workspace whose stage holds the tab, so a hidden tab does not follow the selection. `ref` = `diagrams/<name>.excalidraw`, the diagram it shows, and `title` that diagram's name, both kept up to date by the view. `openDiagram(path)` in `features/diagrams/ref.ts` points the tab at a file. docs/features/diagrams.md. |
@@ -741,12 +742,20 @@ staggered rise.
   workspaces are out of sight, `.sb-ws-scroll` carries `data-more-below`
   or `data-more-above` (`scrollHints`): that edge fades into the tray under
   a chevron (`.sb-more`).
-- **Workspaces**: one row per `workspaces[]` entry: branch, a subtitle
+- **Workspaces**: one row per `workspaces[]` entry: its name, a subtitle
   (`your checkout` for an idle main, else `<provider name> · working 2m |
   needs you | done | idle`, with `waiting on checks` or `merging` in place of
   `working` while the agent's commands say so (`waits`); names come from `/api/agents/providers`, asked for
   once a workspace has a harness), the status dot (`data-status`), the Mod+n
-  hint. Click selects. A highlight (`li.sb-hl`) slides behind the selected
+  hint. The name is the one it was given, else its first worktree's branch
+  read as a title (`branchTitle`, `app/workspace/naming.ts`: the part after
+  the last slash, dashes and underscores as spaces, a capital first, so
+  `feat/pin-and-drag` reads "Pin and drag"; a name with none of those, and
+  main's, is shown as it is). It is drawn in the interface's font and the row
+  has no icon: the branches are the nested rows, which keep theirs. A
+  one-worktree workspace's tooltip has a line "Branch feat/pin-and-drag"
+  when the name is not the branch, and the row's button carries the branch
+  as `data-branch`. Click selects. A highlight (`li.sb-hl`) slides behind the selected
   row. On hover or focus the dot and hint give way to **Reveal in Finder**
   (only where `canReveal()`, `lib/native.ts`), **Add worktree** (below) and,
   except on main, **Close**: `actions.ts` asks with one `confirm` that lists
@@ -765,11 +774,14 @@ staggered rise.
   worktree becomes current. The highlight covers the whole item and follows
   it as nested rows grow in and collapse out (`usePresence` per list, and a
   `ResizeObserver` on the rows). A one-worktree workspace nests nothing and
-  looks as it always did. Each nested row's hover actions: **Move to…** (a
-  menu drawn on `document.body`, since the list clips: the other workspaces
-  the daemon keeps, never main's, then **Own workspace**; `moveWorktree`,
-  `workspace: null` for its own) and **Remove worktree** (a confirm, the
-  same force-once ask, one toast). Main's worktree has neither.
+  looks as it always did. Each nested row's one hover action is **Remove
+  worktree** (a confirm, the same force-once ask, one toast); main's
+  worktree has none. A nested row moves to another workspace by dragging
+  (below), and for the keyboard the palette has, for the selected
+  workspace's current branch while it holds several, "Move <branch> to
+  workspace: <name>" (`workspace.moveBranch.<id>`: the other workspaces the
+  daemon keeps, never main's) and "Move <branch> to a workspace of its own"
+  (`workspace.moveBranch.own`; `moveWorktree`, `workspace: null`).
 - **Add worktree** (the workspace row's `+`, not on main): a branch field in
   a nested row; Enter → `createWorktree({ workspace: id })`, waits until it
   is listed, then `selectWorktree` makes it current. A refusal is shown under
@@ -792,8 +804,7 @@ staggered rise.
   - **A workspace's row** moves to another place among the pinned ones, or
     among the rest (`placeWorkspace`). For the keyboard: "Move this workspace
     up / down" (`workspace.moveUp`, `workspace.moveDown`).
-  - **A branch** (a worktree's row under a workspace of several, where
-    "Move to…" is offered) dropped on another workspace joins it
+  - **A branch** (a worktree's row under a workspace of several) dropped on another workspace joins it
     (`moveToWorkspace`); dropped near a row's edge, or under the last row, it
     becomes a workspace of its own, listed there. Main and a draft take none,
     and its own workspace is nowhere to drop it. It is not selected.
@@ -805,8 +816,8 @@ staggered rise.
 - **Rename a workspace**: double-click its row, or F2 on it: the name becomes
   a field (`WorkspaceNameField`). Enter or leaving it keeps the name
   (`renameWorkspace`, then the list is asked again), Escape does not, and an
-  empty name, or its first worktree's branch typed back, is `null`: the
-  branch shows again. Main can be named too.
+  empty name, or the title it had from its first worktree's branch typed
+  back, is `null`: the title from the branch shows again. Main can be named too.
 - **An older daemon** keeps no groups: a workspace's id is then its path
   (`isGroup` in `actions.ts` looks for `main:` / `ws_`). Add worktree, Move
   and Rename are not offered, and Close deletes the one worktree as before.
@@ -826,7 +837,7 @@ staggered rise.
   request #108 Title — checks passing"), which is also the row's description,
   the one place a screen reader hears of it (the row's name stays branch and
   status). The hover actions gain **Pull request #108** (first, on main
-  too): while it is open a menu (`RowMenu.tsx`, as for "Move to…") with **Open on
+  too): while it is open a menu (`RowMenu.tsx`) with **Open on
   GitHub**, **Fix failing checks…** and **Address comments…**
   (docs/features/worktrees.md, "Handing it to an agent"); once it is merged or
   closed a button that opens it. Opening shows the page in a browser tab as a
@@ -836,7 +847,8 @@ staggered rise.
   `https:` or `http:` address is opened (`pullLink`, any host): with another
   the badge shows, and there is no hover action, no command and, on the
   Worktrees page, no button. The Worktrees page also says which workspace each
-  worktree is in (its name, else its first worktree's branch) and has a
+  worktree is in (its name, else its first worktree's branch read as a
+  title, as in the sidebar) and has a
   **Move to…** select (the other non-main workspaces, and "Own workspace"
   when it shares one); neither shows on an older daemon, for main, or for a
   hidden worktree. A draft shows nothing. The Worktrees settings
@@ -875,8 +887,8 @@ staggered rise.
   - **What a row says**: `tabTitle(tab)` (the name the user typed, else the
     feature's `title`) and, quieter on the right, `sub`. A tab with neither
     shows the kind's `Label` (in `span.sb-tab`; an agent row shows `AgentName`,
-    the harness and its status dot, because the tab's whole `Label` holds a
-    button and a row is one), else its icon and `label`; a drawing falls back
+    the status dot, the harness's mark and the model as on the tab, because
+    the tab's whole `Label` holds a button and a row is one), else its icon and `label`; a drawing falls back
     to its file's name. A typed name wins over all of them.
   - **Close**: on hover or focus a `×` (`.sb-acts > .sb-act-close`, "Close
     <name>") lies over the row's right edge and calls `closeTab`, so a kind's
@@ -1236,7 +1248,7 @@ useCover("dialog", open, element);
   selected text of an editor even while a button has the focus.
 
 A small menu that opens at its own button and moves the focus in and out itself
-(a tab's **+**, the model menu, a row's "Move to…") needs none of this.
+(a tab's **+**, the model menu, a row's pull request menu) needs none of this.
 
 ### Views loaded on demand: `app/ui/lazyView.tsx` (shared)
 

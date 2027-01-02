@@ -725,7 +725,7 @@ describe("a running chat", () => {
     expect(said).toHaveTextContent(/^Monitoring #532$/);
     expect(document.querySelector(".st-dot")).toHaveAttribute("data-status", "working");
     // The tab's tooltip has it too.
-    expect(document.querySelector(".st-tab-title")?.getAttribute("title")).toContain(
+    expect(document.querySelector(".ag-tab-model")?.getAttribute("title")).toContain(
       "Monitoring #532 · 5 of 7 checks left",
     );
 
@@ -894,8 +894,14 @@ describe("a running chat", () => {
     expect(line).toHaveClass("ag-on");
     expect(line.querySelectorAll("i")).toHaveLength(3);
     expect(line.textContent).toBe("~269 tokens");
+    // What the turn has written is the agent's own count: said in place of the guess.
+    emit(
+      "session",
+      chat({ seq: 10, activity: { kind: "thinking", tokens: 269 }, turn_tokens: 171 }),
+    );
+    expect(line.textContent).toBe("171 tokens");
     // A sub-agent's row still says that it works: no dots under it.
-    emit("session", chat({ seq: 10 }));
+    emit("session", chat({ seq: 11 }));
     expect(line).not.toHaveClass("ag-on");
   });
 
@@ -3768,12 +3774,19 @@ describe("the model", () => {
     expect(within(menu).queryByRole("menuitem")).toBeNull();
   });
 
-  it("shows on the tab too: the harness, never the model or the branch", async () => {
+  it("shows on the tab too: the mark and the model, the harness unwritten, never the branch", async () => {
     localStorage.setItem("agents.harness", "claude");
     localStorage.setItem("agents.model", FABLE.id);
     await show();
     const tab = screen.getByTestId(`view-${onlyTab().id}`);
-    expect(tab.querySelector(".st-tab-title")).toHaveTextContent("Claude Code");
+    expect(tab.querySelector(".ag-tab-model")).toHaveTextContent("Fable 5.2");
+    // The harness is its mark: the name is there for a screen reader only.
+    expect(tab.querySelector(".st-tab-title")).toBeNull();
+    expect(tab.querySelector(".ag-tab-mark .ag-logo")).toHaveAttribute("data-brand", "claude");
+    expect(tab.querySelector(".ag-tab-mark .sr-only")).toHaveTextContent("Claude Code");
+    expect(
+      within(tab.querySelector(".ag-tab-mark") as HTMLElement).getByText(/Claude Code/),
+    ).toHaveClass("sr-only");
     expect(tab).not.toHaveTextContent("main");
     expect(selector("Claude Code, Fable 5.2")).toHaveTextContent("Fable 5.2");
     expect(screen.getByRole("button", { name: "Change model" })).toHaveAttribute(
@@ -4136,17 +4149,72 @@ describe("the model", () => {
     expect(selector("Claude Code, Fable 5.2")).toBeInTheDocument();
   });
 
-  it("cannot change while a turn runs", async () => {
+  it("changes the model under a turn that runs", async () => {
     const user = userEvent.setup();
-    hold({ session: chat({ status: "working" }), items: [said("i1", "Go")] });
+    hold({
+      session: chat({ status: "working", requested_model: null }),
+      items: [said("i1", "Go")],
+    });
     withCodex();
     await show();
     await screen.findByText("Go");
 
     await user.click(selector("Claude Code, Default"));
+    expect(row("Codex", "Default")).toBeEnabled();
+    await user.click(row("Claude Code", "Fable 5.2"));
+
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: FABLE.id },
+    });
+    // The same chat, and its turn goes on.
+    expect(onlyTab().ref).toBe("c1");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+    await user.click(selector("Claude Code, Fable 5.2"));
+    expect(row("Claude Code", "Fable 5.2")).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("leaves a turn that runs to finish when another harness is picked", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "working" }), items: [said("i1", "Go")] });
+    withCodex(true);
+    await show();
+    await screen.findByText("Go");
+
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "GPT-5.2 Codex"));
+
+    expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(0);
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(0);
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+  });
+
+  it("cannot change while the first message is on its way to a chat that is not there yet", async () => {
+    const user = userEvent.setup();
+    withCodex();
+    await show();
+    // The daemon does not answer the start yet, and says nothing of the chat.
+    let answer: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (path !== "/api/agents/chats" || options?.method !== "POST") return route(path, options);
+      await gate;
+      return route(path, options);
+    });
+    await user.type(box(), "Go{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+
+    await user.click(selector("Claude Code, Default"));
     expect(row("Codex", "Default")).toBeDisabled();
     expect(row("Claude Code", "Fable 5.2")).toBeDisabled();
     expect(row("Claude Code", "Default, Opus 5.5")).toBeEnabled();
+
+    // Once the chat is there, they can be picked again.
+    await act(async () => answer());
+    await waitFor(() => expect(row("Claude Code", "Fable 5.2")).toBeEnabled());
   });
 });
 
@@ -4886,13 +4954,13 @@ describe("a chat's title", () => {
   };
   const renames = () => calls("POST", "/api/agents/chats/c1/title");
 
-  it("is on the tab after the harness, and in full when pointed at", async () => {
+  it("is on the tab after the model, and in full when pointed at", async () => {
     bind(chat({ status: "idle", title: "Fix the redirect" }));
     await ready();
     const tab = screen.getByTestId(`view-${onlyTab().id}`);
-    expect(tab.querySelector(".st-tab-title")).toHaveTextContent("Claude Code");
+    expect(tab.querySelector(".ag-tab-model")).toHaveTextContent("Default");
     expect(tab.querySelector(".ag-tab-chat")).toHaveTextContent("Fix the redirect");
-    expect(tab.querySelector(".st-tab-title")).toHaveAttribute(
+    expect(tab.querySelector(".ag-tab-model")).toHaveAttribute(
       "title",
       "Claude Code: Fix the redirect\nModel: Default",
     );
@@ -4908,13 +4976,13 @@ describe("a chat's title", () => {
     bind(chat({ status: "idle", title: "Claude Code" }));
     await ready();
     expect(document.querySelector(".ag-tab-chat")).toBeNull();
-    expect(document.querySelector(".st-tab-title")).toHaveAttribute(
+    expect(document.querySelector(".ag-tab-model")).toHaveAttribute(
       "title",
       "Claude Code\nModel: Default",
     );
   });
 
-  it("comes after the harness, the model it reports and the arrow, which are together", async () => {
+  it("comes after the mark, the model it reports and the arrow, which are together", async () => {
     // Asked for Opus; the agent says that it runs another.
     bind(
       chat({
@@ -4930,7 +4998,7 @@ describe("a chat's title", () => {
     const arrow = screen.getByRole("button", { name: "Change model" });
     expect(arrow.previousElementSibling).toHaveClass("ag-tab-model");
     expect(arrow.previousElementSibling).toHaveTextContent("Sonnet 5.5");
-    expect(arrow.previousElementSibling?.previousElementSibling).toHaveTextContent("Claude Code");
+    expect(arrow.previousElementSibling?.previousElementSibling).toHaveClass("ag-tab-mark");
     expect(arrow.nextElementSibling).toBe(tab.querySelector(".ag-tab-chat"));
     // The selector on the text bar says the same.
     expect(selector("Claude Code, Sonnet 5.5")).toHaveTextContent("Claude CodeSonnet 5.5");
@@ -5066,5 +5134,177 @@ describe("an agent tab in a workspace of several worktrees", () => {
       body: { provider: "claude", worktree: SWARM_PATH, prompt: "Split the swarm" },
     });
     expect(workspace().workspaces.find((each) => each.id === "ws_a")?.path).toBe(AUTH_PATH);
+  });
+});
+
+describe("a queue whose agent holds messages", () => {
+  const first = said("i1", "Fix the redirect.");
+  const working = (more: Partial<ChatSession> = {}) =>
+    chat({ status: "working", seq: 5, holds: true, ...more });
+  type Options = { method?: string; body?: { text?: string; queue_id?: string } };
+  /** The daemon refuses a message sent into the turn. */
+  let refuses = false;
+
+  beforeEach(() => {
+    refuses = false;
+    hold({ session: working(), items: [first] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    api.mockImplementation(async (path: string, options?: Options) => {
+      if (path === "/api/agents/chats/c1/messages" && options?.body?.queue_id) {
+        if (refuses) throw new DaemonError(400, "invalid", "the agent is still working");
+        // The agent works and holds it: no item yet.
+        return null;
+      }
+      if (path.startsWith("/api/agents/chats/c1/queue/")) return undefined;
+      return route(path, options);
+    });
+  });
+
+  const messages = () =>
+    calls("POST", "/api/agents/chats/c1/messages").map(
+      ([, options]) => (options as Options).body ?? {},
+    );
+  const takenBack = () =>
+    api.mock.calls
+      .filter(
+        ([path, options]) =>
+          String(path).startsWith("/api/agents/chats/c1/queue/") &&
+          (options as Options | undefined)?.method === "DELETE",
+      )
+      .map(([path]) => String(path).split("/").pop());
+  const queued = () =>
+    [...document.querySelectorAll(".ag-queued-text")].map((row) => row.textContent);
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+  const ends = (seq: number, interrupted = false) => {
+    emit("item", {
+      session_id: "c1",
+      seq,
+      item: {
+        id: `i${seq}`,
+        at_ms: seq,
+        type: "result",
+        ok: !interrupted,
+        interrupted,
+        error: null,
+        duration_ms: null,
+      },
+    });
+    emit("session", chat({ status: "idle", seq: seq + 1, holds: true }));
+  };
+
+  it("gives the agent a queued message while it works, and the row goes when the agent reads it", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]).toMatchObject({ text: "Later", queue_id: expect.any(String) });
+    // Not read yet: it is still a queued row, which can be changed.
+    expect(queued()).toEqual(["Later"]);
+
+    const id = messages()[0]?.queue_id;
+    emit("item", {
+      session_id: "c1",
+      seq: 6,
+      item: { ...said("i6", "Later"), queue_id: id },
+    });
+    await vi.waitFor(() => expect(queued()).toEqual([]));
+    // The turn that read it ends: it is not sent again.
+    ends(7);
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("gives the agent the queue in order", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages().map((message) => message.text)).toEqual(["One", "Two"]);
+    expect(queued()).toEqual(["One", "Two"]);
+  });
+
+  it("takes a message back from the agent when it is removed", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: /Remove queued message/ }));
+    expect(takenBack()).toEqual([messages()[0]?.queue_id]);
+    expect(queued()).toEqual([]);
+    ends(6);
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("takes a message back to change it, and gives the agent the change once it is saved", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    const id = messages()[0]?.queue_id;
+
+    await user.type(box(), "{ArrowUp}");
+    expect(box()).toHaveValue("Later");
+    expect(takenBack()).toEqual([id]);
+    // While it is being changed the agent is not given it.
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+
+    await user.type(box(), " on{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages()[1]).toEqual({ text: "Later on", queue_id: id });
+  });
+
+  it("takes the queue back on Stop, and sends nothing until Send", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await vi.waitFor(() => expect(takenBack()).toEqual([messages()[0]?.queue_id]));
+    ends(6, true);
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+    expect(queued()).toEqual(["Later"]);
+    expect(screen.queryByRole("group", { name: "Queue paused" })).not.toBeNull();
+  });
+
+  it("sends what the agent did not read when the turn ends, as the same message", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    // The daemon restarted, say: no item came for it.
+    ends(6);
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages()[1]).toEqual(messages()[0]);
+  });
+
+  it("leaves the queue for the turn's end when the daemon refuses a message", async () => {
+    const user = userEvent.setup();
+    refuses = true;
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    await user.type(box(), "Two{Enter}");
+    await act(async () => {});
+    // Not tried again in this turn.
+    expect(messages()).toHaveLength(1);
+    expect(queued()).toEqual(["One", "Two"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the queue until the turn ends in a chat that does not hold messages", async () => {
+    hold({ session: working({ holds: false }), items: [first] });
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await act(async () => {});
+    expect(messages()).toHaveLength(0);
+    expect(queued()).toEqual(["Later"]);
   });
 });

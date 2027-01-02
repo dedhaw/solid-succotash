@@ -652,7 +652,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
 | `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, effort?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
-| `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
+| `POST /chats/{id}/messages` | `{ text, images?, queue_id? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first. With `queue_id`, in a chat that `holds`, while a turn runs: the agent holds the message for its next step (see "A message during a turn") | `201` and the `user` item; `202` and `null` when the agent holds it |
+| `DELETE /chats/{id}/queue/{queue_id}` | | Takes back a message the agent holds | `204`; `404` when it holds none by that id; `400` once it has read it |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `GET /chats/{id}/permissions/{request_id}` | | All that a pending request asks for, when its `detail` is `truncated` | `200` `PermissionDetail` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
@@ -735,7 +736,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   agent has ended is told when it is continued.
 - `POST /messages` answers `400 invalid` when the text is empty (and there are no `images`) or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
-  interrupt it first), and in a chat that has ended and cannot be continued
+  interrupt it first; but see "A message during a turn" below), and in a chat that has ended and cannot be continued
   (`running: false` and `resumable: false`; the message starts with "this
   chat has ended", and gives the reason when there is one to give).
 - **A message to an ended chat that is `resumable` continues it.** The CLI is
@@ -761,9 +762,19 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /title` answers with the session and publishes `session`. `title` is
   one line of at most 120 characters (`400 invalid` when it is empty or
   longer). It works whether the agent is alive or not.
-- The chat view does not send into a turn. A message written while the agent
-  works is **queued** in the view and sent when the turn ends, oldest first,
-  one per turn. Queued messages sit at the end of the transcript as the
+- A message written while the agent works is **queued** in the view. In a
+  chat that `holds` (see "A message during a turn") the view gives the queue
+  to the daemon at once, oldest first, and the agent reads each message at
+  its next step. A message stays a queued row, which can be changed and
+  removed, until its `user` item arrives; changing it (Up, or a press),
+  Remove and Clear take it back from the agent first, and a paused queue is
+  taken back whole. One being changed, and those after it, are not given to
+  the agent until the change is saved. If the daemon refuses a message, the
+  rest of the queue waits for the end of the turn. In any other chat the
+  view does not send into a turn: the queue is sent when the turn ends,
+  oldest first, one per turn, and that is also what happens to a message the
+  agent did not read (the daemon was restarted, say). It is sent under the
+  same `queue_id`, so it is never said twice. Queued messages sit at the end of the transcript as the
   person's bubbles, outlined with a dashed line and marked "Queued", each
   with Send now and Remove. A queued message is **changed in place**: Up at
   the start of the text bar (or a press on its bubble) puts the newest one in
@@ -795,6 +806,35 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - A message that was sent at once and could not be sent goes back to the text
   bar. If something else was typed there meanwhile, it is put first in the
   queue, which pauses. It is never dropped.
+- **A message during a turn.** A chat whose agent can take one says so:
+  `holds: true` in its session (Claude Code, once its first lines have said
+  that it reports what becomes of each message: `msg_lifecycle_v1`). There a
+  message sent with a `queue_id` (a UUID the client makes) while a turn runs
+  is not refused. The agent holds it and reads it at its next step: after the
+  tool call that runs, in the same turn, which then answers both messages
+  with one `result`. If no tool call follows, it is the next turn by itself.
+  The route answers `202` with `null`. The message is **not in the
+  transcript** until the agent reads it: its `user` item, with the
+  `queue_id`, is added then, where the agent read it. The chat is `working`
+  until the message is answered.
+  - The same `queue_id` never makes two messages. Sent again while it is
+    held: `202`. Sent again after it was read: `201` with the item it became.
+    With no turn running it is sent at once, as any message (`201`).
+  - `DELETE /chats/{id}/queue/{queue_id}` takes a held message back. The
+    agent then never reads it.
+  - `POST /interrupt` takes back everything the agent holds before it stops
+    the turn: the agent would start on it as soon as it has let go. The
+    messages are still in the queue of the client that sent them.
+  - A message is not given to a turn that is being stopped (`400`, "still
+    working"), and one without a `queue_id` is refused during a turn as before.
+  - When a turn fails while the agent holds a message, the agent goes on to
+    that message by itself. The client's queue would have paused there.
+  - A message read in the middle of a turn is not a point the chat can be
+    rewound to: a conversation is copied up to the end of a turn.
+  - What the app has to tell the agent besides (the note about its
+    worktree, what the person ran in a shell) goes with a message that starts
+    a turn, not with one the agent holds: that one can be taken back.
+  - Codex and Antigravity: `holds` is absent, and nothing changes.
 - **A turn the agent starts by itself** is a turn like any other. Claude
   Code starts one when a task it left in the background ends (a sub-agent
   started with `run_in_background`): the chat is `working` again though
@@ -864,7 +904,10 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   afterwards. A restored chat is started again in the mode it was in.
 - `model` at the start is passed to the CLI with the provider's model flag
   (Claude Code: `--model <id>`) and is the session's `requested_model`.
-  `POST /model` changes the model of a live chat, from its next turn on:
+  `POST /model` changes the model of a live chat, also in the middle of a
+  turn, which goes on (the daemon holds nothing back: each CLI answers the
+  change at once; what the running turn does with it is said with each
+  harness below):
   `{ "model": "sonnet" }`, or `{ "model": null }` for the CLI's own default.
   It answers with the session, whose `requested_model` is already the new
   one, and publishes `session`. It answers `400 invalid` for a model that is
@@ -1455,6 +1498,7 @@ chat was last saved:
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
       limit_stops?,    // how often one has since a person last wrote; missing: 0
+      holds?,          // true: the agent holds a message sent with a queue_id during a turn
       limit_stop?,     // LimitStop: a usage limit refused the last turn
       continue_at_reset?, // true: it goes on by itself when such a limit has reset
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
@@ -1540,6 +1584,15 @@ have nothing to say, and a daemon from before them never sends them:
   It is not kept over a restart. A change of `kind`, and its going away, is
   published at once; a change of `tokens` alone at most about once a second,
   so the last count seen may be a little behind.
+- `turn_tokens` is what the agent has written in the turn that is running,
+  so far, in tokens: the provider's own count of each answer of the turn
+  that is complete, and a running count of the one being written (its
+  thinking as the provider guesses it, its text and tool input at four
+  characters a token). The provider's count takes the running one's place
+  when the answer is complete, so the number can step back a little. The
+  turn's `result` item has the final count. Absent when no turn runs, over
+  a restart, and for a provider that does not say (Codex). A change of it
+  alone is published as a change of an activity's `tokens` is.
 - `context` is the provider's own count of how full the context window is,
   asked for after every turn: it is as of the end of the last turn, and
   arrives a moment after that turn's `result` item.
@@ -1561,7 +1614,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 
 | type | Fields | Notes |
 |---|---|---|
-| `user` | `text`, `images?` | A message a person sent. `images`: `{ path, name, media_type, width, height }[]`, its pictures; absent when there are none, and `text` is then never empty. Draw one with `GET /api/fs/image` (its folder as `root`, its file name as `path`); the file can be gone |
+| `user` | `text`, `images?`, `queue_id?` | A message a person sent. `queue_id`: the one it was sent with, if any ("A message during a turn"). `images`: `{ path, name, media_type, width, height }[]`, its pictures; absent when there are none, and `text` is then never empty. Draw one with `GET /api/fs/image` (its folder as `root`, its file name as `path`); the file can be gone |
 | `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`?, `background`? | One tool call |
 | `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`?, `started_at_ms`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
@@ -1780,7 +1833,7 @@ Topic `agent_chat`, on `GET /api/events` like every other event.
 | kind | payload | Means |
 |---|---|---|
 | `settings` | `ChatSettings` | How the daemon looks after chats was changed. Not about one chat: it has no `seq` |
-| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `still_working`, `pull_step`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `context`, `limits` |
+| `session` | the whole `ChatSession` | Started, or something in it changed: status, `running`, `asleep`, `still_working`, `pull_step`, `pending`, `questions`, `subagents`, `spawned`, `home`, `awaiting_worktree`, `model`, `requested_model`, `mode`, `other_mode`, `cost_usd`, `activity`, `turn_tokens`, `context`, `limits` |
 | `item` | `{ session_id, seq, item }` | An item was added, or replaced (same `item.id`) |
 | `delta` | `{ session_id, seq, item_id, text }` | Append `text` to the `assistant` item `item_id` |
 | `removed` | `{ id }` | The chat was deleted |
@@ -1909,8 +1962,12 @@ What a Claude Code chat does and does not do:
   with `model: "sonnet"` and no prompt, `POST /model` with `haiku` (the
   session's `model` became `claude-haiku-5-5`), with an unknown model
   (`requested_model` went back to `haiku`) and with null (`model` became the
-  default's). That a turn then runs on the new model, and `--model` together
-  with `--resume`, were not exercised with the real CLI.
+  default's). In the middle of a turn, with the real CLI and a real model
+  (2.1.352): a turn started on `haiku` called `Bash` (`sleep 5`); `set_model`
+  with `sonnet`, sent while the command ran, was answered `success` at once,
+  and the turn's next request, the answer after the command, came from
+  `claude-sonnet-5-5` (the `result` line's `modelUsage` named both). `--model`
+  together with `--resume` was not exercised with the real CLI.
 - **What hooks and the harness say to the person** becomes a `notice` item.
   Seen from Claude Code 2.1.352, with hooks set up for it:
   - a `system`/`informational` line (`content`, `level`): a hook's
@@ -1974,13 +2031,26 @@ What a Claude Code chat does and does not do:
   change of mode or effort. If the CLI refuses the rule, or its
   first message comes before an answer about it, the chat says so.
   Agents in a terminal are not given it.
-- **One turn at a time.** A message sent during a turn is refused, not queued.
+- **One turn at a time.** A message sent during a turn is refused, unless
+  it has a `queue_id` and the CLI holds messages ("A message during a turn"
+  above): a `user` line written to the CLI during a turn is read after the
+  tool call that runs. The line carries a `uuid` the daemon makes for it, new each time
+  the message is given to the CLI; the
+  CLI's `command_lifecycle` lines (`queued`, `started`, `cancelled`) say
+  what becomes of it, and `cancel_async_message` takes it back.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
   thinking is the session's `activity`: from the `content_block_start` of a
   `thinking` block in the agent's own stream to the next block or stop, with
   the count from the `system`/`thinking_tokens` lines (`estimated_tokens`)
   the CLI prints meanwhile. Those lines do not say whose thinking they
   count, so one outside such a block (a sub-agent's) is not read.
+- **What a turn has written** (`turn_tokens`, `Written` in `claude.rs`): an
+  answer's `message_delta` has `usage.output_tokens`, thinking included, and
+  those of a turn add up to its `result`'s. Until an answer has one it is
+  counted as it comes: the `thinking_tokens` of its thinking blocks, and the
+  characters of its text and tool input, four to a token. The
+  `output_tokens` of `message_start` and of `assistant` lines is a
+  placeholder and is not read, nor is a sub-agent's stream.
 - **A line has a limit.** What the CLI prints is read line by line, for every
   provider. A line of more than 64 MB is skipped and the chat says so; the next
   line is read as usual. If its start says that it ended the turn, the turn is
@@ -2164,7 +2234,11 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   field says why and has Interrupt (Escape does the same), and closing the tab
   does not stop the chat (`StillWorking.tsx`).
 - The model and the effort are said when the conversation is opened, and
-  changed from the next turn on. "Default" is looked up (the person's setting,
+  changed from the next turn on. A change in the middle of a turn is taken
+  too (`thread/settings/update` was answered at once, with a
+  `thread/settings/updated` after it, and the turn went on to its end:
+  checked with 0.180.0 and a real model; which model then answered was not
+  looked at). "Default" is looked up (the person's setting,
   else what Codex lists as its default), since Codex cannot be told to forget
   one. Codex takes any name for a model; a wrong one fails the next turn.
 - After a restart `thread/resume` goes on with the conversation, in the
@@ -2263,7 +2337,9 @@ and nothing with a real model.
   ends both. A command that agy starts to stay (`IsDaemon`) lets the turn end.
   It has a row as running in the background and ends with the chat's process.
 - **Sub-agents** have a row each with what they run. The turn ends after them.
-- **The model** is changed with the next message at the latest. Its name says
+- **The model** is changed with the next message at the latest; in the
+  middle of a turn `session/set_model` is answered at once and the turn goes
+  on (checked with agy and a real model). Its name says
   the thinking level (`gemini-3.8-flash-low`), so there is no separate choice.
 - agy gives a file before and after a change; `line_diff.rs` finds the lines.
 - After a restart `session/resume` goes on with the conversation.
@@ -2431,7 +2507,9 @@ the Environment's Agents tab, "needs you", the notification history, a tab's
 chat history, Settings > Agent accounts and Terminal agents. `AgentLogo`
 (`features/agents/AgentLogo.tsx`) draws it, in the desktop app and on the
 phone alike. It is decoration (`aria-hidden`); the name is always said beside
-it.
+it. On an agent tab, and the sidebar row that mirrors it, the name beside the
+mark is not drawn: the mark and the model name the tab, and the name is there
+for a screen reader (`.sr-only`) and in the tooltip.
 
 Claude Code, Codex and Antigravity get their maker's own mark on the maker's
 own background. The agent is matched by its name or id (`brandOf`):
@@ -2580,7 +2658,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   first message is `POST /chats` with the prompt; later ones `POST
   /messages`. While a turn runs the send button is Stop (`/interrupt`), and
   so is Escape in the text bar and the command `agents.stop` ("Stop agent");
-  Enter queues the message for when the turn ends (see "Chat sessions").
+  Enter queues the message: for the agent's next step in a chat that
+  `holds`, else for when the turn ends (see "Chat sessions").
   Enter while the chat's transcript still loads queues the message too. A
   message sent after the agent's process has gone (`running: false`) goes to
   the same chat when the daemon says it can start the agent again
@@ -2732,7 +2811,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   slash menu, and the command `agents.rename` ("Rename chat") write
   `/rename ` and the title in use into the text bar, to be changed and sent
   with Enter. Without a chat there is nothing to rename, and a line says so.
-  The title shows on the tab after the harness (`.ag-tab-chat`; `chatTitle`
+  The title shows on the tab after the model (`.ag-tab-chat`; `chatTitle`
   leaves out a title that is empty or only repeats the harness's name), in
   the Environment tray's Agents tab (where a name typed for the tab wins), and
   in the Agents rows of a narrow screen's sidebar. In a
@@ -2842,9 +2921,13 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   - **What the agent is doing** (`activityText`): the waiting line at the
     end is three animated dots while the agent thinks: while the session's
     `activity` says so, or while the agent works and no row says so
-    (`showsThinking`, `composer.ts`). It never reads "Thinking…": a
-    thinking `activity` that has a count puts it beside the dots,
-    "~269 tokens". A `compacting` activity reads "Compacting the
+    (`showsThinking`, `composer.ts`). It never reads "Thinking…": beside
+    the dots is what the turn has written so far (`turn_tokens`),
+    "1.2k tokens", going up from the number on screen to the new one over
+    the second the next takes to come (`useCountUp`, `motion.ts`; at once
+    with reduced motion, and when it steps back). With a daemon that does
+    not count the turn, a thinking `activity` that has a count puts that
+    there, "~269 tokens". A `compacting` activity reads "Compacting the
     conversation…" in place of the dots. The line shows for an `activity` also while a sub-agent or a
     command runs: it is the agent's own.
   - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
@@ -3042,8 +3125,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   is answered.
 - **Model**: it is a selector on the text bar's top-left while the agent
   has the whole stage (not in a pane beside others, nor on a phone); under a
-  tab strip the tab in front has the provider, its model and the menu button
-  together, before the chat's title. With both, the menu opens beside the
+  tab strip every agent tab has the provider's mark and its model (not the
+  provider's name), and the tab in front the menu button right after them,
+  before the chat's title. With both, the menu opens beside the
   one pressed. Both say the model the agent is on
   (`runningModel.ts`): the chat's `model`, in words ("claude-opus-5-5" is
   "Opus 5.5"); until the agent has reported one, and for a terminal agent,
@@ -3062,8 +3146,11 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`POST /chats/{id}/model`); picking one of another provider starts a new
   empty chat on the tab (the old one stays on the daemon, and its agent is
   stopped as `/clear` stops it; a queue pauses); with no live chat
-  the pick is used for the next start. Everything but the current row is
-  disabled while a turn runs. The last pick is the default of the next empty
+  the pick is used for the next start. A turn that runs is no obstacle: the
+  model changes under it, and a pick of another provider leaves the chat to
+  finish its turn, as `/clear` does. Everything but the current row is
+  disabled only while a first message is on its way to a chat the daemon has
+  not answered with yet. The last pick is the default of the next empty
   chat (`localStorage["agents.harness"]` for the provider,
   `localStorage["agents.model"]` for the model), else the first listed
   provider with `chat: true` and its default. A daemon without `GET /models`

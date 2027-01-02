@@ -14,7 +14,7 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
   It runs headless on a remote machine, or embedded in the desktop app on a
   random loopback port with a per-launch token. Switched on by the user, that
   one also listens on the Mac's VPN addresses for a phone
-  ([ADR-028](adr/028-the-mac-app-lets-a-phone-in-when-asked.md)).
+  ([ADR-029](adr/029-the-mac-app-lets-a-phone-in-when-asked.md)).
 - **Core** (`crates/core`): the logic. `Core` holds one `Service` per feature.
 - **Clients** (`apps/desktop`, `apps/mobile`, both showing `packages/ui`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`

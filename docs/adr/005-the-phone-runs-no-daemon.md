@@ -70,5 +70,5 @@ its `daemon_info` always fails (`features/not_here.rs`).
 ## Amendment (2027-01-01)
 
 A phone can reach the daemon embedded in the desktop app once the user switched
-that on ([ADR-028](028-the-mac-app-lets-a-phone-in-when-asked.md)).
+that on ([ADR-029](029-the-mac-app-lets-a-phone-in-when-asked.md)).
 It needs no `workspaced` beside the app.

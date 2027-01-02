@@ -1,4 +1,4 @@
-# ADR-028: The Mac app lets a phone in, once it is switched on
+# ADR-029: The Mac app lets a phone in, once it is switched on
 
 **Status:** Proposed
 **Date:** 2027-01-01

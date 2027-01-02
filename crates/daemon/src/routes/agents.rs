@@ -18,7 +18,7 @@ use workspace_protocol::agents::{
     SetContinueAtReset, ShowModel, SpawnedWorktree, StartChat, StartSession,
 };
 
-use workspace_core::agents::now_ms;
+use workspace_core::agents::{chat::Sent, now_ms};
 use workspace_protocol::agents::WorkflowTranscript;
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -45,6 +45,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats", get(chats).post(start_chat))
         .route("/chats/{id}", get(chat).delete(remove_chat))
         .route("/chats/{id}/messages", post(send_message))
+        .route("/chats/{id}/queue/{queue_id}", delete(withdraw_message))
         .route("/chats/{id}/interrupt", post(interrupt_chat))
         .route("/chats/{id}/stop", post(stop_chat))
         .route("/chats/{id}/mode", post(set_chat_mode))
@@ -183,14 +184,27 @@ async fn send_message(
     State(core): State<AppState>,
     Path(id): Path<String>,
     body: Result<Json<SendChatMessage>, JsonRejection>,
-) -> ApiResult<(StatusCode, Json<ChatItem>)> {
+) -> ApiResult<(StatusCode, Json<Option<ChatItem>>)> {
     let message = json(body)?;
-    let item = core
+    let queue_id = message.queue_id.as_deref();
+    let sent = core
         .agents
         .chat
-        .send_with(&id, &message.text, &message.images)
+        .send_queued(&id, &message.text, &message.images, queue_id)
         .await?;
-    Ok((StatusCode::CREATED, Json(item)))
+    Ok(match sent {
+        Sent::Said(item) => (StatusCode::CREATED, Json(Some(*item))),
+        // The agent works and holds the message: its item comes later.
+        Sent::Held => (StatusCode::ACCEPTED, Json(None)),
+    })
+}
+
+async fn withdraw_message(
+    State(core): State<AppState>,
+    Path((id, queue_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    core.agents.chat.withdraw(&id, &queue_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn interrupt_chat(

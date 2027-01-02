@@ -13,7 +13,7 @@
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
  * hover actions slide in over the row's right edge.
  */
-import { ChevronDown, ChevronUp, Ellipsis, GitBranchPlus, Pencil, Pin, PinOff } from "lucide-react";
+import { ChevronDown, ChevronUp, Ellipsis, Pencil, Pin, PinOff } from "lucide-react";
 import {
   type ComponentType,
   type CSSProperties,
@@ -28,7 +28,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { type Command, formatShortcut, useCommands, withKeys } from "../../app/commands";
-import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
+import { FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
 import { dropTabOnWorkspace, takesTab } from "../../app/shell/workspaceDrop";
 import { useShell } from "../../app/store";
@@ -58,8 +58,15 @@ import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
 import { describePull, pullLink, usePull } from "../worktrees/pulls";
-import { closeWorkspace, isGroup, nameDraft, revealWorkspace, stepWorkspace } from "./actions";
-import { armRowDrag } from "./drag";
+import {
+  closeWorkspace,
+  isGroup,
+  moveToWorkspace,
+  nameDraft,
+  revealWorkspace,
+  stepWorkspace,
+} from "./actions";
+import { armRowDrag, takesBranch } from "./drag";
 import { NewWorkspace } from "./NewWorkspace";
 import { PullAction, pullItems, rowTitle, usePullCommands } from "./pull";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
@@ -310,9 +317,6 @@ function WorkspaceRow({
               selected ? "sb-row sb-row-ws sb-renaming sb-sel" : "sb-row sb-row-ws sb-renaming"
             }
           >
-            <span className="sb-ico">
-              <BranchIcon size={14} />
-            </span>
             <span className="sb-text">
               <WorkspaceNameField
                 workspace={workspace}
@@ -334,6 +338,8 @@ function WorkspaceRow({
             aria-current={selected ? "true" : undefined}
             title={`${rowTitle(workspace, opener, pull)}${grouped && !touch ? "\nDouble-click to rename" : ""}`}
             data-command={index < 9 && !row.leaving ? `workspace.select.${index + 1}` : undefined}
+            // The branch as git has it: the name is a title read from it, or one that was typed.
+            data-branch={workspace.branch}
             onClick={() => {
               selectWorkspace(workspace.id);
               // Also when it was selected already: the phone's drawer has done its job.
@@ -354,13 +360,6 @@ function WorkspaceRow({
               rename();
             }}
           >
-            <span className={opener ? "sb-ico sb-ico-opened" : "sb-ico"}>
-              {opener ? (
-                <GitBranchPlus size={14} strokeWidth={1.6} aria-hidden="true" />
-              ) : (
-                <BranchIcon size={14} />
-              )}
-            </span>
             <span className="sb-text">
               <span className="sb-branch">{workspace.name}</span>
               {opener ? <span className="sr-only">, opened by {opener}</span> : null}
@@ -550,7 +549,11 @@ function DraftRow({
               useDrawerStore.getState().setOpen(false);
           }}
         >
-          <span className="sb-ico">{busy ? <LoaderMark /> : <BranchIcon size={14} />}</span>
+          {busy ? (
+            <span className="sb-ico">
+              <LoaderMark />
+            </span>
+          ) : null}
           <span className="sb-text">
             <input
               className="sb-branch sb-name"
@@ -1257,7 +1260,9 @@ function TablessAgent({
 
 /**
  * What the drags do, for the keyboard: pin the selected workspace, move it
- * up or down the list, and move the tab in front into another workspace.
+ * up or down the list, move the tab in front into another workspace, and
+ * move the selected workspace's current branch, when it holds several, to
+ * another workspace or into one of its own.
  */
 function useArrangeCommands(): Command[] {
   const workspaces = useWorkspace((state) => state.workspaces);
@@ -1272,6 +1277,11 @@ function useArrangeCommands(): Command[] {
     const up = step(-1);
     const down = step(1);
     const keywords = ["sidebar", "order", "reorder", "arrange", "pin"];
+    // The branch new tabs open in, of a workspace that would still hold one without it.
+    const branch =
+      selected && isGroup(selected) && !selected.main && selected.worktrees.length > 1
+        ? selected.worktrees.find((worktree) => worktree.path === selected.path && !worktree.main)
+        : undefined;
     return [
       {
         id: "workspace.pin",
@@ -1303,6 +1313,28 @@ function useArrangeCommands(): Command[] {
           if (selected && down !== undefined) placeWorkspace(selected.id, down);
         },
       },
+      ...(selected && branch
+        ? [
+            ...workspaces
+              .filter((workspace) => takesBranch(workspace, selected.id))
+              .map(
+                (workspace): Command => ({
+                  id: `workspace.moveBranch.${workspace.id}`,
+                  title: `Move ${branch.branch} to workspace: ${workspace.name}`,
+                  group: "Workspace",
+                  keywords: ["worktree", "branch", "drag"],
+                  run: () => void moveToWorkspace(branch, workspace),
+                }),
+              ),
+            {
+              id: "workspace.moveBranch.own",
+              title: `Move ${branch.branch} to a workspace of its own`,
+              group: "Workspace",
+              keywords: ["worktree", "branch", "split", "drag"],
+              run: () => void moveToWorkspace(branch, null),
+            },
+          ]
+        : []),
       ...(front && front.kind !== "agent"
         ? workspaces
             .filter((workspace) => takesTab(front.id, workspace.id))

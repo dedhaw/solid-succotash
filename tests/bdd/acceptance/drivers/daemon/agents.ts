@@ -208,6 +208,20 @@ export const verbs = {
     return { heard: messages.includes(body.message), messages };
   },
 
+  /** Whether the chat agent of a repository is sent `message` within a few seconds. */
+  async heardSoon(
+    ctx: VerbContext,
+    body: { repo: string; message: string },
+  ): Promise<{ heard: boolean; messages: string[] }> {
+    let messages: string[] = [];
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 250));
+      messages = await heardIn(ctx, body.repo);
+      if (messages.includes(body.message)) break;
+    }
+    return { heard: messages.includes(body.message), messages };
+  },
+
   /** How often the chat agent of a repository was told to go on after a restart. */
   async carriedOn(
     ctx: VerbContext,

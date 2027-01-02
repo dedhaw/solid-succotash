@@ -89,7 +89,7 @@ and changes the rule in ADR-002 that every other route is behind the token.
 ## Amendment (2027-01-01)
 
 The daemon built into the desktop app can be paired with once "Let your phone
-connect" is on ([ADR-028](028-the-mac-app-lets-a-phone-in-when-asked.md)).
+connect" is on ([ADR-029](029-the-mac-app-lets-a-phone-in-when-asked.md)).
 The code is then traded for the token of those addresses, not for the one the
 app's windows have. "Copy link" puts the link, with the code in it, on the
 clipboard, for a simulator that has no camera. It works as long as the code.

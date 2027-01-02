@@ -75,4 +75,4 @@ Context.
 
 Where the desktop app lets a phone connect, its daemon has a second token, kept
 like that of `workspaced`, for the addresses it opens for that
-([ADR-028](028-the-mac-app-lets-a-phone-in-when-asked.md)).
+([ADR-029](029-the-mac-app-lets-a-phone-in-when-asked.md)).

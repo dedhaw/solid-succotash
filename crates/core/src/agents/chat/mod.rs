@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use workspace_protocol::agents::{
     AnswerPermission, AnswerQuestion, ChatActivity, ChatCommand, ChatDeltaEvent, ChatImageRef,
     ChatItem, ChatItemBody, ChatItemEvent, ChatMode, ChatQuestion, ChatSession, ChatStatus,
@@ -280,6 +280,22 @@ pub enum Update {
     /// The slash commands the agent takes, all of them: the list replaces
     /// the one before.
     Commands(Vec<ChatCommand>),
+    /// The agent says that it holds a message sent while it works (see
+    /// [`ChatCodec::hold`]).
+    Holds,
+    /// The agent took a message it held. `into_turn`: it reads it in the
+    /// turn that runs, which then answers it too; else the message starts a
+    /// turn of its own.
+    Taken {
+        id: String,
+        into_turn: bool,
+    },
+    /// The answer to [`ChatCodec::withdraw`]. `done`: the agent no longer
+    /// has the message and will not read it. Else it had taken it already.
+    Withdrawn {
+        id: String,
+        done: bool,
+    },
     /// A line to write back to the agent.
     Send(String),
     /// The line could not be understood. It is counted and skipped.
@@ -307,6 +323,9 @@ pub enum Update {
     /// What the agent is doing right now, beyond working. `None`: nothing
     /// in particular (any more).
     Activity(Option<ChatActivity>),
+    /// Tokens the agent has written in this turn so far (see
+    /// `ChatSession::turn_tokens`).
+    TurnTokens(u64),
     /// How full the context window is now.
     Context(ContextUsage),
     /// The account's usage limits. Each replaces what was known of its
@@ -490,6 +509,19 @@ pub trait ChatCodec: Send {
     /// [`ChatAdapter::takes_images`].
     fn message_with_images(&mut self, text: &str, _images: &[ImageData]) -> String {
         self.user_message(text)
+    }
+    /// `line`, a user message made by this codec, as the agent is sent it
+    /// while it works on a turn, to hold as `id` (a UUID) until its next
+    /// step. [`Update::Taken`] says when it reads it. `None`: this agent
+    /// takes no message during a turn, or has not said yet that it does
+    /// ([`Update::Holds`]).
+    fn hold(&mut self, _line: &str, _id: &str) -> Option<String> {
+        None
+    }
+    /// The line that takes back a message the agent holds, answered with
+    /// [`Update::Withdrawn`]. `None`: it does not hold one called `id`.
+    fn withdraw(&mut self, _id: &str) -> Option<String> {
+        None
     }
     /// The line that interrupts the current turn, if the provider has one.
     /// Empty: the codec sends it when it can, with [`Update::Send`].
@@ -893,6 +925,23 @@ struct WorktreeCall {
     used: bool,
 }
 
+/// A message the agent holds (see [`ChatCodec::hold`]).
+struct Held {
+    /// The client's `queue_id` for it.
+    id: String,
+    text: String,
+    images: Vec<workspace_protocol::agents::ChatImage>,
+}
+
+/// What became of a message that was sent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Sent {
+    /// It is in the transcript: the agent has it.
+    Said(Box<ChatItem>),
+    /// The agent works and holds it. Its item comes when the agent takes it.
+    Held,
+}
+
 struct Entry {
     id: String,
     state: StdMutex<State>,
@@ -941,6 +990,15 @@ struct State {
     /// User messages the agent has not yet ended a turn for. A turn the
     /// agent started by itself can end while one is still owed an answer.
     owed: u32,
+    /// The agent is in a turn, as far as it has said: from a message that
+    /// starts one, or its word that it works, to the turn's end.
+    /// `turn_active` is also true while a held message waits for its turn.
+    agent_in_turn: bool,
+    /// Messages the agent holds until its next step, oldest first. They are
+    /// not in the transcript until it takes them.
+    held: Vec<Held>,
+    /// Who waits to hear whether a held message was taken back, by its id.
+    withdrawing: HashMap<String, Vec<oneshot::Sender<bool>>>,
     interrupting: bool,
     stopping: bool,
     /// Status when no turn is running: idle, done or failed.
@@ -1372,10 +1430,12 @@ impl Service {
                     resumable: false,
                     questions: Vec::new(),
                     activity: None,
+                    turn_tokens: None,
                     context: None,
                     limits: Vec::new(),
                     limit_stop: None,
                     limit_stops: 0,
+                    holds: false,
                     continue_at_reset: false,
                     other_mode: None,
                     never_asks: false,
@@ -1408,6 +1468,9 @@ impl Service {
                 stdin: Some(lines),
                 turn_active: false,
                 owed: 0,
+                agent_in_turn: false,
+                held: Vec::new(),
+                withdrawing: HashMap::new(),
                 interrupting: false,
                 stopping: false,
                 resting: ChatStatus::Idle,
@@ -1472,6 +1535,29 @@ impl Service {
         text: &str,
         images: &[ChatImageRef],
     ) -> Result<ChatItem> {
+        match self.send_queued(id, text, images, None).await? {
+            Sent::Said(item) => Ok(*item),
+            Sent::Held => unreachable!("only a message with a queue id is held"),
+        }
+    }
+
+    /// Like [`Service::send_with`], for a message that waits in a client's
+    /// queue as `queue_id` (see [`SendChatMessage::queue_id`]). The same id
+    /// makes one message however often it is sent. While the agent works and
+    /// can hold a message, it is given this one to read at its next step.
+    pub async fn send_queued(
+        &self,
+        id: &str,
+        text: &str,
+        images: &[ChatImageRef],
+        queue_id: Option<&str>,
+    ) -> Result<Sent> {
+        if let Some(queue_id) = queue_id {
+            // It is kept with the message's item, and in paths.
+            if uuid::Uuid::try_parse(queue_id).is_err() {
+                return Err(Error::Invalid("the queue id must be a UUID".into()));
+            }
+        }
         let text = match text.trim() {
             "" if !images.is_empty() => String::new(),
             _ => validate_message(text)?,
@@ -1494,25 +1580,40 @@ impl Service {
             }
             self.images.keep(images, &worktree).await?
         };
+        let queue_id = queue_id.map(str::to_string);
         loop {
             let ended = {
                 let mut state = entry.state.lock().unwrap();
                 if state.removed {
                     return Err(Error::NotFound(format!("chat session \"{id}\"")));
                 }
+                if let Some(sent) = queue_id.as_deref().and_then(|id| state.sent_as(id)) {
+                    return Ok(sent);
+                }
                 if !state.session.running {
                     revive(&self.launcher, &entry, &mut state, true)?;
                     state.person_writes();
-                    return Ok(state.say_with(&text, kept));
+                    return Ok(Sent::Said(Box::new(state.say_as(&text, kept, queue_id))));
                 }
                 if state.stdin.is_some() {
-                    if state.turn_active {
+                    if !state.turn_active {
+                        state.person_writes();
+                        return Ok(Sent::Said(Box::new(state.say_as(&text, kept, queue_id))));
+                    }
+                    // Not into a turn that is being stopped: the agent would
+                    // start on the message as soon as it has let go.
+                    let held = match queue_id {
+                        Some(queue_id) if !state.interrupting => state.hold(&text, kept, queue_id),
+                        _ => false,
+                    };
+                    if !held {
                         return Err(Error::Invalid(
                             "the agent is still working; wait for it or interrupt it first".into(),
                         ));
                     }
                     state.person_writes();
-                    return Ok(state.say_with(&text, kept));
+                    state.publish_session();
+                    return Ok(Sent::Held);
                 }
                 // It is being stopped, or falls asleep: once it has gone, it
                 // is started again.
@@ -1523,6 +1624,38 @@ impl Service {
             if gone.wait_for(|count| *count > ended).await.is_err() {
                 return Err(ended_for_good(None));
             }
+        }
+    }
+
+    /// Takes back a message the agent holds for its next step (see
+    /// [`Service::send_queued`]). An error if it is not held: the agent has
+    /// read it, or it was never sent.
+    pub async fn withdraw(&self, id: &str, queue_id: &str) -> Result<()> {
+        let entry = self.entry(id)?;
+        let answer = {
+            let mut state = entry.state.lock().unwrap();
+            if state.sent_as(queue_id) != Some(Sent::Held) {
+                return Err(state.not_held(queue_id));
+            }
+            let (tell, answer) = oneshot::channel();
+            let waiting = state.withdrawing.entry(queue_id.to_string()).or_default();
+            waiting.push(tell);
+            // One request for each message, however many ask.
+            if waiting.len() == 1 {
+                match state.codec.withdraw(queue_id) {
+                    Some(line) => state.write(line),
+                    None => state.withdrawn(queue_id, true),
+                }
+            }
+            answer
+        };
+        // No answer: the agent has gone, and what it held with it.
+        match tokio::time::timeout(WITHDRAW_TIMEOUT, answer).await {
+            Ok(Ok(false)) => Err(entry.state.lock().unwrap().not_held(queue_id)),
+            Ok(_) => Ok(()),
+            Err(_) => Err(Error::other(
+                "the agent did not say whether it still holds the message",
+            )),
         }
     }
 
@@ -1614,6 +1747,9 @@ impl Service {
                 state.provider_name
             )));
         };
+        // What the agent holds is taken back first: it would start on it as
+        // soon as the turn has stopped, and the person asked it to stop.
+        state.withdraw_held();
         state.write(line);
         if state.turn_active {
             state.interrupting = true;
@@ -1672,8 +1808,9 @@ impl Service {
         Ok(state.session.clone())
     }
 
-    /// Changes the model of a live chat, from its next turn on. `None` goes
-    /// back to the CLI's own default. The model is not checked here: if the
+    /// Changes the model of a live chat, also in the middle of a turn: the
+    /// agent takes it with its next request or its next turn, as its CLI
+    /// does, and the turn goes on. `None` goes back to the CLI's own default. The model is not checked here: if the
     /// agent refuses it, `requested_model` goes back to what it was. In a
     /// chat that has ended and is resumable the model is only kept: the agent
     /// is started with it by the next message.
@@ -2511,6 +2648,7 @@ impl State {
                 current.seq = published.seq;
                 current.updated_at_ms = published.updated_at_ms;
                 current.activity = published.activity.clone();
+                current.turn_tokens = published.turn_tokens;
                 let only_activity = current == *published;
                 let kind = |activity: &Option<ChatActivity>| activity.as_ref().map(|it| it.kind);
                 (
@@ -2677,15 +2815,36 @@ impl State {
 
     /// Like [`State::say`], with the message's pictures.
     fn say_with(&mut self, text: &str, kept: images::Kept) -> ChatItem {
+        self.say_as(text, kept, None)
+    }
+
+    /// Like [`State::say_with`], for a message a client queued as `queue_id`.
+    fn say_as(&mut self, text: &str, kept: images::Kept, queue_id: Option<String>) -> ChatItem {
         let (images, data) = kept.sent();
         self.turn_begins();
         let number = self.push(ChatItemBody::User {
             text: text.to_string(),
             images,
+            queue_id,
         });
         self.lineage.said(number, self.first_item);
         self.note_rewindable();
         self.monitor_from(text);
+        let line = self.line_for(text, &data);
+        self.write(line);
+        self.turn_active = true;
+        self.agent_in_turn = true;
+        self.used = true;
+        self.owed += 1;
+        self.interrupting = false;
+        self.publish_session();
+        let index = self.index_of(number).expect("the item was just added");
+        self.items[index].clone()
+    }
+
+    /// The line that tells the agent the user message `text`, with what the
+    /// app has to tell it besides.
+    fn line_for(&mut self, text: &str, data: &[ImageData]) -> String {
         let text = self.sent_for(text);
         // The transcript keeps the user's words; the agent also reads the note.
         let text = match self.note.take() {
@@ -2696,25 +2855,141 @@ impl State {
         let line = if data.is_empty() {
             self.codec.user_message(&text)
         } else {
-            self.codec.message_with_images(&text, &data)
+            self.codec.message_with_images(&text, data)
         };
         // And what the user ran in a shell since their last message.
         let told = self.shell.untold.context();
-        let line = match told.and_then(|told| self.codec.add_context(&line, &told)) {
+        match told.and_then(|told| self.codec.add_context(&line, &told)) {
             Some(line) => {
                 self.shell.untold.clear();
                 line
             }
             None => line,
+        }
+    }
+
+    /// What became of the message a client queued as `queue_id`, if it was
+    /// sent before.
+    fn sent_as(&self, queue_id: &str) -> Option<Sent> {
+        if self.held.iter().any(|held| held.id == queue_id) {
+            return Some(Sent::Held);
+        }
+        // A client sends a message again only while it is still in its
+        // queue, so soon after: the newest items are enough.
+        let recent = self.items.iter().rev().take(SENT_AS_ITEMS);
+        recent
+            .filter(|item| matches!(&item.body, ChatItemBody::User { queue_id: Some(id), .. } if id == queue_id))
+            .map(|item| Sent::Said(Box::new(item.clone())))
+            .next()
+    }
+
+    /// Why the message queued as `queue_id` cannot be taken back.
+    fn not_held(&self, queue_id: &str) -> Error {
+        match self.sent_as(queue_id) {
+            Some(Sent::Said(_)) => Error::Invalid("the agent has read this message already".into()),
+            _ => Error::NotFound(format!("queued message \"{queue_id}\" with the agent")),
+        }
+    }
+
+    /// Gives the working agent a message to hold until its next step. False,
+    /// and nothing done: this agent takes none during a turn.
+    fn hold(&mut self, text: &str, kept: images::Kept, queue_id: String) -> bool {
+        if !self.session.holds {
+            return false;
+        }
+        let (images, data) = kept.sent();
+        // The note and what was run in a shell go with a message the agent
+        // is sure to get. This one may be taken back.
+        let sent = self.sent_for(text);
+        let line = if data.is_empty() {
+            self.codec.user_message(&sent)
+        } else {
+            self.codec.message_with_images(&sent, &data)
+        };
+        let Some(line) = self.codec.hold(&line, &queue_id) else {
+            return false;
         };
         self.write(line);
-        self.turn_active = true;
-        self.used = true;
+        self.held.push(Held {
+            id: queue_id,
+            text: text.to_string(),
+            images,
+        });
+        // The chat works until this message too is answered.
         self.owed += 1;
-        self.interrupting = false;
-        self.publish_session();
-        let index = self.index_of(number).expect("the item was just added");
-        self.items[index].clone()
+        true
+    }
+
+    /// The agent took the message it held as `queue_id`: it is in the
+    /// transcript from here, where the agent read it.
+    fn taken(&mut self, queue_id: &str, into_turn: bool) {
+        let Some(at) = self.held.iter().position(|held| held.id == queue_id) else {
+            return;
+        };
+        let held = self.held.remove(at);
+        self.answer_withdrawal(queue_id, false);
+        let number = self.push(ChatItemBody::User {
+            text: held.text.clone(),
+            images: held.images,
+            queue_id: Some(held.id),
+        });
+        if into_turn {
+            // The turn that runs answers it: no turn of its own is owed. A
+            // conversation cannot be copied up to the middle of a turn, so
+            // the chat is not rewound to this message.
+            self.owed = self.owed.saturating_sub(1);
+        } else {
+            self.agent_in_turn = true;
+            self.lineage.said(number, self.first_item);
+            self.note_rewindable();
+        }
+        self.monitor_from(&held.text);
+        self.used = true;
+    }
+
+    /// The agent no longer holds the message `queue_id` (`done`), or said
+    /// that it had taken it already.
+    fn withdrawn(&mut self, queue_id: &str, done: bool) {
+        if done {
+            let before = self.held.len();
+            self.held.retain(|held| held.id != queue_id);
+            if self.held.len() < before {
+                self.owed = self.owed.saturating_sub(1);
+                // The turn ended before the agent said so, and the chat went
+                // on working for this message alone: no turn's end is left
+                // to say that it rests.
+                if self.owed == 0 && self.turn_active && !self.agent_in_turn {
+                    self.turn_active = false;
+                    self.turn_from = None;
+                }
+            }
+        }
+        self.answer_withdrawal(queue_id, done);
+    }
+
+    fn answer_withdrawal(&mut self, queue_id: &str, done: bool) {
+        for waiting in self.withdrawing.remove(queue_id).unwrap_or_default() {
+            // Nobody waits any more: nothing to tell.
+            let _ = waiting.send(done);
+        }
+    }
+
+    /// Asks the agent for every message it holds back.
+    fn withdraw_held(&mut self) {
+        let ids: Vec<String> = self.held.iter().map(|held| held.id.clone()).collect();
+        for id in ids {
+            if let Some(line) = self.codec.withdraw(&id) {
+                self.write(line);
+            }
+        }
+    }
+
+    /// The agent has gone, and with it what it held: those messages are
+    /// still in the queue of the client that sent them.
+    fn drop_held(&mut self) {
+        self.agent_in_turn = false;
+        self.held.clear();
+        self.withdrawing.clear();
     }
 
     /// Writes what the provider is asked once per process. Called when the
@@ -2851,6 +3126,12 @@ impl State {
             Update::OtherMode(name) => self.session.other_mode = Some(name),
             Update::NeverAsks(never) => self.session.never_asks = never,
             Update::Activity(activity) => self.session.activity = activity,
+            // Not after the turn: its result has the final count.
+            Update::TurnTokens(tokens) => {
+                if self.turn_active {
+                    self.session.turn_tokens = Some(tokens);
+                }
+            }
             Update::Context(usage) => self.session.context = Some(usage),
             Update::Limits(limits) => {
                 for limit in limits {
@@ -3270,6 +3551,7 @@ impl State {
                 if origin.is_none() {
                     self.owed = self.owed.saturating_sub(1);
                 }
+                self.agent_in_turn = false;
                 self.turn_active = self.owed > 0;
                 if !self.turn_active {
                     self.turn_from = None;
@@ -3303,11 +3585,15 @@ impl State {
                 }
             }
             Update::Send(line) => self.write(line),
+            Update::Holds => self.session.holds = true,
+            Update::Taken { id, into_turn } => self.taken(&id, into_turn),
+            Update::Withdrawn { id, done } => self.withdrawn(&id, done),
             Update::TurnStart => {
                 // Not for an agent that is leaving: its end settles the chat.
                 if self.session.running && !self.stopping {
                     self.turn_begins();
                     self.turn_active = true;
+                    self.agent_in_turn = true;
                 }
             }
             Update::At(message) => {
@@ -3437,8 +3723,9 @@ impl State {
     /// one does, the requests stay.
     fn settle(&mut self, outcome: ToolStatus, outlives: Outlives) {
         self.end_worktree_calls(outlives != Outlives::Subagents);
-        // Thinking and compacting last no longer than the turn.
+        // Thinking and compacting last no longer than the turn, nor does its count.
         self.session.activity = None;
+        self.session.turn_tokens = None;
         let mut still_running: Vec<String> = Vec::new();
         for item in &self.items {
             let goes_on = match &item.body {
@@ -3588,6 +3875,7 @@ impl State {
         self.turn_from = None;
         self.monitor = None;
         self.owed = 0;
+        self.drop_held();
         self.interrupting = false;
         let asleep = std::mem::take(&mut self.falling_asleep);
         self.settle_down(asleep, launcher);
@@ -3615,6 +3903,7 @@ impl State {
         self.turn_from = None;
         self.monitor = None;
         self.owed = 0;
+        self.drop_held();
         self.interrupting = false;
         self.resting = ChatStatus::Failed;
         self.push(ChatItemBody::Error {
@@ -3746,6 +4035,9 @@ fn restore(
         stdin: mid_turn.then_some(lines),
         turn_active: false,
         owed: 0,
+        agent_in_turn: false,
+        held: Vec::new(),
+        withdrawing: HashMap::new(),
         interrupting: false,
         stopping: false,
         resting: saved.resting,
@@ -3775,6 +4067,7 @@ fn restore(
     state.note_rewindable();
     // What the agent was doing when the daemon went is not what it does now.
     state.session.activity = None;
+    state.session.turn_tokens = None;
     state.detail_bytes = state.items.iter().map(|item| detail_size(&item.body)).sum();
     let was_over = is_over(&state.session);
     // Cut off by the restart, not by an error of their own.
@@ -4536,6 +4829,11 @@ async fn supervise(
 fn no_images(provider_name: &str) -> Error {
     Error::Invalid(format!("{provider_name} cannot be sent pictures"))
 }
+
+/// How long the agent has to say whether it still holds a message.
+const WITHDRAW_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many of the newest items are looked at for a message sent twice.
+const SENT_AS_ITEMS: usize = 400;
 
 fn validate_message(text: &str) -> Result<String> {
     let text = text.trim();

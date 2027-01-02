@@ -66,6 +66,7 @@ import {
   type TabKind,
   type TabPatch,
 } from "./model";
+import { branchTitle } from "./naming";
 
 export type WorkspaceStatus = "idle" | "working" | "needs" | "done";
 
@@ -104,7 +105,11 @@ export interface Workspace {
    * daemon, and for a worktree not in any group, the worktree's path.
    */
   id: string;
-  /** What the workspace is called: the name it was given, else its first worktree's branch. */
+  /**
+   * What the workspace is called: the name it was given, else its first
+   * worktree's branch read as a title (`branchTitle`: "feat/pin-and-drag" is
+   * "Pin and drag"); main's is its branch as it is.
+   */
   name: string;
   /** Branch of the current worktree (`path`); a short commit id when detached. */
   branch: string;
@@ -1119,7 +1124,8 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
       return [
         {
           id: group.id,
-          name: group.name ?? first.branch,
+          // Main is the checkout, called what its branch is.
+          name: group.name ?? (first.main ? first.branch : branchTitle(first.branch)),
           branch: current.branch,
           path: current.path,
           worktrees,

@@ -76,7 +76,7 @@ It works while the app runs: closing the window is fine, quitting is not, and a
 Mac that sleeps does not answer. The switch is not there when the app is
 connected to another machine, in a browser tab or on a phone, and `workspaced`
 has none: it listens where `--host` says. The reasons are in
-[ADR-028](../adr/028-the-mac-app-lets-a-phone-in-when-asked.md).
+[ADR-029](../adr/029-the-mac-app-lets-a-phone-in-when-asked.md).
 
 ## Pair a phone
 

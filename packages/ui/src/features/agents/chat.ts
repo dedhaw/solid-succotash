@@ -77,6 +77,8 @@ export interface UserItem extends ItemBase {
   text: string;
   /** Missing when it has none. */
   images?: ChatImage[];
+  /** The queue id it was sent with (`sendChatMessage`). Missing: none. */
+  queue_id?: string;
 }
 
 export interface AssistantItem extends ItemBase {
@@ -562,6 +564,12 @@ export interface ChatSession {
    * alone arrives about once a second.
    */
   activity?: ChatActivity;
+  /**
+   * Tokens the agent has written in the turn that is running, so far: the
+   * provider's count of the answers that are complete, and a running count
+   * of the one being written. Absent with no turn, and where it does not say.
+   */
+  turn_tokens?: number;
   /** How full the context window was when the last turn ended. Missing until then. */
   context?: ContextUsage;
   /** The account's usage limits, one entry a window. Missing until the agent reports them. */
@@ -574,6 +582,11 @@ export interface ChatSession {
    * in a queue is sent before the person says so.
    */
   limit_stops?: number;
+  /**
+   * The agent holds a message sent with a queue id while it works, and reads
+   * it at its next step (`sendChatMessage`). Missing: it does not.
+   */
+  holds?: boolean;
   /** The chat goes on by itself when such a limit has reset. Missing: it does not. */
   continue_at_reset?: boolean;
   /**
@@ -769,16 +782,37 @@ export async function fetchChatCommands(
  * an ended chat that is not `resumable` ("this chat has ended..."), and for a
  * picture the agent cannot be sent; `not_found` for one that is gone.
  * `text` may be empty when there are `images`.
+ *
+ * `queueId`: a UUID of the caller's for a message that waits in its queue.
+ * The same id never makes two messages: sent again, the answer is what became
+ * of the first. In a chat that `holds`, a message with one is taken while a
+ * turn runs too: the agent holds it and reads it at its next step. The answer
+ * is then null, and the message's item (with `queue_id`) comes when the agent
+ * reads it. Until then `withdrawChatMessage` takes it back.
  */
 export function sendChatMessage(
   id: string,
   text: string,
   images: readonly ChatImageRef[] = [],
-): Promise<UserItem> {
-  return api<UserItem>(`${chatPath(id)}/messages`, {
+  queueId?: string,
+): Promise<UserItem | null> {
+  return api<UserItem | null>(`${chatPath(id)}/messages`, {
     method: "POST",
-    body: images.length > 0 ? { text, images } : { text },
+    body: {
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      ...(queueId ? { queue_id: queueId } : {}),
+    },
   });
+}
+
+/**
+ * Takes back a message the agent holds for its next step. Rejects when it
+ * does not hold it: with `invalid` once the agent has read it, else
+ * `not_found`.
+ */
+export function withdrawChatMessage(id: string, queueId: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/queue/${encodeURIComponent(queueId)}`, { method: "DELETE" });
 }
 
 /**
@@ -832,7 +866,8 @@ export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
 }
 
 /**
- * Changes the model of a chat; null goes back to the CLI's own default. In an
+ * Changes the model of a chat; null goes back to the CLI's own default. Works
+ * in the middle of a turn, which goes on. In an
  * ended chat that is `resumable` nothing is started: the model is kept for
  * when a message starts it again. Rejects (`invalid`) in an ended chat that
  * is not `resumable`.

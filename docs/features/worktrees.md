@@ -120,7 +120,8 @@ is not shown has none (the field is absent).
   workspace of its repository, or with `workspace: null` into a new one of its
   own (one already alone stays where it is).
 - `PATCH /api/workspaces/{id}` names a workspace; `name: null` (or blanks)
-  takes the name away, and clients show the branch of its first worktree.
+  takes the name away, and clients show the branch of its first worktree,
+  read as a title (docs/ui-shell.md, "Workspaces").
 - A worktree that is removed or hidden leaves its workspace, and a workspace
   left empty is deleted. As with `shown`, membership is about the worktree,
   not the path: another worktree made later at the same path joins nothing by

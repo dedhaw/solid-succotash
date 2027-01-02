@@ -49,6 +49,7 @@ async function newWorkspace(page: Page, name: string): Promise<void> {
   await drawerIsClosed(page);
 }
 
+/** By its title: "feat/kettle" is listed as "Kettle". */
 const workspaceRow = (page: Page, name: string) =>
   inDrawer(page, "Workspaces").getByRole("button", { name: new RegExp(`^${name}\\b`) });
 
@@ -252,12 +253,12 @@ test.describe("workspaces", () => {
     await newWorkspace(page, "feat/kettle");
 
     await openDrawer(page);
-    await expect(workspaceRow(page, "feat/kettle")).toHaveAttribute("aria-current", "true");
-    const more = page.getByRole("button", { name: "More for feat/kettle" });
+    await expect(workspaceRow(page, "Kettle")).toHaveAttribute("aria-current", "true");
+    const more = page.getByRole("button", { name: "More for Kettle" });
     await bigEnough(more);
     await more.tap();
     await page.getByRole("menuitem", { name: "Rename" }).tap();
-    const name = page.getByRole("textbox", { name: "Name for workspace feat/kettle" });
+    const name = page.getByRole("textbox", { name: "Name for workspace Kettle" });
     await name.fill("The kettle");
     await name.press("Enter");
     await expect(workspaceRow(page, "The kettle")).toBeVisible();
@@ -284,7 +285,7 @@ test.describe("workspaces", () => {
     await expect(field).toBeVisible();
 
     // Left unnamed, and named later from another workspace.
-    await workspaceRow(page, "feat/one").tap();
+    await workspaceRow(page, "One").tap();
     await drawerIsClosed(page);
     await openDrawer(page);
     await field.tap();
@@ -293,7 +294,7 @@ test.describe("workspaces", () => {
     await expect(field).toHaveCount(0);
     await drawerIsClosed(page);
     await openDrawer(page);
-    await expect(workspaceRow(page, "feat/two")).toHaveAttribute("aria-current", "true");
+    await expect(workspaceRow(page, "Two")).toHaveAttribute("aria-current", "true");
   });
 
   test("picking one closes the drawer, the selected one too, and brings its tabs", async ({
@@ -308,7 +309,7 @@ test.describe("workspaces", () => {
     await expect(message(page)).toBeVisible();
 
     await openDrawer(page);
-    await workspaceRow(page, "feat/side").tap();
+    await workspaceRow(page, "Side").tap();
     await drawerIsClosed(page);
     await openDrawer(page);
     await workspaceRow(page, "main").tap();
@@ -321,9 +322,9 @@ test.describe("workspaces", () => {
     await phone.openRepo();
     await newWorkspace(page, "feat/pair");
     await openDrawer(page);
-    await page.getByRole("button", { name: "More for feat/pair" }).tap();
+    await page.getByRole("button", { name: "More for Pair" }).tap();
     await page.getByRole("menuitem", { name: "Add a worktree" }).tap();
-    const field = page.getByRole("textbox", { name: "New worktree in feat/pair" });
+    const field = page.getByRole("textbox", { name: "New worktree in Pair" });
     await field.fill("feat/pair-two");
     await field.press("Enter");
     await expect(field).toHaveCount(0);

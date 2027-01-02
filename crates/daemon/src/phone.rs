@@ -1,4 +1,4 @@
-//! Lets a phone reach the daemon inside the desktop app (ADR-028).
+//! Lets a phone reach the daemon inside the desktop app (ADR-029).
 //!
 //! That daemon listens on loopback, on a random port, with a token that is new
 //! at every launch. When the user switches this on, the same [`Core`] is also

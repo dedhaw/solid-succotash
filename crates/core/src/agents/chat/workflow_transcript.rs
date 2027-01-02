@@ -168,6 +168,7 @@ impl Reader {
                 ChatItemBody::User {
                     text,
                     images: Vec::new(),
+                    queue_id: None,
                 }
             });
         }

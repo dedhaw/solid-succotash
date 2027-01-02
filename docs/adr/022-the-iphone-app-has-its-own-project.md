@@ -102,7 +102,7 @@ on a computer and never opens one itself, and inside one it has agents,
 terminals and the review of the workspace's changes. So which repositories are
 open, until now known only to the app's window, is told to the daemon
 (`PATCH /api/worktrees/open`), which a phone reads. That a phone can reach the
-daemon inside the Mac app is [ADR-028](028-the-mac-app-lets-a-phone-in-when-asked.md).
+daemon inside the Mac app is [ADR-029](029-the-mac-app-lets-a-phone-in-when-asked.md).
 
 - A phone MUST NOT register, open or close a repository on the computer.
 - The list MUST NOT be empty only because no app has reported: then every

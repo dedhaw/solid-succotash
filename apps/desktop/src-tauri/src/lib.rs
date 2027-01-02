@@ -101,7 +101,7 @@ fn start_embedded_daemon(
     tauri::async_runtime::spawn(async move {
         let result = async {
             let listener = tokio::net::TcpListener::from_std(listener)?;
-            // Off until the user switches it on (ADR-028).
+            // Off until the user switches it on (ADR-029).
             let phone = workspace_daemon::phone::Phone::start(serve_core.clone());
             let access = workspace_daemon::Access::embedded(serve_token, phone);
             workspace_daemon::serve_with(serve_core, listener, access).await

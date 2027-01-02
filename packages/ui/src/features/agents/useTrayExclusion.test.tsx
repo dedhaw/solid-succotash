@@ -117,6 +117,47 @@ describe("the transcript beside the Environment tray", () => {
     expect(free()).toEqual(["r2"]);
   });
 
+  it("keeps the rows under the tray where they are when one above them is wrapped again", () => {
+    const rows = [...ROWS, "r5"];
+    render(<Pane rows={rows} />);
+    expect(free()).toEqual(["r4"]);
+    // Scrolled down by 100: r4 starts at 220, level with the tray, and r5 at 320.
+    layRows(-80, rows);
+    // Stepping aside makes r4 30 taller, which pushes r5 down.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const [left, top, right, bottom] = boxes.get(this.id) ?? [0, 0, 0, 0];
+      const pushed = this.id === "r5" && !byId("r4").hasAttribute("data-tray-free") ? 30 : 0;
+      return { left, right, top: top + pushed, bottom: bottom + pushed } as DOMRect;
+    });
+    byId("scroller").scrollTop = 100;
+    act(() => void byId("scroller").dispatchEvent(new Event("scroll")));
+    expect(free()).toEqual(["r5"]);
+    // The scroll takes up the 30 pixels, so r5 is drawn where it was.
+    expect(byId("scroller").scrollTop).toBe(130);
+  });
+
+  it("moves the rows aside in one short move for the tray, and at once while scrolling", () => {
+    vi.useFakeTimers();
+    try {
+      render(<Pane rows={ROWS} />);
+      const moving = () => byId("scroller").hasAttribute("data-tray-moving");
+      expect(moving()).toBe(true);
+      act(() => void vi.advanceTimersByTime(300));
+      expect(moving()).toBe(false);
+      layRows(-130);
+      act(() => void byId("scroller").dispatchEvent(new Event("scroll")));
+      expect(free()).toEqual([]);
+      expect(moving()).toBe(false);
+      trayHeight = 60;
+      resized("card");
+      expect(moving()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("follows the tray's size, the pane's and the window's", () => {
     render(<Pane rows={ROWS} />);
     trayHeight = 60;

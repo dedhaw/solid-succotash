@@ -34,7 +34,8 @@ decided, why, and what enforces it.
 | [025](025-the-app-installs-a-skill-for-claude-code.md) | The app installs a skill for Claude Code, and nothing rests on it | Proposed | 2026-12-31 |
 | [026](026-the-app-keeps-the-browsers-cookies.md) | The app keeps the browser's cookies in a file of its own | Accepted | 2026-12-31 |
 | [027](027-a-language-server-runs-only-where-allowed.md) | A language server runs only in a repository the user allowed it in | Proposed | 2027-01-01 |
-| [028](028-the-mac-app-lets-a-phone-in-when-asked.md) | The Mac app lets a phone in, once it is switched on | Proposed | 2027-01-01 |
+| [028](028-a-queued-message-waits-with-the-agent-that-can-hold-it.md) | A queued message waits with the agent when the agent can hold it | Proposed | 2027-01-01 |
+| [029](029-the-mac-app-lets-a-phone-in-when-asked.md) | The Mac app lets a phone in, once it is switched on | Proposed | 2027-01-01 |
 
 ADRs 001 to 009 were written on 2026-12-31, after the code. They were taken
 from the docs, the code and merged pull requests, and their dates are when the

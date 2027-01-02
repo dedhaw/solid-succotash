@@ -122,13 +122,13 @@ describe("an older daemon, which sends no groups", () => {
     workspace().openRepo("r1");
   });
 
-  it("has one workspace per worktree, named by its branch, its id its path", () => {
+  it("has one workspace per worktree, named by its branch read as a title, its id its path", () => {
     expect(
       workspace().workspaces.map((ws) => [ws.id, ws.name, ws.path, ws.worktrees.length]),
     ).toEqual([
       ["/code/app", "main", "/code/app", 1],
-      ["/code/app-auth", "auth-rework", "/code/app-auth", 1],
-      ["/code/app-swarm", "swarm-1", "/code/app-swarm", 1],
+      ["/code/app-auth", "Auth rework", "/code/app-auth", 1],
+      ["/code/app-swarm", "Swarm 1", "/code/app-swarm", 1],
     ]);
   });
 
@@ -152,7 +152,7 @@ describe("a workspace of several worktrees", () => {
   it("is one row, named by its first worktree's branch until it has a name", () => {
     expect(workspace().workspaces.map((ws) => [ws.id, ws.name, ws.main])).toEqual([
       ["main:r1", "main", true],
-      ["ws_a", "auth-rework", false],
+      ["ws_a", "Auth rework", false],
     ]);
     expect(group()?.worktrees.map((wt) => [wt.path, wt.branch])).toEqual([
       ["/code/app-auth", "auth-rework"],
