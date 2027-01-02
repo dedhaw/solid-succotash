@@ -1,0 +1,33 @@
+# Temporary: measures scrolling of the review page. Lives on a scratch branch only.
+name: Review bench
+on:
+  push:
+    branches: [scratch/review-bench]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npx playwright install --with-deps webkit
+      - run: cargo build -p workspace-daemon && npm run build -w @workspace/mobile
+      - name: Measure
+        working-directory: apps/mobile
+        run: |
+          CV='.rv-file-body{content-visibility:auto;contain-intrinsic-size:auto 2000px}'
+          ST='.rv-row > td{position:static !important}'
+          for wide in 0 1; do
+            for variant in "none|" "static|$ST" "cv|$CV" "both|$ST $CV"; do
+              echo "== wide=$wide ${variant%%|*}"
+              BENCH_WIDE=$wide BENCH_CSS="${variant#*|}" npx playwright test zz-bench --project=iphone --workers=1 --retries=0 2>&1 | grep -E "BENCH|Error|✘|✓" || true
+            done
+          done
