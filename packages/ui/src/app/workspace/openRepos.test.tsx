@@ -126,6 +126,16 @@ describe("on a computer", () => {
   });
 });
 
+it("the app closes what its own daemon still lists from before", async () => {
+  device(false);
+  setDaemon({ url: "http://127.0.0.1:5555", token: "secret", embedded: true });
+  daemon.fetchOpenRepos.mockResolvedValue({ paths: ["/code/web"] });
+  render(<App />);
+  await waitFor(() =>
+    expect(daemon.changeOpenRepos).toHaveBeenCalledWith({ opened: [], closed: ["/code/web"] }),
+  );
+});
+
 describe("on a phone", () => {
   beforeEach(() => device(true));
 

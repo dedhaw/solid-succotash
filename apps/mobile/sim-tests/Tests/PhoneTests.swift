@@ -172,7 +172,7 @@ final class PhoneTests: XCTestCase {
         see(message, "and the work is still there")
     }
 
-    func test6TheTerminalRunsACommand() {
+    func test6aTheTerminalRunsACommand() {
         app.activate()
         app.webViews.buttons["Sidebar"].tap()
         let add = app.webViews.buttons.containing(NSPredicate(format: "label CONTAINS[c] 'new terminal'")).firstMatch
@@ -194,7 +194,12 @@ final class PhoneTests: XCTestCase {
         app.keyboards.keys["delete"].press(forDuration: 3)
         input.typeText("echo clean > held.txt\n")
         expectFile("held.txt", "clean\n")
+    }
 
+    func test6bTheTerminalPastes() throws {
+        app.activate()
+        let input = app.webViews.textViews["Terminal input"]
+        see(input, "the terminal")
         UIPasteboard.general.string = "echo pasted > pasted.txt"
         // iOS puts its own "Paste" above the button, as the text is another app's.
         // The page waits for the answer, and XCUITest for the page: so the tap goes
@@ -204,7 +209,10 @@ final class PhoneTests: XCTestCase {
             .withOffset(.init(dx: paste.frame.midX - 5, dy: paste.frame.midY - 40))
         paste.tap()
         Thread.sleep(forTimeInterval: 1)
+        let before = Date()
         bubble.tap()
+        // XCUITest may wait for the page all the same, and by then the bubble is gone.
+        try XCTSkipIf(Date().timeIntervalSince(before) > 30, "XCUITest could not tap iOS's Paste in time")
         see(text("echo pasted"), "what was pasted")
         input.typeText("\n")
         expectFile("pasted.txt", "pasted\n")

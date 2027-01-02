@@ -52,11 +52,15 @@ function tell(): () => void {
     sending = true;
     try {
       while (!stopped) {
-        const daemon = daemonKey(getDaemon());
-        const open = openRepoPaths();
+        const target = getDaemon();
+        const daemon = daemonKey(target);
         const before = told?.daemon === daemon ? told.paths : null;
-        const opened = open.filter((path) => !before?.includes(path));
-        const closed = before?.filter((path) => !open.includes(path)) ?? [];
+        // The app's own daemon has no other app: what it still lists from a launch
+        // that ended too soon to say so is closed. Elsewhere it may be another's.
+        const listed = before ?? (target.embedded ? ((await fetchOpenRepos()).paths ?? []) : []);
+        const open = openRepoPaths();
+        const opened = open.filter((path) => !listed.includes(path));
+        const closed = listed.filter((path) => !open.includes(path));
         // The first time also with nothing open: that says an app is there.
         if (before && opened.length + closed.length === 0) return;
         await changeOpenRepos({ opened, closed });
