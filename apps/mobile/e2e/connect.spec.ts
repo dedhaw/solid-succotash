@@ -418,14 +418,15 @@ test.describe("several machines", () => {
     await expect(ask).toBeVisible();
     await expect(page.getByRole("textbox", { name: "Token" })).toHaveValue("");
 
-    await ask.getByRole("button", { name: "Connect to 127.0.0.1" }).tap();
+    // Saved by its address, until the daemon has said its name.
+    await ask.getByRole("button", { name: /^Connect to (127\.0\.0\.1|danas-laptop)$/ }).tap();
     await connected(page);
 
     await page.getByRole("button", { name: "Machines", exact: true }).tap();
-    await page.getByRole("button", { name: "Forget 127.0.0.1" }).tap();
+    await page.getByRole("button", { name: /^Forget (127\.0\.0\.1|danas-laptop)$/ }).tap();
     await page.getByRole("button", { name: "Disconnect" }).tap();
     await expect(ask).toBeVisible();
-    await expect(ask.getByRole("button", { name: "Connect to 127.0.0.1" })).toHaveCount(0);
+    await expect(ask.getByRole("button", { name: /^Connect to ./ })).toHaveCount(0);
     await expect.poll(() => native.keychain).toEqual({});
   });
 });
