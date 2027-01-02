@@ -4528,3 +4528,15 @@ async fn a_held_message_the_turn_did_not_read_is_a_turn_of_its_own() {
         vec!["work slowly, then stop", "Worked", "one", "Then took 1"]
     );
 }
+
+#[tokio::test]
+async fn a_chat_rests_when_a_message_is_given_back_after_the_turns_end() {
+    let h = Harness::new();
+    let session = h.working_slowly("work slowly to answer").await;
+    h.queue(&session.id, "one", QUEUED).await.unwrap();
+    h.agents.chat.interrupt(&session.id).unwrap();
+    // The turn's end came first, and the chat worked on for the message.
+    let transcript = h.until_status(&session.id, ChatStatus::Idle).await;
+    assert_eq!(said_as(&transcript), vec![("work slowly to answer", None)]);
+    assert_eq!(results(&transcript), 1);
+}

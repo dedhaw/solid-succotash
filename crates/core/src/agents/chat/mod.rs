@@ -987,6 +987,10 @@ struct State {
     /// User messages the agent has not yet ended a turn for. A turn the
     /// agent started by itself can end while one is still owed an answer.
     owed: u32,
+    /// The agent is in a turn, as far as it has said: from a message that
+    /// starts one, or its word that it works, to the turn's end.
+    /// `turn_active` is also true while a held message waits for its turn.
+    agent_in_turn: bool,
     /// Messages the agent holds until its next step, oldest first. They are
     /// not in the transcript until it takes them.
     held: Vec<Held>,
@@ -1460,6 +1464,7 @@ impl Service {
                 stdin: Some(lines),
                 turn_active: false,
                 owed: 0,
+                agent_in_turn: false,
                 held: Vec::new(),
                 withdrawing: HashMap::new(),
                 interrupting: false,
@@ -2822,6 +2827,7 @@ impl State {
         let line = self.line_for(text, &data);
         self.write(line);
         self.turn_active = true;
+        self.agent_in_turn = true;
         self.used = true;
         self.owed += 1;
         self.interrupting = false;
@@ -2927,6 +2933,7 @@ impl State {
             // the chat is not rewound to this message.
             self.owed = self.owed.saturating_sub(1);
         } else {
+            self.agent_in_turn = true;
             self.lineage.said(number, self.first_item);
             self.note_rewindable();
         }
@@ -2942,6 +2949,13 @@ impl State {
             self.held.retain(|held| held.id != queue_id);
             if self.held.len() < before {
                 self.owed = self.owed.saturating_sub(1);
+                // The turn ended before the agent said so, and the chat went
+                // on working for this message alone: no turn's end is left
+                // to say that it rests.
+                if self.owed == 0 && self.turn_active && !self.agent_in_turn {
+                    self.turn_active = false;
+                    self.turn_from = None;
+                }
             }
         }
         self.answer_withdrawal(queue_id, done);
@@ -2967,6 +2981,7 @@ impl State {
     /// The agent has gone, and with it what it held: those messages are
     /// still in the queue of the client that sent them.
     fn drop_held(&mut self) {
+        self.agent_in_turn = false;
         self.held.clear();
         self.withdrawing.clear();
     }
@@ -3524,6 +3539,7 @@ impl State {
                 if origin.is_none() {
                     self.owed = self.owed.saturating_sub(1);
                 }
+                self.agent_in_turn = false;
                 self.turn_active = self.owed > 0;
                 if !self.turn_active {
                     self.turn_from = None;
@@ -3565,6 +3581,7 @@ impl State {
                 if self.session.running && !self.stopping {
                     self.turn_begins();
                     self.turn_active = true;
+                    self.agent_in_turn = true;
                 }
             }
             Update::At(message) => {
@@ -4005,6 +4022,7 @@ fn restore(
         stdin: mid_turn.then_some(lines),
         turn_active: false,
         owed: 0,
+        agent_in_turn: false,
         held: Vec::new(),
         withdrawing: HashMap::new(),
         interrupting: false,

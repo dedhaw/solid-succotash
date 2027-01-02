@@ -549,7 +549,9 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// it takes what it holds into the turn (`started`) and says `Took <count>`.
 /// With `slowly, then` the turn ends first (`Worked`), and what it holds is a
 /// turn of its own (`Then took <count>`), as when no tool call follows. It
-/// says in `init` that it reports these (`msg_lifecycle_v1`).
+/// says in `init` that it reports these (`msg_lifecycle_v1`). With `slowly to
+/// answer` it says that it gave a message back only after the result of the
+/// interrupt that follows.
 ///
 /// Its conversation id is `fake-session-1`, or the one it was resumed with.
 /// Started with `--resume` in a directory that has a file `.refuse-resume`,
@@ -956,6 +958,7 @@ while IFS= read -r line; do
             id="${more##*\"uuid\":\"}"; id="${id%%\"*}"; holds="$holds $id"
             say '{"type":"command_lifecycle","command_uuid":"'"$id"'","state":"queued"}' ;;
           *'"subtype":"cancel_async_message"'*)
+            case "$line" in *'slowly to answer'*) late="$more"; continue ;; esac
             id="${more##*\"message_uuid\":\"}"; id="${id%%\"*}"; rest=''; had=''
             for one in $holds; do
               if [ "$one" = "$id" ]; then had=1; else rest="$rest $one"; fi
@@ -971,6 +974,11 @@ while IFS= read -r line; do
             say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"still_queued":[]}}}'
             say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"s1","content":"interrupted","is_error":true}]}}'
             say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":5}'
+            if [ -n "${late:-}" ]; then
+              request="${late##*\"request_id\":\"}"; request="${request%%\"*}"
+              id="${late##*\"message_uuid\":\"}"; id="${id%%\"*}"; late=''
+              say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"cancelled":true,"message_uuid":"'"$id"'"}}}'
+            fi
             stopped=1; break ;;
           *'"subtype":"get_context_usage"'*) context "$more" ;;
           *'"subtype":"mcp_'*) mcp "$more" ;;

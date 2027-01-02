@@ -1925,7 +1925,9 @@ async fn a_queued_message_is_held_by_the_working_agent_and_taken_back_over_http(
         .send(
             "POST",
             "/api/agents/chats",
-            Some(json!({ "provider": "claude", "worktree": h.worktree(), "prompt": "work slowly" })),
+            Some(
+                json!({ "provider": "claude", "worktree": h.worktree(), "prompt": "work slowly" }),
+            ),
         )
         .await;
     let id = session["id"].as_str().unwrap().to_string();
