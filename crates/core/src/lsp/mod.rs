@@ -37,6 +37,9 @@ pub const MAX_SESSIONS: usize = 12;
 /// server is not read further meanwhile.
 const WAITING: usize = 256;
 
+/// How long `rustup` gets to say whether it has a tool.
+const RUSTUP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A language server the daemon knows how to start.
 struct Def {
     id: &'static str,
@@ -145,19 +148,15 @@ impl Service {
     pub async fn servers(&self, root: &str) -> Result<Servers> {
         let (repo, root) = self.worktrees.worktree_of(root).await?;
         let approved = self.approved.is_approved(&repo);
-        let search = self.search_path.clone();
-        let servers = tokio::task::spawn_blocking(move || {
-            SERVERS
-                .iter()
-                .map(|def| ServerInfo {
-                    id: def.id.to_string(),
-                    program: find(def, &root, &search).map(|found| found.name.to_string()),
-                    install: def.install.to_string(),
-                })
-                .collect()
-        })
-        .await
-        .map_err(Error::other)?;
+        let mut servers = Vec::new();
+        for def in SERVERS {
+            let found = self.find(def, &root).await?;
+            servers.push(ServerInfo {
+                id: def.id.to_string(),
+                program: found.map(|found| found.name.to_string()),
+                install: def.install.to_string(),
+            });
+        }
         Ok(Servers {
             repo: repo.id,
             approved,
@@ -181,6 +180,44 @@ impl Service {
         self.servers(root).await
     }
 
+    /// The program that serves a language in the worktree at `root`, if the
+    /// machine has one.
+    async fn find(&self, def: &'static Def, root: &Path) -> Result<Option<Found>> {
+        let (folder, search) = (root.to_path_buf(), self.search_path.clone());
+        let found = tokio::task::spawn_blocking(move || find(def, &folder, &search))
+            .await
+            .map_err(Error::other)?;
+        match found {
+            Some(found) if is_rustup(&found.program) => {
+                let there = self.rustup_has(found.name, root).await;
+                Ok(there.then_some(found))
+            }
+            found => Ok(found),
+        }
+    }
+
+    /// Whether the toolchain of the worktree at `root` has the program.
+    /// `rustup` puts a stand-in for every tool on the path, installed or not;
+    /// started, one that is not only says so and ends.
+    async fn rustup_has(&self, name: &str, root: &Path) -> bool {
+        let mut command = tokio::process::Command::new("rustup");
+        command
+            .args(["which", name])
+            .current_dir(root)
+            .env("PATH", &self.search_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let Ok(mut child) = crate::process::spawn_later(&mut command) else {
+            return false;
+        };
+        matches!(
+            tokio::time::timeout(RUSTUP_PATIENCE, child.wait()).await,
+            Ok(Ok(status)) if status.success()
+        )
+    }
+
     /// Starts the server `id` in the worktree at `root`.
     pub async fn start(&self, root: &str, id: &str) -> Result<Session, Refused> {
         let def = SERVERS
@@ -191,13 +228,8 @@ impl Service {
         if !self.approved.is_approved(&repo) {
             return Err(Refused::NotApproved);
         }
-        let found = {
-            let (root, search) = (root.clone(), self.search_path.clone());
-            tokio::task::spawn_blocking(move || find(def, &root, &search))
-                .await
-                .map_err(Error::other)?
-        }
-        .ok_or(Refused::NotInstalled(def.install))?;
+        let found = self.find(def, &root).await?;
+        let found = found.ok_or(Refused::NotInstalled(def.install))?;
         let slot = Slot::take(&self.running).ok_or(Refused::TooMany)?;
 
         let mut command = tokio::process::Command::new(&found.program);
@@ -322,6 +354,31 @@ struct Found {
     name: &'static str,
     program: PathBuf,
     args: &'static [&'static str],
+}
+
+/// True for `rustup`'s stand-in for a tool: a link to `rustup` itself, by
+/// name or as the same file.
+fn is_rustup(program: &Path) -> bool {
+    let named = |path: &Path| path.file_stem().is_some_and(|stem| stem == "rustup");
+    if std::fs::canonicalize(program).is_ok_and(|real| named(&real)) {
+        return true;
+    }
+    let beside = program.with_file_name("rustup");
+    match (std::fs::metadata(program), std::fs::metadata(beside)) {
+        (Ok(tool), Ok(rustup)) => same_file(&tool, &rustup),
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+fn same_file(one: &std::fs::Metadata, other: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (one.dev(), one.ino()) == (other.dev(), other.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(one: &std::fs::Metadata, other: &std::fs::Metadata) -> bool {
+    one.len() == other.len()
 }
 
 /// The first of a server's programs that the machine has. The worktree's own

@@ -66,6 +66,11 @@ export interface CodeEditorProps {
    * own instead of the path's. It can come and go while the editor stays.
    */
   extension?: Extension;
+  /**
+   * More for the editor to do with the text, which can come and go while the
+   * editor stays: the file's language server (`features/lsp`).
+   */
+  support?: Extension | null;
   /** Called with the editor when it is there, after everything that happens in it, and with null when it goes. */
   onView?: (view: EditorView | null) => void;
 }
@@ -155,6 +160,7 @@ export function CodeEditor({
   takeFocus = false,
   docId,
   extension,
+  support,
   onView,
 }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
@@ -170,6 +176,7 @@ export function CodeEditor({
   const syntax = () =>
     extension ?? (language === undefined ? languageFor(path) : languageByName(language));
   const [languageSlot] = useState(() => new Compartment());
+  const [supportSlot] = useState(() => new Compartment());
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only; the text is replaced through `revision` or a new key.
   useEffect(() => {
@@ -185,6 +192,7 @@ export function CodeEditor({
           EditorState.tabSize.of(2),
           indentUnit.of("  "),
           languageSlot.of(syntax()),
+          supportSlot.of(support ?? []),
           workspaceTheme,
           marksField,
           flashField,
@@ -227,6 +235,13 @@ export function CodeEditor({
     shown.current = { language, extension };
     editor.current?.dispatch({ effects: languageSlot.reconfigure(syntax()) });
   }, [language, extension, path, languageSlot]);
+
+  const supported = useRef(support);
+  useEffect(() => {
+    if (support === supported.current) return;
+    supported.current = support;
+    editor.current?.dispatch({ effects: supportSlot.reconfigure(support ?? []) });
+  }, [support, supportSlot]);
 
   // The text was replaced from disk.
   const shownRevision = useRef(revision);

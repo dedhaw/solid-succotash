@@ -334,3 +334,33 @@ async fn only_so_many_servers_run_at_once() {
     sessions.pop();
     assert!(fixture.service.start(&repo, "rust").await.is_ok());
 }
+
+#[tokio::test]
+async fn a_tool_rustup_only_stands_in_for_is_not_there() {
+    let fixture = Fixture::new();
+    // As rustup lays it out: the tool is a link to rustup, which knows
+    // whether the toolchain has it.
+    fixture.install(
+        "rustup",
+        "#!/bin/sh\ntest -e \"$(dirname \"$0\")/has-it\" || exit 1\ntest \"$1\" = which && exit 0\nexec cat\n",
+    );
+    let bin = fixture.root.join("bin");
+    std::os::unix::fs::symlink("rustup", bin.join("rust-analyzer")).unwrap();
+    let repo = fixture.repo("repo").await;
+    fixture.service.approve(&repo, true).await.unwrap();
+
+    let servers = fixture.service.servers(&repo).await.unwrap();
+    assert_eq!(Fixture::found(&servers, "rust"), None);
+    assert!(matches!(
+        fixture.service.start(&repo, "rust").await,
+        Err(Refused::NotInstalled("rustup component add rust-analyzer"))
+    ));
+
+    std::fs::write(bin.join("has-it"), "").unwrap();
+    let servers = fixture.service.servers(&repo).await.unwrap();
+    assert_eq!(
+        Fixture::found(&servers, "rust").as_deref(),
+        Some("rust-analyzer")
+    );
+    assert!(fixture.service.start(&repo, "rust").await.is_ok());
+}

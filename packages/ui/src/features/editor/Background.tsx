@@ -10,10 +10,13 @@ import { findTab, focusedPane, focusedTab, type Pane, type Tab } from "../../app
 import { useWorkspace } from "../../app/workspace/store";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { subscribe } from "../../lib/events";
+import { setDisplay } from "../lsp";
 import { useOffered } from "../offered";
+import { locate } from "./api";
 import { saveDoc } from "./EditorTab";
-import { isUntitled, openFileAt, parseFileRef } from "./open";
+import { isUntitled, openFile, openFileAt, parseFileRef } from "./open";
 import { filesMode, lineMode, setFrontFile } from "./quickOpen";
+import { viewWhenShown } from "./reveal";
 import { tabId, useEditor } from "./store";
 import { SAVE_AS_SHORTCUT } from "./UntitledView";
 import { askSave } from "./untitled";
@@ -52,6 +55,17 @@ export function EditorBackground() {
     };
     window.addEventListener("workspace:open-file", onOpenFile);
     return () => window.removeEventListener("workspace:open-file", onOpenFile);
+  }, []);
+
+  // A language server's "go to definition" may lead to another file.
+  useEffect(() => {
+    setDisplay((absolute) => {
+      const { root, path } = locate(absolute, useShell.getState().activeWorktree);
+      if (!path) return Promise.resolve(null);
+      openFile(root, path);
+      return viewWhenShown(tabId(root, path));
+    });
+    return () => setDisplay(null);
   }, []);
 
   // A file outlives the worktree it was opened from only while it has unsaved
