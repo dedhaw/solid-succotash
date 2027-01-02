@@ -1,3 +1,4 @@
+import { acceptCompletion } from "@codemirror/autocomplete";
 import { indentWithTab } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import {
@@ -188,7 +189,9 @@ export function CodeEditor({
         doc: initialValue,
         extensions: [
           basicSetup,
-          keymap.of([indentWithTab]),
+          // Tab takes the completion that is offered, as Enter does; with
+          // none on screen it indents.
+          keymap.of([{ key: "Tab", run: acceptCompletion }, indentWithTab]),
           EditorState.tabSize.of(2),
           indentUnit.of("  "),
           languageSlot.of(syntax()),
