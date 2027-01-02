@@ -693,6 +693,12 @@ impl Service {
     /// repository the user registered is accepted, never a folder inside one
     /// or any other directory.
     pub async fn worktree_root(&self, path: &str) -> Result<PathBuf> {
+        Ok(self.worktree_of(path).await?.1)
+    }
+
+    /// [`Service::worktree_root`], and the registered repository the worktree
+    /// belongs to: for what the user allowed for one repository and no other.
+    pub async fn worktree_of(&self, path: &str) -> Result<(Repo, PathBuf)> {
         let wanted = absolute(path, "worktree path")?;
         let not_ours = || {
             Error::NotFound(format!(
@@ -710,16 +716,20 @@ impl Service {
             Error::Invalid(_) => not_ours(),
             other => other,
         })?;
-        let registered = entries.first().is_some_and(|main| {
-            self.lock()
-                .iter()
-                .any(|repo| same_path(&repo.path, Path::new(&main.path)))
-        });
+        let repo = entries
+            .first()
+            .and_then(|main| {
+                self.lock()
+                    .iter()
+                    .find(|repo| same_path(&repo.path, Path::new(&main.path)))
+                    .cloned()
+            })
+            .ok_or_else(not_ours)?;
         entries
             .into_iter()
-            .filter(|entry| registered && !entry.bare && !entry.prunable)
+            .filter(|entry| !entry.bare && !entry.prunable)
             .find(|entry| same_path(&entry.path, &wanted))
-            .map(|entry| PathBuf::from(entry.path))
+            .map(|entry| (repo, PathBuf::from(entry.path)))
             .ok_or_else(not_ours)
     }
 
@@ -1514,7 +1524,7 @@ fn identity(path: &str) -> Option<String> {
 
 /// The same for the main worktree at `path`: another repository put there
 /// later has a git folder of its own.
-fn main_identity(path: &str) -> Option<String> {
+pub(crate) fn main_identity(path: &str) -> Option<String> {
     let folder = Path::new(path).join(".git");
     match folder.symlink_metadata().ok()?.is_dir() {
         true => stamp(&folder),

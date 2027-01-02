@@ -27,7 +27,7 @@
 #   - docs and other files                -> nothing
 set -euo pipefail
 
-FEATURES="agents changes fs models network notify relay search statusline terminal worktrees"
+FEATURES="agents changes fs lsp models network notify relay search statusline terminal worktrees"
 
 # The features whose core code names feature $1, as `crate::<feature>` or in a
 # `use crate::{...}`. A change to it can break them. Read from the code, so that

@@ -7,6 +7,7 @@ pub mod agents;
 pub mod changes;
 pub mod events;
 pub mod fs;
+pub mod lsp;
 pub mod models;
 pub mod network;
 pub mod notify;
@@ -29,6 +30,7 @@ pub fn router() -> Router<AppState> {
         .nest("/terminal", terminal::router())
         .nest("/agents", agents::router())
         .nest("/fs", fs::router())
+        .nest("/lsp", lsp::router())
         .nest("/network", network::router())
         .nest("/notify", notify::router())
         .nest("/models", models::router())
