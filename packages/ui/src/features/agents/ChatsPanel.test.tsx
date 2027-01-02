@@ -37,8 +37,9 @@ beforeEach(() => {
   cleanup = { unused: [], worktree_gone: [] };
   chats = [];
   useOverlays.setState({ confirm: null, toasts: [] });
-  // Known already: the choice of chat or terminal (runIn.test.tsx) asks for nothing.
-  useAgentData.setState({ providers: [] });
+  // Known already: the choice of chat or terminal (runIn.test.tsx) and of the
+  // model of new chats (UsualChoice.test.tsx) ask for nothing.
+  useAgentData.setState({ providers: [], models: [] });
   api.mockReset();
   api.mockImplementation(async (path: string, options?: { method?: string; body?: object }) => {
     if (path.startsWith("/api/agents/chat-cleanup")) return cleanup;
