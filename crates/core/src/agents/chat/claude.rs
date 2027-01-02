@@ -1576,7 +1576,7 @@ impl ClaudeCodec {
             updates.push(Update::Activity(None));
         }
         // The next turn counts from nothing.
-        self.written = Written::default();
+        self.written.turn_ends();
         let total = message["total_cost_usd"].as_f64();
         // This turn's own cost: the line's figure for it, else what the
         // total grew by since the line before.
@@ -1700,7 +1700,6 @@ pub(super) fn task_usage(usage: &Value) -> SubagentProgress {
     }
 }
 
-/// A count as a `u32`. `None` for what is not a whole number that fits.
 /// The tokens the agent has written in the turn that is running: the CLI's
 /// own count of each answer that is complete, and a running count of the one
 /// that is being written, which has no count of its own until it is.
@@ -1716,12 +1715,25 @@ struct Written {
     thinking: u64,
     /// Characters of text and of tool input written in the answer at hand.
     chars: u64,
+    /// Of its count, how much the CLI says was thinking.
+    counted_thinking: Option<u64>,
     /// The total last told.
     told: u64,
+    /// The text and tool input of the answers this chat has completed: their
+    /// characters, and the tokens the CLI counted for them. What is being
+    /// written is counted at that rate.
+    known_chars: u64,
+    known_tokens: u64,
 }
 
-/// About how many characters a token is, where only the characters are known.
-const CHARS_A_TOKEN: u64 = 4;
+/// About how many characters a token is, where only the characters are
+/// known and the chat has not shown its own rate: 1,684 characters were 578
+/// tokens and 221 were 86 (2.1.352, English prose).
+const CHARS_A_TOKEN: u64 = 3;
+/// The chat's own rate is used once this many tokens of it are known, and
+/// while it is a rate a language or code could have.
+const KNOWN_ENOUGH: u64 = 100;
+const RATES: std::ops::RangeInclusive<u64> = 2..=6;
 
 impl Written {
     /// Takes an event of the agent's own stream.
@@ -1738,8 +1750,11 @@ impl Written {
                 self.chars += text.map_or(0, |text| text.chars().count() as u64);
             }
             Some("message_delta") => {
-                if let Some(tokens) = event["usage"]["output_tokens"].as_u64() {
+                let usage = &event["usage"];
+                if let Some(tokens) = usage["output_tokens"].as_u64() {
                     self.counted = Some(tokens);
+                    self.counted_thinking =
+                        usage["output_tokens_details"]["thinking_tokens"].as_u64();
                 }
             }
             _ => {}
@@ -1754,18 +1769,50 @@ impl Written {
     /// The answer at hand is over, or another begins: its count is kept. One
     /// that ended with no count (it was cut off) is not in the turn's.
     fn answer_ends(&mut self) {
-        self.complete += self.counted.take().unwrap_or(0);
+        let counted = self.counted.take();
+        // What its text took is its count less its thinking, which only the
+        // CLI knows: an answer that thought and does not say is not learnt from.
+        let thinking = self.counted_thinking.take();
+        let thought = self.thought + self.thinking > 0;
+        if let (Some(counted), true, true) =
+            (counted, self.chars > 0, thinking.is_some() || !thought)
+        {
+            self.known_chars += self.chars;
+            self.known_tokens += counted.saturating_sub(thinking.unwrap_or(0));
+        }
+        self.complete += counted.unwrap_or(0);
         (self.thought, self.thinking, self.chars) = (0, 0, 0);
+    }
+
+    /// About how many tokens the characters written in the answer at hand are.
+    fn written(&self) -> u64 {
+        let known = self.known_tokens >= KNOWN_ENOUGH
+            && RATES.contains(&(self.known_chars / self.known_tokens));
+        if known {
+            (self.chars * self.known_tokens).div_ceil(self.known_chars)
+        } else {
+            self.chars.div_ceil(CHARS_A_TOKEN)
+        }
+    }
+
+    /// The next turn counts from nothing, at the rate this chat has shown.
+    fn turn_ends(&mut self) {
+        *self = Written {
+            known_chars: self.known_chars,
+            known_tokens: self.known_tokens,
+            ..Written::default()
+        };
     }
 
     fn total(&self) -> u64 {
         let writing = self
             .counted
-            .unwrap_or_else(|| self.thought + self.thinking + self.chars.div_ceil(CHARS_A_TOKEN));
+            .unwrap_or_else(|| self.thought + self.thinking + self.written());
         self.complete + writing
     }
 }
 
+/// A count as a `u32`. `None` for what is not a whole number that fits.
 pub(super) fn count(value: &Value) -> Option<u32> {
     value.as_u64().and_then(|count| u32::try_from(count).ok())
 }
@@ -5197,13 +5244,13 @@ mod tests {
         assert_eq!(tokens(&mut codec, thought(50)), [50]);
         assert_eq!(tokens(&mut codec, thought(232)), [232]);
         assert_eq!(tokens(&mut codec, stop()), none);
-        // A call's input counts as it is written: four characters a token.
+        // A call's input counts as it is written: three characters a token.
         assert_eq!(tokens(&mut codec, block("tool_use")), none);
         let input = delta(json!({ "type": "input_json_delta", "partial_json": "" }));
         assert_eq!(tokens(&mut codec, input), none);
         let input = delta(json!({ "type": "input_json_delta",
             "partial_json": "{\"command\": \"echo" }));
-        assert_eq!(tokens(&mut codec, input), [237]);
+        assert_eq!(tokens(&mut codec, input), [238]);
         assert_eq!(tokens(&mut codec, stop()), none);
         // The answer is complete: the CLI's own count takes the place of ours.
         assert_eq!(tokens(&mut codec, counted(171)), [171]);
@@ -5216,7 +5263,7 @@ mod tests {
         assert_eq!(tokens(&mut codec, stop()), none);
         assert_eq!(tokens(&mut codec, block("text")), none);
         let words = delta(json!({ "type": "text_delta", "text": "The sky is blue." }));
-        assert_eq!(tokens(&mut codec, words), [718]);
+        assert_eq!(tokens(&mut codec, words), [720]);
         // A sub-agent's words are not the chat's.
         let theirs = json!({ "type": "stream_event", "parent_tool_use_id": "a1", "event": {
             "type": "content_block_delta",
@@ -5249,6 +5296,70 @@ mod tests {
         assert_eq!(tokens(&mut codec, words), [2]);
         // An answer that was cut off has no count, and is not in the turn's.
         assert_eq!(tokens(&mut codec, begins()), [0]);
+    }
+
+    #[test]
+    fn what_is_being_written_is_counted_at_the_rate_the_chat_has_shown() {
+        let mut codec = codec();
+        let tokens = |codec: &mut ClaudeCodec, value: Value| {
+            decode(codec, value)
+                .into_iter()
+                .filter_map(|update| match update {
+                    Update::TurnTokens(tokens) => Some(tokens),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let words = |chars: usize| {
+            stream(json!({ "type": "content_block_delta",
+            "delta": { "type": "text_delta", "text": "a".repeat(chars) } }))
+        };
+        let counted = |tokens: u64, thinking: Option<u64>| {
+            let mut usage = json!({ "output_tokens": tokens });
+            if let Some(thinking) = thinking {
+                usage["output_tokens_details"] = json!({ "thinking_tokens": thinking });
+            }
+            stream(json!({ "type": "message_delta", "usage": usage }))
+        };
+        let ends = || stream(json!({ "type": "message_stop" }));
+        let result = || json!({ "type": "result", "subtype": "success", "is_error": false });
+
+        // Nothing is known of this chat yet: three characters a token.
+        assert_eq!(tokens(&mut codec, words(600)), [200]);
+        // They were 300 tokens: two characters a token, here.
+        assert_eq!(tokens(&mut codec, counted(300, None)), [300]);
+        decode(&mut codec, ends());
+        assert_eq!(tokens(&mut codec, words(100)), [350]);
+        // The thinking the CLI counted in an answer is not its text: 800 more
+        // characters were 200 more tokens, so 1,400 were 500 by now.
+        let thinks = stream(json!({ "type": "content_block_start",
+            "content_block": { "type": "thinking" } }));
+        decode(&mut codec, thinks);
+        let thought = json!({ "type": "system", "subtype": "thinking_tokens",
+            "estimated_tokens": 90 });
+        assert_eq!(tokens(&mut codec, thought), [440]);
+        decode(&mut codec, stream(json!({ "type": "content_block_stop" })));
+        assert_eq!(tokens(&mut codec, words(700)), [790]);
+        assert_eq!(tokens(&mut codec, counted(300, Some(100))), [600]);
+        decode(&mut codec, ends());
+        // The next turn counts from nothing, at that rate.
+        decode(&mut codec, result());
+        assert_eq!(tokens(&mut codec, words(300)), [108]);
+        // An answer that thought, and whose count does not say how much, is not learnt from.
+        decode(
+            &mut codec,
+            stream(json!({ "type": "content_block_start",
+            "content_block": { "type": "thinking" } })),
+        );
+        decode(
+            &mut codec,
+            json!({ "type": "system", "subtype": "thinking_tokens",
+            "estimated_tokens": 50 }),
+        );
+        decode(&mut codec, counted(1000, None));
+        decode(&mut codec, ends());
+        decode(&mut codec, result());
+        assert_eq!(tokens(&mut codec, words(300)), [108]);
     }
 
     #[test]
