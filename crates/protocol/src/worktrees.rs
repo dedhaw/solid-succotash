@@ -99,6 +99,24 @@ pub struct AddRepo {
     pub path: String,
 }
 
+/// Answer of `GET` and `PATCH /api/worktrees/open`, and payload of the
+/// `worktrees` / `open` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRepos {
+    /// Paths of the repositories open in the Workspace app on a computer, the
+    /// one opened last first. `null` when no app has ever said.
+    pub paths: Option<Vec<String>>,
+}
+
+/// Body of `PATCH /api/worktrees/open`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeOpenRepos {
+    #[serde(default)]
+    pub opened: Vec<String>,
+    #[serde(default)]
+    pub closed: Vec<String>,
+}
+
 /// Body of `POST /api/worktrees`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateWorktree {

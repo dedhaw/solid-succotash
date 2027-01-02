@@ -32,6 +32,7 @@ mod feedback;
 pub(crate) mod git;
 mod groups;
 mod looks;
+mod open;
 mod porcelain;
 mod pulls;
 mod run;
@@ -48,8 +49,9 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use serde_json::json;
 use workspace_protocol::worktrees::{
-    CreateWorktree, MoveWorktree, Origin, RemoveWorktree, RenameWorkspace, Repo, RepoWorktrees,
-    WorkspaceGroup, Worktree, WorktreeCreated, WorktreeRemoved, WorktreesListed,
+    ChangeOpenRepos, CreateWorktree, MoveWorktree, OpenRepos, Origin, RemoveWorktree,
+    RenameWorkspace, Repo, RepoWorktrees, WorkspaceGroup, Worktree, WorktreeCreated,
+    WorktreeRemoved, WorktreesListed,
 };
 
 use crate::{Context, Error, Result};
@@ -88,6 +90,8 @@ struct Inner {
     listings: Arc<looks::Looks<Listing>>,
     /// Which linked worktrees are the user's workspaces.
     shown: shown::Store,
+    /// Which repositories are open in the app on a computer.
+    open: open::Store,
     /// Which workspace each of them is in.
     groups: groups::Store,
     /// What new worktrees of each repository get.
@@ -178,6 +182,7 @@ impl Service {
         }
         let inner = Arc::new(Inner {
             shown: shown::Store::load(ctx.data_dir.join("worktrees").join("shown.json")),
+            open: open::Store::load(ctx.data_dir.join("worktrees").join("open.json")),
             groups: groups::Store::load(ctx.data_dir.join("worktrees").join("workspaces.json")),
             setup: setup::Store::load(ctx.data_dir.join("worktrees").join("setup.json")),
             runs: run::Runs::load(ctx.data_dir.join("worktrees").join("runs.json")),
@@ -261,6 +266,47 @@ impl Service {
         self.inner.first_seen(&repo, &now);
         self.changed(&repo);
         Ok(repo)
+    }
+
+    /// The repositories open in the Workspace app on a computer, the one
+    /// opened last first. `None` when no app has ever said.
+    pub fn open_repos(&self) -> Option<Vec<String>> {
+        let known = self.repos();
+        let mut open = self.inner.open.get()?;
+        open.retain(|path| known.iter().any(|repo| &repo.path == path));
+        Some(open)
+    }
+
+    /// The app on a computer opened and closed these. Ones that are not
+    /// registered are passed over.
+    pub fn change_open_repos(&self, change: &ChangeOpenRepos) -> Option<Vec<String>> {
+        let known = self.repos();
+        let registered = |paths: &[String]| -> Vec<String> {
+            paths
+                .iter()
+                .filter_map(|path| {
+                    let found = known.iter().find(|repo| {
+                        &repo.path == path || same_path(&repo.path, Path::new(path))
+                    })?;
+                    Some(found.path.clone())
+                })
+                .collect()
+        };
+        // One that was removed meanwhile is still to be taken off the list.
+        let mut closed = registered(&change.closed);
+        closed.extend(change.closed.iter().cloned());
+        let changed = self.inner.open.change(&registered(&change.opened), &closed);
+        let open = self.open_repos();
+        if changed.is_some() {
+            self.inner.ctx.events.publish(
+                "worktrees",
+                "open",
+                OpenRepos {
+                    paths: open.clone(),
+                },
+            );
+        }
+        open
     }
 
     /// Forgets a repository. Nothing on disk is touched.

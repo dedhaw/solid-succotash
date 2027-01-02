@@ -5,6 +5,8 @@
 //! | `GET` | `/repos` | registered repositories |
 //! | `POST` | `/repos` | register one (`AddRepo`) |
 //! | `DELETE` | `/repos/{id}` | forget one; nothing on disk changes |
+//! | `GET` | `/open` | the repositories open in the app on a computer (`OpenRepos`); what a phone lists |
+//! | `PATCH` | `/open` | that app opened or closed some (`ChangeOpenRepos`); answers the `OpenRepos` |
 //! | `GET` | `/repos/{id}/setup` | what its new worktrees get (`RepoSetup`) |
 //! | `PATCH` | `/repos/{id}/setup` | change that (`ChangeRepoSetup`); answers the `RepoSetup` |
 //! | `POST` | `/setup/run` | run the setup command in a worktree, again or (with `approve`) for the first time (`RunSetup`); answers the `WorktreeSetup` |
@@ -47,9 +49,9 @@ use axum::{
 use serde::Deserialize;
 use workspace_core::worktrees::Changes;
 use workspace_protocol::worktrees::{
-    AddRepo, ChangeRepoSetup, CreateWorktree, DismissSetup, MoveWorktree, PullComments,
-    PullFailures, RemoveWorktree, RenameWorkspace, Repo, RepoPulls, RepoSetup, RepoWorktrees,
-    RunSetup, ShowWorktree, WorkspaceGroup, Worktree, WorktreeSetup,
+    AddRepo, ChangeOpenRepos, ChangeRepoSetup, CreateWorktree, DismissSetup, MoveWorktree,
+    OpenRepos, PullComments, PullFailures, RemoveWorktree, RenameWorkspace, Repo, RepoPulls,
+    RepoSetup, RepoWorktrees, RunSetup, ShowWorktree, WorkspaceGroup, Worktree, WorktreeSetup,
 };
 
 use crate::{error::ApiFailure, ApiResult, AppState};
@@ -63,6 +65,7 @@ pub fn router() -> Router<AppState> {
         .route("/show", post(show))
         .route("/hide", post(hide))
         .route("/repos", get(repos).post(add_repo))
+        .route("/open", get(open_repos).patch(change_open_repos))
         .route("/repos/{id}", delete(remove_repo))
         .route("/setup/run", post(run_setup))
         .route("/setup/dismiss", post(dismiss_setup))
@@ -124,6 +127,21 @@ async fn remove_repo(
 ) -> ApiResult<StatusCode> {
     core.worktrees.remove_repo(&id)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn open_repos(State(core): State<AppState>) -> Json<OpenRepos> {
+    Json(OpenRepos {
+        paths: core.worktrees.open_repos(),
+    })
+}
+
+async fn change_open_repos(
+    State(core): State<AppState>,
+    request: Result<Json<ChangeOpenRepos>, JsonRejection>,
+) -> ApiResult<Json<OpenRepos>> {
+    Ok(Json(OpenRepos {
+        paths: core.worktrees.change_open_repos(&body(request)?),
+    }))
 }
 
 async fn repo_setup(

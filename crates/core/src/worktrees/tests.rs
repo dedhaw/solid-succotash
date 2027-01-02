@@ -187,6 +187,54 @@ async fn adding_a_repo_registers_it_once_and_persists_it() {
 }
 
 #[tokio::test]
+async fn what_the_app_has_open_is_remembered_and_told() {
+    let fx = Fixture::new();
+    let (_, alpha) = fx.registered("alpha").await;
+    let (_, beta) = fx.registered("beta").await;
+    let change = |opened: &[&str], closed: &[&str]| ChangeOpenRepos {
+        opened: opened.iter().map(|path| path.to_string()).collect(),
+        closed: closed.iter().map(|path| path.to_string()).collect(),
+    };
+    // No app has said: that is not the same as nothing being open.
+    assert_eq!(fx.service.open_repos(), None);
+
+    let mut events = fx.ctx.events.subscribe();
+    let open = |service: &Service, opened: &[&str], closed: &[&str]| {
+        service.change_open_repos(&change(opened, closed)).unwrap()
+    };
+    assert_eq!(
+        open(&fx.service, &[&alpha.path, "/not/registered"], &[]),
+        vec![alpha.path.clone()]
+    );
+    assert_eq!(
+        open(&fx.service, &[&beta.path], &[]),
+        vec![beta.path.clone(), alpha.path.clone()]
+    );
+    // Told again at the next launch, nothing moves.
+    assert_eq!(
+        open(&fx.service, &[&alpha.path, &beta.path], &[]),
+        vec![beta.path.clone(), alpha.path.clone()]
+    );
+    let mut told = 0;
+    while let Ok(event) = events.try_recv() {
+        told += usize::from(event.kind == "open");
+    }
+    assert_eq!(told, 2, "one event for each change, none without");
+
+    let reloaded = Service::new(fx.ctx.clone());
+    assert_eq!(
+        reloaded.open_repos(),
+        Some(vec![beta.path.clone(), alpha.path.clone()])
+    );
+    assert_eq!(
+        open(&reloaded, &[], &[&beta.path]),
+        vec![alpha.path.clone()]
+    );
+    reloaded.remove_repo(&alpha.id).unwrap();
+    assert_eq!(reloaded.open_repos(), Some(Vec::new()));
+}
+
+#[tokio::test]
 async fn adding_a_subdirectory_or_a_linked_worktree_registers_the_main_repo() {
     let fx = Fixture::new();
     let (dir, repo) = fx.registered("alpha").await;
