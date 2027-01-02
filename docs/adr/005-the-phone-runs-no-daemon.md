@@ -66,3 +66,9 @@ The phone app is no longer the desktop app's Tauri project: it is `apps/mobile`
 name `workspace-core` or `workspace-daemon`, which
 `the_phone_app_has_no_daemon` in `apps/mobile/src-tauri/src/lib.rs` checks, and
 its `daemon_info` always fails (`features/not_here.rs`).
+
+## Amendment (2027-01-01)
+
+A phone can reach the daemon embedded in the desktop app once the user switched
+that on ([ADR-029](029-the-mac-app-lets-a-phone-in-when-asked.md)).
+It needs no `workspaced` beside the app.

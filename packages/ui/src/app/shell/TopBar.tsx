@@ -9,7 +9,9 @@
  * the drawer button, the repository switcher, Environment) is away.
  */
 import { ChevronDown, FileDiff } from "lucide-react";
-import { DrawerButton, useNarrow } from "../../features/mobile/drawer";
+import { openReview } from "../../features/editor/open";
+import { useEnv, useTrayWorktree } from "../../features/environment/data";
+import { DrawerButton, useDrawerStore, useNarrow } from "../../features/mobile/drawer";
 import { Bell } from "../../features/topbar/Bell";
 import { RepoSwitcher } from "../../features/topbar/RepoSwitcher";
 import { withKeys } from "../commands";
@@ -77,6 +79,34 @@ function EnvironmentButton() {
   );
 }
 
+/** On a phone, which has no Environment tray: to what changed in the workspace, and how many files. */
+function ReviewButton() {
+  const narrow = useNarrow();
+  const worktree = useTrayWorktree();
+  const count = useEnv((state) => (worktree ? state.changes[worktree]?.files.length : undefined));
+  const inSettings = useShell((state) => state.settings !== null);
+  if (!narrow || inSettings || worktree === null) return null;
+  const files = count ? `, ${count} ${count === 1 ? "file" : "files"}` : "";
+  return (
+    <button
+      type="button"
+      className="ws-iconbtn tb-review"
+      aria-label={`Review changes${files}`}
+      onClick={() => {
+        useDrawerStore.getState().setOpen(false);
+        openReview(worktree);
+      }}
+    >
+      <FileDiff size={18} aria-hidden="true" />
+      {count ? (
+        <span className="tb-review-count" aria-hidden="true">
+          {count > 99 ? "99+" : count}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
 /** Opens and closes the sidebar by mouse. A narrow screen has the drawer button instead. */
 function SidebarToggle({ hasRepo, away }: { hasRepo: boolean; away: boolean }) {
   const open = useWorkspace((state) => state.sidebarOpen);
@@ -131,6 +161,7 @@ export function TopBar() {
       <div className="tb-right">
         <Status />
         <EnvironmentButton />
+        <ReviewButton />
         {/* The bell exists only while a repository is open: it fades and slides in. */}
         <div className="tb-repo-only tb-bell-slot" inert={!hasRepo}>
           <Bell />

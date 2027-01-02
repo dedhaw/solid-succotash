@@ -103,6 +103,28 @@ pub struct SelfAddress {
     pub reachable: bool,
 }
 
+/// `GET` and `PUT /api/network/phone`: whether a phone can reach the daemon
+/// inside the desktop app, and where. Its token is not in here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneAccess {
+    pub on: bool,
+    /// The port it listens on. `None` while it listens nowhere.
+    pub port: Option<u16>,
+    /// Where it listens on this machine's mesh VPNs, e.g.
+    /// `http://100.64.0.1:7433`.
+    pub urls: Vec<String>,
+    /// Where it listens on this machine itself, for the iPhone simulator.
+    pub local_url: Option<String>,
+    /// Plain-language reason when it does not listen everywhere it should.
+    pub problem: Option<String>,
+}
+
+/// Body of `PUT /api/network/phone`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneAccessChange {
+    pub on: bool,
+}
+
 /// `GET /api/network/self`: how to reach the daemon answering the request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelfInfo {

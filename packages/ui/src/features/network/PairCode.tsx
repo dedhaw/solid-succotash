@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { encode } from "uqr";
 import { api, DaemonError } from "../../lib/daemon";
+import { isLoopbackUrl } from "./address";
 import { pairLink } from "./pairLink";
 import type { PairCode as Code, PairStatus } from "./types";
 
@@ -102,6 +103,9 @@ export function PairAddresses({ urls }: { urls: string[] }) {
       {urls.map((url) => (
         <li key={url}>
           <code>{url}</code>
+          {isLoopbackUrl(url) ? (
+            <span className="net-note"> Only for the iPhone simulator on this Mac.</span>
+          ) : null}
           {view.state === "shown" && view.url === url ? (
             <Shown url={url} code={view.code} onHide={hide} />
           ) : (
@@ -134,20 +138,49 @@ export function PairAddresses({ urls }: { urls: string[] }) {
 }
 
 function Shown({ url, code, onHide }: { url: string; code: string; onHide: () => void }) {
+  const link = pairLink({ url, code });
+  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
+  // For a phone with no camera to point: the simulator.
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied("yes");
+    } catch {
+      setCopied("failed");
+    }
+  };
   return (
     <div className="net-pair">
-      <Qr text={pairLink({ url, code })} />
+      <Qr text={link} />
       <div className="net-pair-text">
+        {isLoopbackUrl(url) ? (
+          <p className="net-note">
+            The simulator has no camera. Copy the link and open it there. It connects to{" "}
+            <code>{url}</code>.
+          </p>
+        ) : (
+          <p className="net-note">
+            Point your iPhone's Camera at this code, with Workspace and the same VPN on the phone.
+            It connects to <code>{url}</code>.
+          </p>
+        )}
         <p className="net-note">
-          Point your iPhone's Camera at this code, with Workspace and the same VPN on the phone. It
-          connects to <code>{url}</code>.
+          Whoever scans it or has the link can use this machine as you do. It works once, for two
+          minutes.
         </p>
-        <p className="net-note">
-          Whoever scans it can use this machine as you do. It works once, for two minutes.
-        </p>
-        <button type="button" className="net-button" onClick={onHide}>
-          Hide the code
-        </button>
+        <div className="net-row-side">
+          <button type="button" className="net-button" onClick={copy}>
+            {copied === "yes" ? "Copied" : "Copy link"}
+          </button>
+          <button type="button" className="net-button" onClick={onHide}>
+            Hide the code
+          </button>
+        </div>
+        {copied === "failed" ? (
+          <p className="net-error" role="alert">
+            Could not copy the link.
+          </p>
+        ) : null}
       </div>
     </div>
   );

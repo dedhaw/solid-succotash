@@ -274,6 +274,10 @@ runs there. Why it is this way:
 | HTTP | `crates/daemon/src/routes/worktrees.rs` |
 | UI | `packages/ui/src/features/worktrees/` (`api.ts` mirrors the wire types; `pulls.ts` is the shared store of pull requests, `PullBadge.tsx` draws one) |
 
+Which of them are open in the app is in `<data_dir>/worktrees/open.json`, as the
+app says it (`PATCH /open`, event `worktrees` / `open`). Two apps on one daemon
+add to the same list. `paths` is `null` until an app has said anything.
+
 Registered repositories are stored in `<data_dir>/worktrees/repos.json`.
 Worktrees themselves are never stored: every listing asks git, so the daemon
 cannot disagree with `git worktree list`. (Which of them are workspaces is
@@ -301,6 +305,8 @@ All under `/api/worktrees`, token required like the rest of `/api`.
 | `GET` | `/repos` | | `Repo[]` |
 | `POST` | `/repos` | `{ path }` | `Repo` (the existing one if already registered) |
 | `DELETE` | `/repos/{id}` | | `204` |
+| `GET` | `/open` | | `OpenRepos`: what is open in the app, for a phone to list |
+| `PATCH` | `/open` | `ChangeOpenRepos` | `OpenRepos` |
 | `GET` | `/repos/{id}/setup` | | `RepoSetup` |
 | `PATCH` | `/repos/{id}/setup` | `{ copy?: string, command?: string }` | `RepoSetup` |
 | `POST` | `/setup/run` | `{ path, approve?: string }` | `WorktreeSetup`. `approve` is the command as the user was shown it. The answer is `waiting`, with the text as it is now, when the user has to be asked first or was shown something else |
@@ -660,6 +666,7 @@ Published on topic `worktrees`, as listed in `docs/architecture.md`:
 |---|---|---|
 | `created` | `{ repo, repo_id, path, branch, origin, shown, worktrees }` | a worktree appeared. `origin` is `app` when it was made through this API, else `external`. `branch` is null when detached; `worktrees` is every worktree path of the repository afterwards |
 | `removed` | `{ repo, repo_id, path }` | a worktree went away |
+| `open` | `OpenRepos` | a repository was opened or closed in the app |
 | `changed` | `{ repo }` (the repository's path) | after every `created` and `removed`; a repository was added or removed; a branch was switched, a worktree locked, moved or shown or hidden; a workspace changed (a worktree joined, moved or left, a workspace was named); a repository's path changed form |
 | `copied` | `{ repo, repo_id, path, copied, skipped: { path, reason }[], skipped_total, error }` | ignored files were copied into a new worktree, or could not be. `skipped` names at most 20. Not published when nothing was to be copied |
 | `setup` | `{ repo, repo_id, path, setup: WorktreeSetup }` | how a worktree's setup command stands changed; `changed` follows |

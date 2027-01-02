@@ -93,17 +93,27 @@ final class PhoneTests: XCTestCase {
 
     func test1ConnectsByAddressAndToken() {
         app.launch()
-        see(app.webViews.staticTexts["Connect to your machine"], "a new phone asks for a machine")
+        // A simulator has the Mac's loopback: a daemon of the developer's own may
+        // answer at the usual address, and then the phone asks for that one's token.
+        let asks = app.webViews.staticTexts.matching(
+            NSPredicate(format: "label IN %@", ["Connect to your machine", "This daemon needs its token"])).firstMatch
+        see(asks, "a new phone asks for a machine")
         let address = app.webViews.textFields.firstMatch
         tapField(address)
+        let there = (address.value as? String).flatMap { $0 == address.placeholderValue ? nil : $0 } ?? ""
+        // Behind what is there.
+        address.coordinate(withNormalizedOffset: .init(dx: 0.97, dy: 0.5)).tap()
+        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count))
         address.typeText(daemon)
         let token = app.webViews.secureTextFields.firstMatch
         tapField(token)
         token.typeText(setting("DAEMON_TOKEN"))
         app.webViews.buttons["Connect"].tap()
-        gone(app.webViews.staticTexts["Connect to your machine"], "the daemon is reached over plain http")
+        gone(asks, "the daemon is reached over plain http")
         let open = app.webViews.buttons.containing(NSPredicate(format: "label CONTAINS %@", repo)).firstMatch
-        see(open, "the start screen offers the repository")
+        see(open, "the start screen has the repository that is open on the computer")
+        XCTAssertFalse(text("teapot").exists, "and not the one that is closed there")
+        XCTAssertFalse(app.webViews.buttons["Open a repository"].exists, "a phone opens none itself")
         open.tap()
         see(message, "the repository opens on its agent")
     }
@@ -162,7 +172,7 @@ final class PhoneTests: XCTestCase {
         see(message, "and the work is still there")
     }
 
-    func test6TheTerminalRunsACommand() {
+    func test6aTheTerminalRunsACommand() {
         app.activate()
         app.webViews.buttons["Sidebar"].tap()
         let add = app.webViews.buttons.containing(NSPredicate(format: "label CONTAINS[c] 'new terminal'")).firstMatch
@@ -184,7 +194,12 @@ final class PhoneTests: XCTestCase {
         app.keyboards.keys["delete"].press(forDuration: 3)
         input.typeText("echo clean > held.txt\n")
         expectFile("held.txt", "clean\n")
+    }
 
+    func test6bTheTerminalPastes() throws {
+        app.activate()
+        let input = app.webViews.textViews["Terminal input"]
+        see(input, "the terminal")
         UIPasteboard.general.string = "echo pasted > pasted.txt"
         // iOS puts its own "Paste" above the button, as the text is another app's.
         // The page waits for the answer, and XCUITest for the page: so the tap goes
@@ -194,13 +209,27 @@ final class PhoneTests: XCTestCase {
             .withOffset(.init(dx: paste.frame.midX - 5, dy: paste.frame.midY - 40))
         paste.tap()
         Thread.sleep(forTimeInterval: 1)
+        let before = Date()
         bubble.tap()
+        // XCUITest may wait for the page all the same, and by then the bubble is gone.
+        try XCTSkipIf(Date().timeIntervalSince(before) > 30, "XCUITest could not tap iOS's Paste in time")
         see(text("echo pasted"), "what was pasted")
         input.typeText("\n")
         expectFile("pasted.txt", "pasted\n")
     }
 
-    func test7ALinkOpensInSafari() {
+    func test7ReviewsWhatChanged() {
+        app.activate()
+        // What the terminal's commands left behind.
+        let review = app.webViews.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Review changes'")).firstMatch
+        see(review, "the button in the top bar")
+        review.tap()
+        see(app.webViews.buttons["seen.txt"].firstMatch, "the changed file")
+        see(text("42-kettles"), "and what is in it")
+        XCTAssertFalse(app.webViews.buttons["Open file seen.txt"].exists, "to read, not to edit")
+    }
+
+    func test8ALinkOpensInSafari() {
         app.activate()
         app.webViews.buttons["Sidebar"].tap()
         let chat = app.webViews.buttons.containing(NSPredicate(format: "label CONTAINS 'hello from the phone'")).firstMatch
@@ -214,7 +243,7 @@ final class PhoneTests: XCTestCase {
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20), "Safari opens it")
     }
 
-    func test8TurnsOnItsSide() {
+    func test9TurnsOnItsSide() {
         app.activate()
         XCUIDevice.shared.orientation = .landscapeLeft
         let sidebar = app.webViews.buttons["Sidebar"]

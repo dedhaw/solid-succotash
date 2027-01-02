@@ -174,6 +174,17 @@ export class Daemon {
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
+  /** What the app on the computer does when a repository is opened in it. */
+  async openOnComputer(path: string): Promise<void> {
+    await this.api("/api/worktrees/repos", { method: "POST", body: { path } });
+    await this.api("/api/worktrees/open", { method: "PATCH", body: { opened: [path] } });
+  }
+
+  /** And when it is closed there. */
+  async closeOnComputer(path: string): Promise<void> {
+    await this.api("/api/worktrees/open", { method: "PATCH", body: { closed: [path] } });
+  }
+
   /** A git repository with one commit. Not known to the daemon yet. */
   makeRepo(kind = "kettle"): { path: string; name: string } {
     this.repos += 1;

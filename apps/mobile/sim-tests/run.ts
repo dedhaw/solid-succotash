@@ -70,7 +70,9 @@ let failed = false;
 try {
   udid = simulator(option("--device", "iPhone 17"));
   const repo = daemon.makeRepo();
-  await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
+  await daemon.openOnComputer(repo.path);
+  const closed = daemon.makeRepo("teapot");
+  await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: closed.path } });
   simctl("install", udid, APP);
   try {
     await run(

@@ -70,3 +70,9 @@ Context.
 - [#1](https://github.com/dedhaw/solid-succotash/pull/1) the first rule,
   [#144](https://github.com/dedhaw/solid-succotash/pull/144) a token on loopback
   too
+
+## Amendment (2027-01-01)
+
+Where the desktop app lets a phone connect, its daemon has a second token, kept
+like that of `workspaced`, for the addresses it opens for that
+([ADR-029](029-the-mac-app-lets-a-phone-in-when-asked.md)).

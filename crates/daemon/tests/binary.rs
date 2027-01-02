@@ -303,7 +303,7 @@ fn the_token_it_makes_is_not_written_to_a_log() {
 }
 
 #[test]
-fn a_pairing_code_is_not_written_to_a_log() {
+fn a_pairing_code_and_a_token_are_not_written_to_a_log() {
     let home = tempfile::tempdir().unwrap();
     let log = std::fs::File::create(home.path().join("log")).unwrap();
     let daemon = Daemon::start(home.path(), |command| {
@@ -317,6 +317,9 @@ fn a_pairing_code_is_not_written_to_a_log() {
     let claim = json!({ "code": code }).to_string();
     let (status, claimed) = daemon.call("POST", "/pair/claim", "", &claim);
     assert_eq!((status, &claimed["token"]), (200, &json!(TOKEN)));
+    // As a WebSocket sends it.
+    let path = format!("/api/terminal?token={TOKEN}");
+    assert_eq!(daemon.call("GET", &path, "", "").0, 200);
     drop(daemon);
     let log = std::fs::read_to_string(home.path().join("log")).unwrap();
     assert!(log.contains("/pair/claim"), "requests are logged: {log}");

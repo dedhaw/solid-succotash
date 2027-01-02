@@ -18,6 +18,7 @@ import { useTray } from "./shell/useTray";
 import { WorktreeCommands } from "./shell/worktreeCommands";
 import { useShell } from "./store";
 import { Loader } from "./ui/Loader";
+import { useOpenReposSync } from "./workspace/openRepos";
 import { selectSidebarShown, useWorkspace } from "./workspace/store";
 import { useRepoOpening, useWorkspaceSync } from "./workspace/sync";
 
@@ -93,6 +94,7 @@ function SettingsView() {
 
 function Shell() {
   useWorkspaceSync();
+  useOpenReposSync();
   const hasRepo = useWorkspace((state) => state.repo !== null);
   const sidebarShown = useWorkspace(selectSidebarShown);
   const tray = useTray();

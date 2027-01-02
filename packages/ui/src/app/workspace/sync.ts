@@ -19,6 +19,7 @@ import { noteSetups } from "../../features/worktrees/setups";
 import { onDaemonChange } from "../../lib/daemon";
 import { type DaemonEvent, subscribe } from "../../lib/events";
 import { canPickFolder, pickFolder } from "../../lib/native";
+import { isHandheld } from "../../lib/touch";
 import { toast } from "../overlays";
 import { useShell, windowRole } from "../store";
 import {
@@ -590,6 +591,8 @@ export const useRepoOpening = create<RepoOpening>(() => ({ opening: null }));
  * (`useRepoPrompt`), on the welcome screen or in the repository switcher.
  */
 export async function askForRepository(): Promise<void> {
+  // A phone opens none: the computer does.
+  if (isHandheld()) return;
   if (!canPickFolder()) {
     // With no repository the field is on the welcome screen: bring that back.
     if (!useWorkspace.getState().repo) useShell.setState({ welcomeDismissed: false });

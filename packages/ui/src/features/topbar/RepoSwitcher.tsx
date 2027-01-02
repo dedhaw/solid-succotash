@@ -4,15 +4,17 @@
  * sidebar is closed. The menu lists the open repositories, the one on screen
  * ticked. "Close repository" takes that one off the list and goes to the open
  * one used before it, else the welcome screen. The daemon still knows a closed
- * one: typing part of its name in the path field finds it. A phone, where
- * typing is work and nothing says so, lists those too.
+ * one: typing part of its name in the path field finds it. A narrow window,
+ * where nothing says so, lists those too. A phone lists what is open on the
+ * computer, and can neither open nor close one there: "All repositories" goes
+ * back to the start screen.
  * Settings has the bar's centre to itself: both are away while it is open.
  *
  * Label and switcher are both always in the DOM (the hidden one inert), so
  * they cross-slide when a repository opens or closes; the menu stays mounted
  * for a moment after it closes so that it animates out too.
  */
-import { FolderOpen } from "lucide-react";
+import { ChevronLeft, FolderOpen } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -26,6 +28,7 @@ import { useCover } from "../../app/covers";
 import { CheckIcon, UpDownIcon, XIcon } from "../../app/icons/ws";
 import { useDismiss } from "../../app/shell/useDismiss";
 import { useShell } from "../../app/store";
+import { useListedRepos } from "../../app/workspace/openRepos";
 import {
   type RepoRef,
   samePath,
@@ -35,6 +38,7 @@ import {
 } from "../../app/workspace/store";
 import { askForRepository, openRepoByPath, useRepoPrompt } from "../../app/workspace/sync";
 import { canPickFolder } from "../../lib/native";
+import { useHandheld } from "../../lib/touch";
 import { useNarrow } from "../mobile/drawer";
 import "./topbar.css";
 import { Loader } from "../../app/ui/Loader";
@@ -204,6 +208,7 @@ interface MenuProps {
 function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
   const openRepo = useWorkspace((state) => state.openRepo);
   const closeRepo = useWorkspace((state) => state.closeRepo);
+  const leaveRepo = useWorkspace((state) => state.leaveRepo);
   const openRepos = useWorkspace((state) => state.openRepos);
   const menu = useRef<HTMLDivElement>(null);
   const picker = canPickFolder();
@@ -211,7 +216,12 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
     candidate.id === repo.id || openRepos.some((path) => samePath(path, candidate.path));
   const closed = repos.filter((candidate) => !isOpen(candidate));
   const narrow = useNarrow();
-  const listed = [...repos.filter(isOpen), ...(narrow ? closed : [])];
+  const handheld = useHandheld();
+  const onComputer = useListedRepos();
+  const listed = handheld
+    ? // The one on screen may have been closed there since.
+      [...(onComputer.some(({ id }) => id === repo.id) ? [] : [repo]), ...onComputer]
+    : [...repos.filter(isOpen), ...(narrow ? closed : [])];
 
   useCover("menu", open, menu);
   // Opening puts the keyboard in the menu: on the path field when that was
@@ -279,7 +289,7 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
         ))}
       </div>
       {repos.length > 0 ? <div className="tb-divider" /> : null}
-      {picker ? (
+      {handheld ? null : picker ? (
         <button
           type="button"
           role="menuitem"
@@ -304,11 +314,12 @@ function RepoMenu({ repo, repos, open, wantPath, close }: MenuProps) {
         className="ws-menu-item"
         onClick={() => {
           close();
-          closeRepo();
+          if (handheld) leaveRepo();
+          else closeRepo();
         }}
       >
-        <XIcon size={14} />
-        <span>Close repository</span>
+        {handheld ? <ChevronLeft size={14} aria-hidden="true" /> : <XIcon size={14} />}
+        <span>{handheld ? "All repositories" : "Close repository"}</span>
       </button>
     </div>
   );

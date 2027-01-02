@@ -12,7 +12,9 @@ Why it is built this way, decision by decision: [adr/](adr/README.md).
 - **Daemon** (`crates/daemon`): one per machine. Owns everything with a
   lifetime: worktrees, agent sessions, terminals, file access, the event bus.
   It runs headless on a remote machine, or embedded in the desktop app on a
-  random loopback port with a per-launch token.
+  random loopback port with a per-launch token. Switched on by the user, that
+  one also listens on the Mac's VPN addresses for a phone
+  ([ADR-029](adr/029-the-mac-app-lets-a-phone-in-when-asked.md)).
 - **Core** (`crates/core`): the logic. `Core` holds one `Service` per feature.
 - **Clients** (`apps/desktop`, `apps/mobile`, both showing `packages/ui`): talk to a daemon only through
   `src/lib/daemon.ts` (`api()`, `wsUrl()`) and `src/lib/events.ts`
@@ -143,6 +145,7 @@ unchanged.
 | `agent_chat` | `removed` | `{ id }` |
 | `worktrees` | `created` | `{ repo, repo_id, path, branch, origin, shown, worktrees }`: a worktree appeared. `origin` is `app` (made through the API) or `external` (made by an agent or by hand); `shown` is whether it is one of the user's workspaces; `worktrees` is every worktree path of the repository afterwards |
 | `worktrees` | `removed` | `{ repo, repo_id, path }`. A worktree removed and made again at the same path is `removed`, then `created` |
+| `worktrees` | `open` | `OpenRepos`: which repositories are open in the app on a computer, for a phone to list |
 | `worktrees` | `changed` | `{ repo }`: follows every `created` and `removed`, and any other change to the list (a branch switch, a lock, a worktree shown or hidden, a change to a workspace: `POST /api/workspaces/move`, `PATCH /api/workspaces/{id}`, a worktree joining or leaving one) |
 | `worktrees` | `listed` | `{ repo, repo_id, worktrees }`: every worktree path of a repository, shown or not, at the daemon's first look at it (at start, and when it is registered). For reconciling remembered paths: what went away meanwhile got no `removed` |
 | `worktrees` | `copied` | `{ repo, repo_id, path, copied, skipped, skipped_total, error }`: ignored files were copied into a new worktree, or could not be (see [features/worktrees.md](features/worktrees.md)) |

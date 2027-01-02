@@ -528,12 +528,13 @@
   color: var(--text-muted);
 }
 
+/* On the tint, the plain colours are too faint for so thin a sign. */
 .rv-row.is-add > .rv-sign {
-  color: var(--ok);
+  color: color-mix(in srgb, var(--ok) 75%, var(--text));
 }
 
 .rv-row.is-del > .rv-sign {
-  color: var(--danger);
+  color: color-mix(in srgb, var(--danger) 75%, var(--text));
 }
 
 /* The editor's dark comments are too dim on a tint. */
@@ -741,6 +742,11 @@
 @container rv (max-width: 620px) {
   .rv-note-box {
     width: calc(100cqw - 48px);
+  }
+
+  /* "Edit" is short: wide enough for a finger. */
+  .rv-note-acts .ed-btn {
+    min-width: 44px;
   }
 }
 

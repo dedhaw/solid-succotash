@@ -1470,8 +1470,9 @@ docs/features/commands.md.
   when there is no folder dialog, because the path is typed behind it.
 - Narrow screens (`app/mobile.css`): the sidebar is the drawer, and there is no
   Environment tray, button or command for it (`useTray().place` is null). Only
-  agents and terminals can be opened
-  ([mobile.md](features/mobile.md#agents-and-terminals-only)). Panes keep their
+  agents, terminals and the review of changes can be opened, the last from
+  **Review changes** in the top bar
+  ([mobile.md](features/mobile.md#agents-terminals-and-changes-only)). Panes keep their
   tab strips.
 - The Environment tray goes over the right side of a single pane with an agent
   or a file in front (`data-tray="shown"`: the view keeps clear of

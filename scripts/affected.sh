@@ -59,6 +59,9 @@ shared_tests() {
       echo attach ;;
     # The real daemon, with a terminal in it.
     crates/*/terminal.rs | crates/core/src/terminal/*) echo binary ;;
+    # A phone is let in at the addresses the VPNs report, by a pairing code.
+    crates/core/src/network/* | crates/protocol/src/network.rs | crates/daemon/src/routes/phone.rs | crates/daemon/src/routes/pair.rs)
+      echo phone ;;
   esac
 }
 

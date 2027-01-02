@@ -343,6 +343,33 @@
 }
 
 /* ---------- what is running, on a narrow screen (Running.tsx) ---------- */
+.wl-nothing {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 12px;
+}
+
+.wl-nothing-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.wl-repo[aria-current="true"] .wl-repo-path {
+  color: var(--ok);
+}
+
+.wl-machine-error {
+  padding: 6px 10px;
+}
+
 .wl-running {
   display: flex;
   flex-direction: column;

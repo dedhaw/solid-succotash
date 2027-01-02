@@ -1,3 +1,4 @@
+import { notOnHandheld } from "../../lib/touch";
 import type { FeatureModule } from "../types";
 import { WorktreesPanel } from "./Panel";
 import { PullFeedback } from "./PullFeedback";
@@ -28,6 +29,8 @@ const feature: FeatureModule = {
   title: "Worktrees",
   area: "settings",
   order: 18,
+  // Registers and removes repositories, which a phone leaves to the computer.
+  available: notOnHandheld,
   Panel: WorktreesPage,
   Background: WorktreesBackground,
 };

@@ -14,6 +14,7 @@
 
 import { type CSSProperties, type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { trayTabs, useEnvFeed } from "../../features/environment";
+import { useNarrow } from "../../features/mobile/drawer";
 import { isComposing } from "../commands";
 import { topCover, useCover } from "../covers";
 import { useWorkspace } from "../workspace/store";
@@ -53,7 +54,9 @@ export function EnvTray({ shown, menu = false, onToggle }: EnvTrayProps) {
     0,
     trayTabs.findIndex((tab) => tab.id === trayTab),
   );
-  useEnvFeed(shown);
+  // A phone has no tray, but counts the changes in its top bar.
+  const narrow = useNarrow();
+  useEnvFeed(shown || narrow);
 
   const tabsRow = useRef<HTMLDivElement>(null);
   const indicator = useRef<HTMLSpanElement>(null);

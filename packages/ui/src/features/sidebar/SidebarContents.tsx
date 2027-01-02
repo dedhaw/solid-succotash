@@ -50,6 +50,7 @@ import { harnessFor, providerName, useAgentData } from "../agents/agentData";
 import { fetchProviders } from "../agents/api";
 import { NEW_AGENT_SHORTCUT, newAgentTab, showAgentTab } from "../agents/show";
 import { AgentName } from "../agents/tab";
+import { parseReviewRef } from "../editor/open";
 import { type AgentRow, agentRows, useEnv } from "../environment/data";
 import { useDrawerStore, useNarrow } from "../mobile/drawer";
 import { useOffered } from "../offered";
@@ -1407,6 +1408,9 @@ function Lists() {
   const terminals = useToolTabs("term");
   const browsers = useToolTabs("browser");
   const editors = useToolTabs("editor");
+  const editing = useOffered("editor");
+  // A phone opens no files, only the review of what changed.
+  const onlyChanges = !editing && editors.every((row) => parseReviewRef(row.item.tab.ref) !== null);
   const drawings = useToolTabs("draw");
   const afterWorkspaces = 1 + workspaces.length;
   const afterAgents = afterWorkspaces + (narrow ? 1 + agents.length + others.length : 0);
@@ -1497,7 +1501,7 @@ function Lists() {
       />
       <ToolList
         kind="editor"
-        title="Editor"
+        title={onlyChanges ? "Changes" : "Editor"}
         add="New editor tab"
         rows={editors}
         from={afterBrowsers}

@@ -63,7 +63,7 @@ for (const [size, portrait] of Object.entries(SIZES)) {
       test("the start screen, an agent, the sidebar and a terminal", async ({ phone }) => {
         const { page, daemon } = phone;
         const repo = daemon.makeRepo();
-        await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
+        await daemon.openOnComputer(repo.path);
         await phone.chat(repo, "please run npm run build");
         await phone.chat(repo, "a message that is rather long for the narrow screen of a phone");
         await page.goto("/");
@@ -123,7 +123,7 @@ test("nothing to tap is under the island, a rounded side or the home indicator",
     expect.soft(await underEdges(page, insets), screen).toEqual([]);
   };
   const repo = daemon.makeRepo();
-  await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
+  await daemon.openOnComputer(repo.path);
   await phone.chat(repo, "please run npm run build");
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Allow", exact: true }).first()).toBeVisible();

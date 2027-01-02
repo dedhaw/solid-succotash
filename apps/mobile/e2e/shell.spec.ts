@@ -1,6 +1,6 @@
 /**
  * The shell on a phone: the start screen, the drawer, workspaces and tabs, and
- * that only agents and terminals are offered (docs/features/mobile.md).
+ * that only agents, terminals and changes are offered (docs/features/mobile.md).
  */
 import type { Locator, Page } from "@playwright/test";
 import type { Daemon } from "./daemon";
@@ -26,7 +26,7 @@ const drawerIsClosed = (page: Page) =>
 /** A repository the daemon knows and the phone has not opened. */
 async function knownRepo(daemon: Daemon) {
   const repo = daemon.makeRepo();
-  await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
+  await daemon.openOnComputer(repo.path);
   return repo;
 }
 
@@ -49,6 +49,7 @@ async function newWorkspace(page: Page, name: string): Promise<void> {
   await drawerIsClosed(page);
 }
 
+/** By its title: "feat/kettle" is listed as "Kettle". */
 const workspaceRow = (page: Page, name: string) =>
   inDrawer(page, "Workspaces").getByRole("button", { name: new RegExp(`^${name}\\b`) });
 
@@ -64,37 +65,58 @@ const fits = (page: Page) =>
     .toBeLessThanOrEqual(0);
 
 test.describe("the start screen", () => {
-  test("with nothing known says what to do, and opens a repository by its path", async ({
+  test("with nothing open there says so, and lists what is opened there as it happens", async ({
     phone: { page, daemon },
   }) => {
     const repo = daemon.makeRepo();
+    const known = daemon.makeRepo();
+    // The daemon knows one that is closed again.
+    await daemon.openOnComputer(known.path);
+    await daemon.closeOnComputer(known.path);
     await page.goto("/");
-    await expect(page.getByText(/on your computer are listed here/)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Nothing is open on danas-laptop" }),
+    ).toBeVisible();
     await expect(page.getByText("⌘").filter({ visible: true })).toHaveCount(0);
-    await bigEnough(page.getByRole("button", { name: "Open a repository" }));
-
-    await page.getByRole("button", { name: "Open a repository" }).tap();
-    const path = page.getByRole("textbox", { name: "Path of the repository to open" });
-    await path.fill(`${repo.path}-not`);
-    await page.getByRole("button", { name: "Open", exact: true }).tap();
-    await expect(page.getByRole("alert")).toContainText(`${repo.name}-not`);
+    await expect(page.getByRole("button", { name: known.name })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /open a repository/i })).toHaveCount(0);
     await fits(page);
 
-    await path.fill(repo.path);
-    await path.press("Enter");
+    await daemon.openOnComputer(repo.path);
+    const row = page.getByRole("button", { name: repo.name });
+    await bigEnough(row);
+    await expect(page.getByRole("heading", { name: /^Nothing is open on / })).toHaveCount(0);
+    await daemon.closeOnComputer(repo.path);
+    await expect(row).toHaveCount(0);
+
+    await daemon.openOnComputer(repo.path);
+    await row.tap();
     await expect(page.getByRole("button", { name: "Switch repository" })).toHaveText(repo.name);
     await expect(message(page)).toBeVisible();
   });
 
-  test("the path field can be left without a keyboard", async ({ phone: { page, daemon } }) => {
-    const repo = await knownRepo(daemon);
+  test("lists every repository of a computer no app has spoken for", async ({
+    phone: { page, daemon },
+  }) => {
+    const repo = daemon.makeRepo();
+    await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
     await page.goto("/");
-    await page.getByRole("button", { name: "Open a repository" }).tap();
-    const path = page.getByRole("textbox", { name: "Path of the repository to open" });
-    await expect(path).toBeVisible();
-    await page.getByRole("button", { name: "Cancel" }).tap();
-    await expect(path).toHaveCount(0);
     await expect(page.getByRole("button", { name: repo.name })).toBeVisible();
+  });
+
+  test("comes first again when the repository was closed while the phone was away", async ({
+    phone,
+  }) => {
+    const { page, daemon } = phone;
+    const other = await knownRepo(daemon);
+    const repo = await phone.openRepo();
+    await expect(message(page)).toBeVisible();
+    await daemon.closeOnComputer(repo.path);
+    // Not pulled away from someone who is in it.
+    await expect(page.getByRole("button", { name: "Switch repository" })).toHaveText(repo.name);
+    await page.reload();
+    await expect(page.getByRole("button", { name: other.name })).toBeVisible();
+    await expect(page.getByRole("button", { name: repo.name })).toHaveCount(0);
   });
 
   test("lists what needs a person, what works, what is done, then the repositories", async ({
@@ -111,7 +133,7 @@ test.describe("the start screen", () => {
     await expect(needs).toContainText("make tea");
     await expect(page.getByRole("region", { name: "Working" })).toContainText("wait for me");
     await expect(page.getByRole("region", { name: "Finished" })).toContainText("say hello");
-    const known = page.getByRole("region", { name: "Repositories" });
+    const known = page.getByRole("region", { name: "Open on danas-laptop" });
     await expect(known.getByRole("button")).toHaveCount(2);
     // Two folders of one name are told apart by the end of their paths.
     for (const { path } of [other, repo]) {
@@ -129,7 +151,7 @@ test.describe("the start screen", () => {
 });
 
 test.describe("what is offered", () => {
-  test("agents and terminals, in the drawer, the new-tab menu and the top bar", async ({
+  test("agents, terminals and changes, in the drawer, the new-tab menu and the top bar", async ({
     phone,
   }) => {
     const { page } = phone;
@@ -144,7 +166,10 @@ test.describe("what is offered", () => {
     await page.getByRole("button", { name: "New terminal" }).tap();
     await drawerIsClosed(page);
     await page.getByRole("button", { name: "New tab" }).tap();
-    await expect(page.getByRole("menuitem")).toHaveText(["Agent", "Terminal"]);
+    await expect(page.getByRole("menuitem")).toHaveText(["Agent", "Terminal", "Changes"]);
+    await page.getByRole("menuitem", { name: "Changes" }).tap();
+    await openDrawer(page);
+    await expect(headings).toHaveText(["Workspaces", "Agents", "Terminals", "Changes"]);
   });
 
   test("a tab of another kind from before stays, with its close button", async ({ phone }) => {
@@ -228,12 +253,12 @@ test.describe("workspaces", () => {
     await newWorkspace(page, "feat/kettle");
 
     await openDrawer(page);
-    await expect(workspaceRow(page, "feat/kettle")).toHaveAttribute("aria-current", "true");
-    const more = page.getByRole("button", { name: "More for feat/kettle" });
+    await expect(workspaceRow(page, "Kettle")).toHaveAttribute("aria-current", "true");
+    const more = page.getByRole("button", { name: "More for Kettle" });
     await bigEnough(more);
     await more.tap();
     await page.getByRole("menuitem", { name: "Rename" }).tap();
-    const name = page.getByRole("textbox", { name: "Name for workspace feat/kettle" });
+    const name = page.getByRole("textbox", { name: "Name for workspace Kettle" });
     await name.fill("The kettle");
     await name.press("Enter");
     await expect(workspaceRow(page, "The kettle")).toBeVisible();
@@ -260,7 +285,7 @@ test.describe("workspaces", () => {
     await expect(field).toBeVisible();
 
     // Left unnamed, and named later from another workspace.
-    await workspaceRow(page, "feat/one").tap();
+    await workspaceRow(page, "One").tap();
     await drawerIsClosed(page);
     await openDrawer(page);
     await field.tap();
@@ -269,7 +294,7 @@ test.describe("workspaces", () => {
     await expect(field).toHaveCount(0);
     await drawerIsClosed(page);
     await openDrawer(page);
-    await expect(workspaceRow(page, "feat/two")).toHaveAttribute("aria-current", "true");
+    await expect(workspaceRow(page, "Two")).toHaveAttribute("aria-current", "true");
   });
 
   test("picking one closes the drawer, the selected one too, and brings its tabs", async ({
@@ -284,7 +309,7 @@ test.describe("workspaces", () => {
     await expect(message(page)).toBeVisible();
 
     await openDrawer(page);
-    await workspaceRow(page, "feat/side").tap();
+    await workspaceRow(page, "Side").tap();
     await drawerIsClosed(page);
     await openDrawer(page);
     await workspaceRow(page, "main").tap();
@@ -297,9 +322,9 @@ test.describe("workspaces", () => {
     await phone.openRepo();
     await newWorkspace(page, "feat/pair");
     await openDrawer(page);
-    await page.getByRole("button", { name: "More for feat/pair" }).tap();
+    await page.getByRole("button", { name: "More for Pair" }).tap();
     await page.getByRole("menuitem", { name: "Add a worktree" }).tap();
-    const field = page.getByRole("textbox", { name: "New worktree in feat/pair" });
+    const field = page.getByRole("textbox", { name: "New worktree in Pair" });
     await field.fill("feat/pair-two");
     await field.press("Enter");
     await expect(field).toHaveCount(0);
@@ -336,7 +361,9 @@ test.describe("workspaces", () => {
 });
 
 test.describe("repositories", () => {
-  test("the switcher lists every one the computer knows", async ({ phone }) => {
+  test("the switcher lists those open on the computer, and leads back to the start screen", async ({
+    phone,
+  }) => {
     const { page, daemon } = phone;
     const other = await knownRepo(daemon);
     const repo = await phone.openRepo();
@@ -349,8 +376,15 @@ test.describe("repositories", () => {
     await expect(switcher).toHaveText(other.name);
 
     await switcher.tap();
-    await menu.getByRole("menuitem", { name: "Close repository" }).tap();
-    await expect(switcher).toHaveText(repo.name);
+    await expect(menu.getByRole("textbox")).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "All repositories" }).tap();
+    await expect(switcher).toHaveCount(0);
+    for (const each of [repo, other])
+      await expect(
+        page.getByRole("list", { name: "Repositories" }).getByRole("button", { name: each.name }),
+      ).toBeVisible();
+    // Nothing was closed on the computer.
+    expect(await daemon.api("/api/worktrees/open")).toEqual({ paths: [repo.path, other.path] });
   });
 });
 

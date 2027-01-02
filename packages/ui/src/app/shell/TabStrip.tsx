@@ -3,6 +3,7 @@
  * highlight that slides between tabs, a "+" that opens the new-tab menu.
  * Hidden (height 0) for a solo pane. Tabs are dragged with `tabDrag.ts`.
  */
+import { FileDiff } from "lucide-react";
 import {
   type KeyboardEvent,
   type RefObject,
@@ -13,6 +14,8 @@ import {
   useState,
 } from "react";
 import { newAgentTab } from "../../features/agents/show";
+import { openReview } from "../../features/editor/open";
+import { useTrayWorktree } from "../../features/environment/data";
 import { isOffered } from "../../features/offered";
 import { tabKind, tabKinds } from "../../features/tabKinds";
 import { PlusIcon, XIcon } from "../icons/ws";
@@ -250,6 +253,7 @@ export function openNewTab(paneId: string, kind: TabKind): void {
 export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
   const [tabs, gone] = useLeaving(pane.tabs);
   const [open, setOpen] = useState(false);
+  const worktree = useTrayWorktree();
   const row = useRef<HTMLDivElement>(null);
   const highlight = useRef<HTMLSpanElement>(null);
   const add = useRef<HTMLButtonElement>(null);
@@ -439,6 +443,22 @@ export function TabStrip({ pane, solo }: { pane: Pane; solo: boolean }) {
               {label}
             </button>
           ))}
+          {/* A phone has no editor, but reads what changed. */}
+          {worktree !== null && !isOffered("editor") ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="ws-menu-item"
+              onClick={() => {
+                setOpen(false);
+                useWorkspace.getState().focusPane(pane.id);
+                openReview(worktree);
+              }}
+            >
+              <FileDiff size={14} aria-hidden="true" />
+              Changes
+            </button>
+          ) : null}
         </div>
       ) : null}
     </>

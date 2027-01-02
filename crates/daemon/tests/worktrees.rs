@@ -1111,3 +1111,52 @@ async fn a_repositorys_setup_command_runs_in_a_terminal_once_approved() {
     .await
     .expect("the command ends with its worktree");
 }
+
+#[tokio::test]
+async fn the_repositories_open_in_the_app_are_kept_and_told() {
+    let f = Fixture::new();
+    let uri = "/api/worktrees/open";
+    let none: Value = f.ok(Method::GET, uri, None).await;
+    assert_eq!(none, json!({ "paths": null }));
+
+    let api = f.repo("api");
+    let web = f.repo("web");
+    for path in [&api, &web] {
+        let _: Repo = f
+            .ok(
+                Method::POST,
+                "/api/worktrees/repos",
+                Some(json!({ "path": path })),
+            )
+            .await;
+    }
+    // Known to the daemon is not open.
+    let none: Value = f.ok(Method::GET, uri, None).await;
+    assert_eq!(none, json!({ "paths": null }));
+
+    let _: Value = f
+        .ok(Method::PATCH, uri, Some(json!({ "opened": [&api] })))
+        .await;
+    let _: Value = f
+        .ok(Method::PATCH, uri, Some(json!({ "opened": [&web] })))
+        .await;
+    let both: Value = f.ok(Method::GET, uri, None).await;
+    assert_eq!(both, json!({ "paths": [&web, &api] }));
+
+    let left: Value = f
+        .ok(Method::PATCH, uri, Some(json!({ "closed": [&web] })))
+        .await;
+    assert_eq!(left, json!({ "paths": [&api] }));
+
+    // Another daemon on the same data still knows.
+    let again = Arc::new(Core::new(f.root.join("data")).unwrap());
+    assert_eq!(
+        again.worktrees.open_repos(),
+        Some(vec![api.to_string_lossy().into_owned()])
+    );
+
+    let (status, _) = f
+        .send(Method::PATCH, uri, Some(json!({ "opened": "api" })))
+        .await;
+    assert!(status.is_client_error());
+}

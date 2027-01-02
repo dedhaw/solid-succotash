@@ -116,7 +116,7 @@ pub mod fake {
     /// not in the table is "not installed".
     #[derive(Default)]
     pub struct FakeRunner {
-        answers: HashMap<String, CommandOutcome>,
+        answers: Mutex<HashMap<String, CommandOutcome>>,
         pub calls: Mutex<Vec<String>>,
     }
 
@@ -125,20 +125,23 @@ pub mod fake {
             Self::default()
         }
 
-        pub fn ok(mut self, command: &str, stdout: &str) -> Self {
-            self.answers.insert(
-                command.into(),
-                CommandOutcome::Finished {
-                    success: true,
-                    stdout: stdout.into(),
-                    stderr: String::new(),
-                },
-            );
+        pub fn ok(self, command: &str, stdout: &str) -> Self {
+            self.now(command, stdout);
             self
         }
 
-        pub fn fails(mut self, command: &str, stderr: &str) -> Self {
-            self.answers.insert(
+        /// What a command prints from now on.
+        pub fn now(&self, command: &str, stdout: &str) {
+            let outcome = CommandOutcome::Finished {
+                success: true,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            };
+            self.answers.lock().unwrap().insert(command.into(), outcome);
+        }
+
+        pub fn fails(self, command: &str, stderr: &str) -> Self {
+            self.answers.lock().unwrap().insert(
                 command.into(),
                 CommandOutcome::Finished {
                     success: false,
@@ -149,8 +152,8 @@ pub mod fake {
             self
         }
 
-        pub fn outcome(mut self, command: &str, outcome: CommandOutcome) -> Self {
-            self.answers.insert(command.into(), outcome);
+        pub fn outcome(self, command: &str, outcome: CommandOutcome) -> Self {
+            self.answers.lock().unwrap().insert(command.into(), outcome);
             self
         }
     }
@@ -164,6 +167,8 @@ pub mod fake {
                 .join(" ");
             self.calls.lock().unwrap().push(key.clone());
             self.answers
+                .lock()
+                .unwrap()
                 .get(&key)
                 .cloned()
                 .unwrap_or(CommandOutcome::NotInstalled)
