@@ -99,7 +99,7 @@ describe("Welcome screen", () => {
     expect(container.querySelector(".shell")).toHaveAttribute("data-sidebar", "open");
     expect(screen.getByRole("button", { name: "Switch repository" })).toHaveTextContent("app");
     const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
-    expect(lists.getByRole("button", { name: /main/ })).toHaveAttribute("aria-current", "true");
+    expect(lists.getByRole("button", { name: /^main/ })).toHaveAttribute("aria-current", "true");
   });
 
   it("says why a repository could not be opened", async () => {
@@ -356,7 +356,7 @@ describe("App shell", () => {
     const lists = within(screen.getByRole("navigation", { name: "Workspace" }));
     const row = await lists.findByRole("button", { name: /^feat\/login/ });
     expect(row).toHaveTextContent("claude · working");
-    expect(lists.getByRole("button", { name: /main/ })).toHaveAttribute("aria-current", "true");
+    expect(lists.getByRole("button", { name: /^main/ })).toHaveAttribute("aria-current", "true");
 
     await userEvent.click(row);
     expect(useShell.getState().activeWorktree).toBe("/code/app-feature");

@@ -193,6 +193,27 @@ export function isGroup(workspace: Pick<Workspace, "id" | "draft">): boolean {
   return !workspace.draft && (workspace.id.startsWith("ws_") || workspace.id.startsWith("main:"));
 }
 
+/**
+ * Where a workspace goes one step up or down the list, as `placeWorkspace`
+ * takes it: the id it then stands before (null: last). Undefined: it is at
+ * that end of the pinned ones, or of the rest, and a draft does not move.
+ */
+export function stepWorkspace(
+  workspaces: readonly Workspace[],
+  id: string,
+  step: 1 | -1,
+): string | null | undefined {
+  const moved = workspaces.find((workspace) => workspace.id === id);
+  if (!moved || moved.draft) return undefined;
+  const peers = workspaces.filter(
+    (workspace) => !workspace.draft && (workspace.pinned ?? false) === (moved.pinned ?? false),
+  );
+  const at = peers.indexOf(moved);
+  if (step < 0) return peers[at - 1]?.id;
+  if (at + 1 >= peers.length) return undefined;
+  return peers[at + 2]?.id ?? null;
+}
+
 /** What a failed move or rename says: an older daemon does not know either. */
 function groupFailure(failure: unknown): string {
   if (failure instanceof DaemonError && failure.code === "not_found" && failure.status === 404) {

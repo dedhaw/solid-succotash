@@ -85,7 +85,7 @@ stylesheet with its component, `mobile.css` last.
 | `repos` | `RepoRef[]` | Every repository the daemon knows (for the switcher). |
 | `openRepos` | `string[]` | Paths of the repositories that are *open* in this window, most recently used first: `repo` and the ones a switch away, each with its tabs and its last workspace. See "Open repositories" below. Remembered. |
 | `sidebarOpen` | `boolean` | Tray or pill. Without a repository it is always drawn as the pill. Remembered. |
-| `workspaces` | `Workspace[]` | The workspaces of `repo`, main's first: each a **group of one or more of its worktrees** as the daemon keeps them (`RepoWorktrees.workspaces`; on an older daemon one per worktree, see "Which worktrees are workspaces" below). `id` (the daemon's group id, `main:<repo id>` or `ws_…`; on an older daemon, and for a shown worktree no group holds, the worktree's path), `name` (what to call it: the name it was given, else its first worktree's branch), `worktrees` (`WorkspaceWorktree[]`: `{ path, branch, main, status, harness, since, opener }` per shown worktree, in the order they joined, the first being the one it was made with), `path` (its **current** worktree: where new tabs open, and `useShell().activeWorktree` while it is selected; the first worktree until another is made current), `branch` (the current worktree's), `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`: the most pressing of its worktrees', needs > working > done > idle, each worktree keeping its own in `worktrees`), `main` (it holds the main worktree, which is always a workspace of its own), `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"), `waits?` (`checks \| merging`: the agent the status is of has a command running that waits for a pull request's checks, or merges one, from the chat's `pull_step`; only while `status` is `working`). Agents started in a terminal and chat sessions both count, each in the **one** workspace it belongs to (see "Which workspace an agent belongs to" below): the worktree an agent made for itself lists it and the one it left no longer does; a worktree it only created (a sub-agent's, one of several) does not. `opener?` is the provider id of the agent that created its first worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. After the worktrees come the **drafts** (`draft: { chats }`), workspaces that have no worktree yet: see "Workspaces without a worktree" below. |
+| `workspaces` | `Workspace[]` | The workspaces of `repo`, in the order the person arranged them: the pinned ones first (`pinned`; main is pinned until it is unpinned), then the rest, then the drafts (see "Pinned workspaces and their order" below). Each is a **group of one or more of its worktrees** as the daemon keeps them (`RepoWorktrees.workspaces`; on an older daemon one per worktree, see "Which worktrees are workspaces" below). `id` (the daemon's group id, `main:<repo id>` or `ws_…`; on an older daemon, and for a shown worktree no group holds, the worktree's path), `name` (what to call it: the name it was given, else its first worktree's branch), `worktrees` (`WorkspaceWorktree[]`: `{ path, branch, main, status, harness, since, opener }` per shown worktree, in the order they joined, the first being the one it was made with), `path` (its **current** worktree: where new tabs open, and `useShell().activeWorktree` while it is selected; the first worktree until another is made current), `branch` (the current worktree's), `harness` (provider id of the agent that is working or waiting, else of the newest one, or null), `status` (`idle \| working \| needs \| done`: the most pressing of its worktrees', needs > working > done > idle, each worktree keeping its own in `worktrees`), `main` (it holds the main worktree, which is always a workspace of its own), `since?` (ms since the epoch when the agent there began what it is on, while it is working or waiting; else null: for "working 2m"), `waits?` (`checks \| merging`: the agent the status is of has a command running that waits for a pull request's checks, or merges one, from the chat's `pull_step`; only while `status` is `working`). Agents started in a terminal and chat sessions both count, each in the **one** workspace it belongs to (see "Which workspace an agent belongs to" below): the worktree an agent made for itself lists it and the one it left no longer does; a worktree it only created (a sub-agent's, one of several) does not. `opener?` is the provider id of the agent that created its first worktree, or null: from the sessions' `spawned`, else from the daemon's record (`syncOpeners`), so it stays after the session is gone. After the worktrees come the **drafts** (`draft: { chats }`), workspaces that have no worktree yet: see "Workspaces without a worktree" below. |
 | `workspaceId` | `string \| null` | The selected workspace. |
 | `parked` | `Record<string, PaneState>` | The stages (`layout`, `tree`, `panes`, `focusedPane`) of the open repository's other workspaces, by workspace id. **Each workspace has its own stage, shared by all its worktrees**; the four fields below are the selected workspace's. See "A stage per workspace". |
 | `tree` | `SplitTree` | How the panes tile the stage, a free binary tree: `{ type: "pane", id }` or `{ type: "split", id, dir: "row" \| "col", ratio, a, b }` (`row`: `a` left of `b`; `col`: `a` above `b`; `ratio` is `a`'s share, 0.2–0.8). |
@@ -127,7 +127,9 @@ stylesheet with its component, `mobile.css` last.
 | `setWorkspaceStatus(id, status \| null)` | Overrides a workspace's status until cleared, or until its worktree goes away. Nothing uses it now: `needs` comes from the chat sessions (below). |
 | `syncChats(chats)` | Called by the attention feature's sync with the daemon's chat sessions; features do not call it. A chat with an unanswered permission request makes its workspace `needs`; `working` → `working`; `done` and `failed` → `done` (it stays until the agent is asked again or the chat is removed, as in the prototype); `idle` → `idle`. Waiting beats working beats whatever the newest agent says. An agent that is through (neither working nor waiting) counts only while an agent tab in the workspace's own stage shows it, while nobody has looked at it (`unseen`), or, in a terminal, while its program runs: the daemon keeps every chat there ever was, and the rest is history (`runsOf`). So a workspace the agent left, or whose agent tab was closed, is idle again. |
 | `agentMoved(kind, id, home)` | Called by `useWorkspaceSync` when the daemon says an agent's home is another worktree now (`agents`/`moved`, or `worktree_spawned` with `moved`): the rows say so at once, before the lists are answered. Features do not call it. |
-| `moveTabToWorkspace(tabId, workspaceId)` | Moves an open tab, same id (its view is not remounted), from whichever stage holds it into that workspace's stage: last in its focused pane, or in place of the one untouched agent tab a stage starts with; a workspace with no stage yet gets one of this tab alone. The stage it leaves loses an emptied pane, and gets an empty agent tab pinned to its workspace if no tab is left. An agent tab pinned to a workspace is pinned to the new one. The selection does not change. False when the tab is not open or already there. `useWorkspaceSync` calls it to take an agent's tabs along: see "When an agent creates a worktree". |
+| `pinWorkspace(id, pinned)` | Pins a workspace of the open repository (it becomes the last of the pinned ones) or unpins it (the first of the rest). Not a draft. Remembered. |
+| `placeWorkspace(id, beforeId \| null)` | Moves a workspace to stand before another (`null`: last). It stays among the pinned ones, or among the rest, whichever it is: a place in the other group is that end of its own. Not a draft. Remembered. |
+| `moveTabToWorkspace(tabId, workspaceId, { keepRoot? })` | Moves an open tab, same id (its view is not remounted), from whichever stage holds it into that workspace's stage: last in its focused pane, or in place of the one untouched agent tab a stage starts with; a workspace with no stage yet gets one of this tab alone. The stage it leaves loses an emptied pane, and gets an empty agent tab pinned to its workspace if no tab is left. An agent tab pinned to a workspace is pinned to the new one. The selection does not change. False when the tab is not open or already there. `useWorkspaceSync` calls it to take an agent's tabs along: see "When an agent creates a worktree". The tab then works in the other workspace's current worktree; with `keepRoot` it goes on working in the folder it was in (`tabRoot`), which is what a person's drag asks for: a terminal's shell is still there. |
 | `syncOpeners(spawned)` | Called by `useWorkspaceSync` with `GET /api/agents/spawned`: which agent created which worktree, as the daemon remembers it. Features do not call it. |
 | `syncDaemon(entries, sessions, fresh?)` | Called by `useWorkspaceSync`; features do not call it (a feature that read the list itself hands it over with `offerWorktrees(list)` from `sync.ts`). `fresh: false` marks a list that may be older than what the window knows (asked for before the active worktree was selected, or read elsewhere): it cannot say a worktree is gone. A fresh list also lets go of what pointed at a worktree that is gone: tabs pinned to it (`ws` and `ref` cleared: they follow the selection, empty) and its status override. |
 
@@ -180,7 +182,9 @@ Persistence (`localStorage["workspace.layout"]`, first workspace window only):
 `sidebarOpen`; per daemon + repository path: `stages` (by workspace id, each
 `layout`, `tree`, `panes`, `focusedPane`; a draft's is not saved), `current`
 (the current worktree of each workspace that holds more than one, by
-workspace id; left out when there is none) and `trayTab`; and per daemon key
+workspace id; left out when there is none), `order` and `pins` (how the
+workspaces are arranged, below; left out until something was arranged) and
+`trayTab`; and per daemon key
 (`open`): the open repositories, `[{ path, recent }]`, most recently used
 first, `recent` being the worktrees last current in that repository's
 selected workspace, the last first. Unreadable storage is the same as none.
@@ -192,6 +196,25 @@ worktree now, its tabs getting that worktree as their `wt`; two such stages
 of one workspace become one. The stages on screen move the same way when the
 daemon starts grouping while the window is open, and so do agent tabs pinned
 (`ws`) by a worktree's path and closed tabs.
+
+### Pinned workspaces and their order
+
+The sidebar lists a repository's workspaces as the person arranged them
+(`app/workspace/arrange.ts`, pure): the **pinned** ones first, then the rest,
+then the drafts. Main is pinned until it is unpinned; nothing else is until
+it is pinned. `Workspace.pinned` says which.
+
+- The arrangement is `{ order, pins }`: the workspace ids in the order they
+  were last arranged, and pinned or not by id where the person chose
+  otherwise than the default. A workspace the order does not hold (a new one)
+  lists after those it does, as the daemon lists it.
+- `pinWorkspace` and `placeWorkspace` change it. A workspace only moves among
+  those of its own group. Drafts stay last and are neither pinned nor moved.
+- It is **this window's**, saved with the layout per daemon and repository,
+  like the stages: another machine or a phone has its own order. The daemon
+  knows nothing of it. Ids that are no longer listed are forgotten the next
+  time something is arranged.
+- `Mod+1…9` follow the list as it is arranged.
 
 ### A stage per workspace
 
@@ -754,6 +777,31 @@ staggered rise.
 - **On a touch-only device** a row has one button, always there, in place of the
   hover actions: "More for <name>", a menu with the pull request's entries,
   Rename, Add a worktree and Close workspace. The Mod+n hint is not shown.
+- **Pin**: a pinned workspace has a small pin beside its dot (main from the
+  start). The hover action **Pin to the top** / **Unpin** (in the touch
+  menu too) calls `pinWorkspace`; the palette has "Pin this workspace to the
+  top" / "Unpin this workspace" (`workspace.pin`) for the selected one.
+- **Dragging** (`drag.ts`, a pointer layer like the stage's `tabDrag.ts`;
+  the decisions are pure functions in `dropGeometry.ts`). With a mouse or a
+  pen, after 5px of travel; Escape cancels; a drag selects nothing, and the
+  click that ends it is not a click on the row. A copy of the row
+  (`.sb-ghost`, on `document.body`) follows the pointer, the item it came
+  from is dimmed (`data-dragging`), the row that would take the drop is lit
+  (`.sb-ws[data-drop="into"]`) and a line (`.sb-ins`, in `.sb-ws-scroll`)
+  shows a place between rows. A finger scrolls the list and drags nothing.
+  - **A workspace's row** moves to another place among the pinned ones, or
+    among the rest (`placeWorkspace`). For the keyboard: "Move this workspace
+    up / down" (`workspace.moveUp`, `workspace.moveDown`).
+  - **A branch** (a worktree's row under a workspace of several, where
+    "Move to…" is offered) dropped on another workspace joins it
+    (`moveToWorkspace`); dropped near a row's edge, or under the last row, it
+    becomes a workspace of its own, listed there. Main and a draft take none,
+    and its own workspace is nowhere to drop it. It is not selected.
+  - **An open tab's row** (Terminals, Browsers, Editors, Drawings) dropped on
+    another workspace's row moves the tab into that workspace: see "Dragging
+    a tab into another workspace" under Stage. For the keyboard: "Move this
+    tab to workspace: <name>" (`workspace.takeTab.<id>`), one per workspace
+    that would take the tab in front.
 - **Rename a workspace**: double-click its row, or F2 on it: the name becomes
   a field (`WorkspaceNameField`). Enter or leaving it keeps the name
   (`renameWorkspace`, then the list is asked again), Escape does not, and an
@@ -1028,7 +1076,7 @@ too, and mounts `useEnvFeed(shown)`.
   (rows that stay for their fold when they leave), `Tick` (text that ticks
   when it changes). `env.css` has the timing.
 
-### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `stageGeometry.ts`, `stage.css` (owner: stage PR)
+### Stage: `app/shell/Stage.tsx`, `TabStrip.tsx`, `tabDrag.ts`, `workspaceDrop.ts`, `stageGeometry.ts`, `stage.css` (owner: stage PR)
 
 Panes are absolutely positioned by `paneRects(tree)` in %, keyed by pane id
 (`data-pane`), with `data-edge-*`, `data-kind`, `.st-solo`, `.st-multi`,
@@ -1106,6 +1154,20 @@ the strip's tabs part around `.st-mark`. The decisions are pure functions in
 and draws, and sets nothing on a tab but inline styles and `data-*`
 (`data-src`, `data-anim`, `data-shift`). No view is remounted by any of it
 (`Stage.test.tsx` proves it).
+
+**Dragging a tab into another workspace** (`app/shell/workspaceDrop.ts`,
+shared by this drag and the sidebar's): over the sidebar, the workspace row
+under the pointer is lit (`.sb-ws-list > .sb-ws[data-ws]` is the contract
+with the sidebar; `data-drop="into"`), and a drop there calls
+`dropTabOnWorkspace`: `moveTabToWorkspace(tabId, workspaceId, { keepRoot:
+true })`, so the tab keeps its id, its view and the folder it works in, and a
+toast says where it went, with **Show** (`showTab`). The selection does not
+change. The tab's own workspace takes nothing, and **an agent's tab is not
+taken**: an agent belongs to the workspace of its home worktree, and its tab
+goes where it goes. Past the stage's edge the ghost is moved to
+`document.body` (`.st-ghost-out`, fixed), because the stage clips. So a tab
+alone in its stage can be dragged too, when a workspace would take it: from
+its sidebar row, as a lone tab has no strip.
 
 One handle per split (`button.st-handle[data-axis]`, 4×44 / 44×4) drags
 `setSplitRatio` by the pointer's travel and moves by 0.02 with the arrow

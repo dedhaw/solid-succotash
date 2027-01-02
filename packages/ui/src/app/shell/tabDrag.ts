@@ -1,6 +1,7 @@
 /**
  * Dragging a tab: along its strip to reorder it, onto another pane's strip or
- * body to move it, onto a pane's edge to split that pane.
+ * body to move it, onto a pane's edge to split that pane, onto a workspace's
+ * row in the sidebar to move it into that workspace (`workspaceDrop.ts`).
  *
  * This is the thin pointer layer. It measures the panes, asks
  * `stageGeometry.ts` what is under the pointer and draws the answer (a ghost
@@ -26,6 +27,14 @@ import {
   stripGap,
   zoneBox,
 } from "./stageGeometry";
+import {
+  dropTabOnWorkspace,
+  markDrop,
+  rowAt,
+  tabHasSomewhere,
+  takesTab,
+  workspaceRows,
+} from "./workspaceDrop";
 
 const EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
 const MED = 320;
@@ -139,6 +148,8 @@ interface Drag {
   offX: number;
   offY: number;
   target: DropTarget | null;
+  /** Id of the workspace whose sidebar row is under the pointer and would take the tab. */
+  workspace: string | null;
   collapse: Animation | null;
   zoneShown: boolean;
   uneat: () => void;
@@ -247,8 +258,9 @@ function begin(
   stop: () => void,
 ) {
   const root = tab.closest<HTMLElement>(".st-stage");
-  // A tab on its own has nowhere to go.
-  if (!root || !tab.isConnected || isSolo(useWorkspace.getState())) return;
+  // A tab on its own has nowhere to go but another workspace.
+  if (!root || !tab.isConnected) return;
+  if (isSolo(useWorkspace.getState()) && !tabHasSomewhere(tabId)) return;
   const box = tab.getBoundingClientRect();
 
   // The ghost is a copy of the tab as drawn, whatever its kind's label put in it.
@@ -302,6 +314,7 @@ function begin(
     offX: x0 - box.left,
     offY: y0 - box.top,
     target: null,
+    workspace: null,
     collapse,
     zoneShown: false,
     uneat: () => setTimeout(() => window.removeEventListener("click", eat, true), 0),
@@ -316,9 +329,41 @@ function moveDrag(event: PointerEvent) {
   const stage = drag.root.getBoundingClientRect();
   drag.gx = event.clientX - stage.left - drag.offX;
   drag.gy = event.clientY - stage.top - drag.offY;
-  drag.ghost.style.transform = `translate(${drag.gx.toFixed(1)}px,${drag.gy.toFixed(1)}px)`;
+  // Over the sidebar, a workspace's row takes the tab.
+  const row = rowAt(event.clientX, event.clientY, workspaceRows());
+  const workspace = row && takesTab(drag.tabId, row.id) ? row.id : null;
+  if (workspace !== drag.workspace) {
+    drag.workspace = workspace;
+    markDrop(workspace);
+  }
+  // The stage clips what leaves it: out there the ghost is the window's.
+  const inside =
+    event.clientX >= stage.left &&
+    event.clientX <= stage.right &&
+    event.clientY >= stage.top &&
+    event.clientY <= stage.bottom;
+  placeGhost(drag, !inside, stage);
   const panes = measure(drag.root);
-  showTarget(drag, hitTest(event.clientX, event.clientY, panes, drag), panes);
+  showTarget(
+    drag,
+    workspace === null ? hitTest(event.clientX, event.clientY, panes, drag) : null,
+    panes,
+  );
+}
+
+/** Draws the ghost at `gx`, `gy` (in the stage's space): inside the stage, or over the whole window. */
+function placeGhost(drag: Drag, out: boolean, stage: DOMRect) {
+  const { ghost } = drag;
+  if (out !== ghost.classList.contains("st-ghost-out")) {
+    // Moved in the page, its lift would play again.
+    const inner = ghost.firstElementChild as HTMLElement | null;
+    if (inner) inner.style.animation = "none";
+    ghost.classList.toggle("st-ghost-out", out);
+    (out ? document.body : drag.root).append(ghost);
+  }
+  const x = out ? drag.gx + stage.left : drag.gx;
+  const y = out ? drag.gy + stage.top : drag.gy;
+  ghost.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
 }
 
 function clearStrips(root: HTMLElement) {
@@ -418,7 +463,9 @@ function endDrag(drop: boolean, hard = false) {
   const drag = dnd;
   if (!drag) return;
   const target = drop ? drag.target : null;
+  const workspace = drop ? drag.workspace : null;
   dnd = null;
+  markDrop(null);
   clearStrips(drag.root);
   if (drag.drop) delete drag.drop.dataset.on;
   drag.root.classList.remove("st-dnd");
@@ -436,6 +483,25 @@ function endDrag(drop: boolean, hard = false) {
     return;
   }
   const find = () => tabOf(drag.root, drag.tabId);
+  if (workspace !== null) {
+    // Into another workspace: its stage is not on screen, so the ghost has nowhere to fly.
+    let moved = false;
+    flushSync(() => {
+      moved = dropTabOnWorkspace(drag.tabId, workspace);
+    });
+    if (moved) {
+      delete drag.tab.dataset.src;
+      if (find() === drag.tab) release();
+      drag.ghost.classList.add("st-gone");
+      setTimeout(() => drag.ghost.remove(), 140);
+      startTrack();
+      return;
+    }
+  }
+  // Back in the stage, where it lands.
+  if (drag.ghost.classList.contains("st-ghost-out")) {
+    placeGhost(drag, false, drag.root.getBoundingClientRect());
+  }
   if (target) {
     // Rendered before we look for where the tab went.
     flushSync(() => commitDrop(useWorkspace.getState(), drag.tabId, target));

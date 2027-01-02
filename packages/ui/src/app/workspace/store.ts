@@ -20,6 +20,15 @@ import type { RepoWorktrees, Worktree } from "../../features/worktrees/api";
 import { getDaemon, onDaemonChange } from "../../lib/daemon";
 import { daemonKey, useShell, windowRole } from "../store";
 import {
+  type Arrangement,
+  arrange,
+  arrangementOf,
+  isPinned,
+  NO_ARRANGEMENT,
+  pin,
+  place,
+} from "./arrange";
+import {
   activateTab,
   activeTab,
   adoptTabs,
@@ -112,6 +121,8 @@ export interface Workspace {
   status: WorkspaceStatus;
   /** Holds the repository's main worktree: always listed, cannot be closed. */
   main: boolean;
+  /** It stands with the pinned workspaces, first in the list. Main is until it is unpinned. */
+  pinned?: boolean;
   /**
    * When the agent here began the work it is on (ms since the epoch), while it
    * is working or waiting for a person; otherwise null. For "working 2m".
@@ -325,7 +336,30 @@ export interface WorkspaceState extends PaneState {
    * there. `useWorkspaceSync` calls it when an agent moves into a worktree it
    * made: its tabs go with it.
    */
-  moveTabToWorkspace: (tabId: string, workspaceId: string) => boolean;
+  moveTabToWorkspace: (
+    tabId: string,
+    workspaceId: string,
+    options?: {
+      /**
+       * The tab goes on working in the folder it works in now (a terminal's
+       * shell is there, a person dragged it), not the other workspace's
+       * current worktree.
+       */
+      keepRoot?: boolean;
+    },
+  ) => boolean;
+  /**
+   * Pins a workspace of the open repository (it lists with the pinned ones,
+   * first, as the last of them) or unpins it (the first of the rest).
+   * Remembered with the layout. A draft cannot be pinned.
+   */
+  pinWorkspace: (id: string, pinned: boolean) => void;
+  /**
+   * Moves a workspace of the open repository to stand before another in the
+   * list (`beforeId` null: last). It stays among the pinned ones, or among
+   * the rest: whichever it is. Remembered with the layout. Not a draft.
+   */
+  placeWorkspace: (id: string, beforeId: string | null) => void;
   /**
    * Feeds in the daemon's record of which agent created which worktree
    * (`GET /api/agents/spawned`). Called by `useWorkspaceSync`.
@@ -361,6 +395,10 @@ interface SavedRepo extends Partial<PaneState> {
   stages?: Record<string, PaneState>;
   /** The current worktree of each workspace that holds more than one, by workspace id. */
   current?: Record<string, string>;
+  /** The workspaces as the person ordered them, by id (`arrange.ts`). */
+  order?: string[];
+  /** Which workspaces are pinned, by id, where the person chose. */
+  pins?: Record<string, boolean>;
   trayTab?: TrayTab;
 }
 
@@ -431,8 +469,33 @@ function save(change: (saved: Saved) => void): void {
   }
 }
 
-function repoKey(repo: RepoRef): string {
+function repoKey(repo: Pick<RepoRef, "path">): string {
   return `${daemonKey(getDaemon())}|${repo.path}`;
+}
+
+/** How each repository's workspaces are ordered and pinned, by `repoKey`: read from storage once. */
+const arrangements = new Map<string, Arrangement>();
+
+function arrangementFor(repo: Pick<RepoRef, "path">): Arrangement {
+  const key = repoKey(repo);
+  let known = arrangements.get(key);
+  if (!known) {
+    // Only the first workspace window is remembered.
+    const saved = windowRole() === "main" ? load().repos[key] : undefined;
+    known =
+      saved && typeof saved === "object" ? arrangementOf(saved.order, saved.pins) : NO_ARRANGEMENT;
+    arrangements.set(key, known);
+  }
+  return known;
+}
+
+/** `order` and `pins` as they are saved: left out while nothing was arranged. */
+function savedArrangement(repo: Pick<RepoRef, "path">): Pick<SavedRepo, "order" | "pins"> {
+  const { order, pins } = arrangementFor(repo);
+  return {
+    ...(order.length > 0 ? { order } : {}),
+    ...(Object.keys(pins).length > 0 ? { pins } : {}),
+  };
 }
 
 interface Restored {
@@ -1068,6 +1131,15 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
     .sort((a, b) => Number(b.main) - Number(a.main));
 }
 
+/** The workspaces as the person arranged them: each says whether it is pinned. */
+function arranged(list: Workspace[], repo: Pick<RepoRef, "path">): Workspace[] {
+  const arrangement = arrangementFor(repo);
+  return arrange(list, arrangement).map((workspace) => {
+    const pinned = isPinned(workspace, arrangement);
+    return (workspace.pinned ?? false) === pinned ? workspace : { ...workspace, pinned };
+  });
+}
+
 /** The drafts of a repository as workspaces, oldest first. They say what their own chats do. */
 function draftsOf(repoId: string): Workspace[] {
   return drafts
@@ -1088,10 +1160,31 @@ function draftsOf(repoId: string): Workspace[] {
     });
 }
 
-/** What the window lists for a repository: its worktrees, main first, then its drafts. */
+/**
+ * What the window lists for a repository: its worktrees as the person
+ * arranged them (the pinned ones first, main among them until it is
+ * unpinned), then its drafts.
+ */
 function shownWorkspaces(entry: RepoWorktrees): Workspace[] {
   const own = draftsOf(entry.repo.id);
-  return own.length > 0 ? [...workspacesOf(entry), ...own] : workspacesOf(entry);
+  const listed = arranged(workspacesOf(entry), entry.repo);
+  return own.length > 0 ? [...listed, ...own] : listed;
+}
+
+/** The open repository's arrangement changes: the list follows at once, and it is saved. */
+function rearrange(change: (list: Workspace[], arrangement: Arrangement) => Arrangement): void {
+  const { repo, workspaces } = useWorkspace.getState();
+  if (!repo || repo.provisional) return;
+  const before = arrangementFor(repo);
+  const next = change(workspaces, before);
+  if (next === before) return;
+  const key = repoKey(repo);
+  arrangements.set(key, next);
+  save((saved) => {
+    const { order: _order, pins: _pins, ...rest } = saved.repos[key] ?? {};
+    saved.repos[key] = { ...rest, ...savedArrangement(repo) };
+  });
+  useWorkspace.setState({ workspaces: arranged(workspaces, repo) });
 }
 
 /** The draft that is selected, if the selected workspace is one. */
@@ -1124,7 +1217,8 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         (workspace.since ?? null) === (other.since ?? null) &&
         (workspace.opener ?? null) === (other.opener ?? null) &&
         (workspace.draft?.chats.join("\n") ?? null) === (other.draft?.chats.join("\n") ?? null) &&
-        workspace.main === other.main
+        workspace.main === other.main &&
+        (workspace.pinned ?? false) === (other.pinned ?? false)
       );
     })
   );
@@ -1735,13 +1829,19 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       resolveDrafts();
       refreshWorkspaces();
     },
-    moveTabToWorkspace: (tabId, workspaceId) => {
+    pinWorkspace: (id, pinned) =>
+      rearrange((list, arrangement) => pin(list, arrangement, id, pinned)),
+    placeWorkspace: (id, beforeId) =>
+      rearrange((list, arrangement) => place(list, arrangement, id, beforeId)),
+    moveTabToWorkspace: (tabId, workspaceId, options) => {
       const state = get();
       const hit = findTabAnywhere(state, (tab) => tab.id === tabId);
       if (!hit || hit.ws === null || hit.ws === workspaceId) return false;
-      // In the other workspace it works in that one's current worktree.
+      // In the other workspace it works in that one's current worktree, unless it is to stay where it works.
       const { wt: _wt, ...rest } = hit.tab;
-      const root = newTabRoot(workspaceId);
+      const root = options?.keepRoot
+        ? (tabRoot(state, hit.tab) ?? newTabRoot(workspaceId))
+        : newTabRoot(workspaceId);
       const kept: Tab = root === undefined ? rest : { ...rest, wt: root };
       const tab: Tab = typeof kept.ws === "string" ? { ...kept, ws: workspaceId } : kept;
       const shown = hit.ws === state.workspaceId;
@@ -2656,6 +2756,7 @@ useWorkspace.subscribe((state, previous) => {
     saved.repos[repoKey(repo)] = {
       stages,
       ...(Object.keys(current).length > 0 ? { current } : {}),
+      ...savedArrangement(repo),
       trayTab: state.trayTab,
     };
   });
@@ -2744,6 +2845,7 @@ export function resetWorkspace(): void {
   announced.clear();
   currents.clear();
   savedCurrents = "{}";
+  arrangements.clear();
   listKnown = false;
   openList = [];
   openKey = daemonKey(getDaemon());
