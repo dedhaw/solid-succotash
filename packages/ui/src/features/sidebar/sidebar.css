@@ -445,6 +445,26 @@
   min-width: 0;
 }
 
+/* The marks of a workspace's agents, before what they do: one for each
+   harness, lying over one another, the one used last on top and first. A
+   thin dark edge keeps them apart on any row colour. */
+.sb-agents {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.sb-agent-mark {
+  position: relative;
+  display: inline-flex;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35);
+}
+
+.sb-agent-mark + .sb-agent-mark {
+  margin-left: -6px;
+}
+
 /* A tab's row: the close button lies over its right edge on hover, or when
    the keyboard is on the row. */
 .sb-acts-tab {

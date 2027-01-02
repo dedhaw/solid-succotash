@@ -419,7 +419,8 @@ describe("workspaces", () => {
     expect(says("needs")).toMatchObject({ status: "needs", since: 50 });
     expect(attention(workspace()).map((ws) => ws.branch)).toEqual(["feat/login"]);
     expect(says("working")).toMatchObject({ status: "working", since: 50 });
-    expect(says("done")).toMatchObject({ status: "done", since: null });
+    // Done since it said so.
+    expect(says("done")).toMatchObject({ status: "done", since: 50 });
     expect(says("idle")).toMatchObject({ status: "idle", since: null });
   });
 
@@ -598,7 +599,10 @@ describe("chat sessions", () => {
     expect(login()).toMatchObject({ status: "working", since: 40 });
 
     workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 200, unseen: true })]);
-    expect(login()).toMatchObject({ status: "done", since: null });
+    // Done since it was first seen so, whatever moves `updated_at_ms` later.
+    expect(login()).toMatchObject({ status: "done", since: 200 });
+    workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 900, unseen: true })]);
+    expect(login()).toMatchObject({ status: "done", since: 200 });
 
     // The next turn is timed from its own start.
     workspace().syncChats([chat("/code/app-login", "working", { updated_at_ms: 300 })]);
@@ -612,12 +616,38 @@ describe("chat sessions", () => {
     expect(login()).toMatchObject({ status: "idle", harness: null });
   });
 
+  it("list the harnesses of a workspace once each, the one used last first", () => {
+    // Through and not looked at yet: an agent of the workspace, and no history.
+    const rests = { unseen: true };
+    const codex = (status: ChatSession["status"], at: number) =>
+      chat("/code/app-login", status, { ...rests, id: "c1", updated_at_ms: at });
+    const claude = (status: ChatSession["status"], at: number, id = "c2") =>
+      chat("/code/app-login", status, { ...rests, id, provider: "claude", updated_at_ms: at });
+
+    workspace().syncChats([codex("done", 10)]);
+    expect(login()?.harnesses).toEqual(["codex"]);
+    workspace().syncChats([codex("done", 10), claude("done", 20), claude("done", 5, "c3")]);
+    expect(login()?.harnesses).toEqual(["claude", "codex"]);
+
+    // The one whose agent begins a turn comes to the top, and stays there once through.
+    workspace().syncChats([codex("working", 30), claude("done", 20), claude("done", 5, "c3")]);
+    expect(login()?.harnesses).toEqual(["codex", "claude"]);
+    workspace().syncChats([codex("done", 40), claude("done", 20), claude("done", 5, "c3")]);
+    expect(login()?.harnesses).toEqual(["codex", "claude"]);
+    workspace().syncChats([codex("done", 40), claude("done", 20), claude("working", 50, "c3")]);
+    expect(login()?.harnesses).toEqual(["claude", "codex"]);
+
+    // A chat that is history has no mark.
+    workspace().syncChats([chat("/code/app-login", "idle")]);
+    expect(login()?.harnesses).toEqual([]);
+  });
+
   it("are at work while a sub-agent goes on after the turn", () => {
     const after = { still_working: true, updated_at_ms: 40 };
     workspace().syncChats([chat("/code/app-login", "done", after)]);
     expect(login()).toMatchObject({ status: "working", since: 40 });
     workspace().syncChats([chat("/code/app-login", "done", { updated_at_ms: 90, unseen: true })]);
-    expect(login()).toMatchObject({ status: "done", since: null });
+    expect(login()).toMatchObject({ status: "done", since: 90 });
   });
 
   it("say that the agent waits for a pull request's checks, after the turn too", () => {
@@ -631,7 +661,7 @@ describe("chat sessions", () => {
     expect(login()?.status).toBe("needs");
     expect(login()?.waits).toBeUndefined();
     workspace().syncChats([chat("/code/app-login", "done", { unseen: true })]);
-    expect(login()).toMatchObject({ status: "done", since: null });
+    expect(login()?.status).toBe("done");
     expect(login()?.waits).toBeUndefined();
   });
 
@@ -732,7 +762,7 @@ describe("a worktree an agent created", () => {
     expect(workspace().workspaces[0]).toMatchObject({ harness: null, status: "idle" });
 
     workspace().syncChats([chat("/code/app", "done", { ...moved, unseen: true })]);
-    expect(cart()).toMatchObject({ status: "done", since: null, opener: "codex" });
+    expect(cart()).toMatchObject({ status: "done", opener: "codex" });
   });
 
   it("is still known as that agent's once its session is gone", () => {

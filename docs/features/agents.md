@@ -2515,7 +2515,10 @@ chat history, Settings > Agent accounts and Terminal agents. `AgentLogo`
 phone alike. It is decoration (`aria-hidden`); the name is always said beside
 it. On an agent tab, and the sidebar row that mirrors it, the name beside the
 mark is not drawn: the mark and the model name the tab, and the name is there
-for a screen reader (`.sr-only`) and in the tooltip.
+for a screen reader (`.sr-only`) and in the tooltip. A workspace's row in the
+sidebar is the same: it draws one mark for each harness its agents are of,
+stacked with the one used last on top, then "working 2m", and the names are
+the stack's label and tooltip (docs/ui-shell.md, "Workspaces").
 
 Claude Code, Codex and Antigravity get their maker's own mark on the maker's
 own background. The agent is matched by its name or id (`brandOf`):

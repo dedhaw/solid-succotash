@@ -81,7 +81,10 @@ export interface WorkspaceWorktree {
   status: WorkspaceStatus;
   /** Provider id of the newest agent here that is not history (`runsOf`), or null when there is none. */
   harness: string | null;
-  /** When the agent here began the work it is on, while it works or waits; otherwise null. */
+  /**
+   * When the agent here began the work it is on, while it works or waits;
+   * when it was through, while it is done; otherwise null.
+   */
   since: number | null;
   /** Provider id of the agent that created this worktree, if one did. */
   opener: string | null;
@@ -122,6 +125,12 @@ export interface Workspace {
   worktrees: WorkspaceWorktree[];
   /** Provider id of the newest agent in it that is not history (`runsOf`), or null when there is none. */
   harness: string | null;
+  /**
+   * Provider ids of all its agents that are not history, each once: the one
+   * used last first (its agent began a turn, or was through, last). Empty
+   * or missing: none. `harness` is one of them, but not always the first.
+   */
+  harnesses?: string[];
   /** The most pressing of its worktrees' statuses: needs, then working, then done, then idle. */
   status: WorkspaceStatus;
   /** Holds the repository's main worktree: always listed, cannot be closed. */
@@ -130,7 +139,8 @@ export interface Workspace {
   pinned?: boolean;
   /**
    * When the agent here began the work it is on (ms since the epoch), while it
-   * is working or waiting for a person; otherwise null. For "working 2m".
+   * is working or waiting; when it was through, while it is done; else null:
+   * for "working 2m" and "done 5m".
    */
   since?: number | null;
   /**
@@ -802,6 +812,8 @@ let chats: ChatSession[] = [];
 let openers: SpawnedWorktree[] = [];
 /** When each chat that is working (or waiting on a person) began that turn, by chat id. */
 let chatSince: Record<string, number> = {};
+/** When each chat that is not at work was first seen so, by chat id: for "done 5m". */
+let chatRested: Record<string, number> = {};
 let statusOverrides: Record<string, WorkspaceStatus> = {};
 
 /** A workspace that has no worktree yet. Kept by this window only, never saved. */
@@ -1054,7 +1066,7 @@ function chatRun(session: ChatSession): Run {
         : (session.still_working || session.pull_step) && session.status !== "needs"
           ? "working"
           : (CHAT_STATUS[session.status] ?? "idle"),
-    since: chatSince[session.id] ?? session.updated_at_ms,
+    since: chatSince[session.id] ?? chatRested[session.id] ?? session.updated_at_ms,
     unseen: session.unseen === true,
     ...(waits ? { waits } : {}),
   };
@@ -1063,7 +1075,7 @@ function chatRun(session: ChatSession): Run {
 /** What a workspace shows of the agents in it, newest first: someone waiting beats someone working. */
 function summary(
   here: Run[],
-): Pick<Workspace, "harness" | "status" | "since" | "unseen" | "waits"> {
+): Pick<Workspace, "harness" | "harnesses" | "status" | "since" | "unseen" | "waits"> {
   const newest = here[0];
   const waiting = here.find((run) => run.status === "needs");
   const working = here.find((run) => run.status === "working");
@@ -1073,12 +1085,20 @@ function summary(
   else if (newest) status = newest.status;
   return {
     harness: (active ?? newest)?.provider ?? null,
+    harnesses: harnessesOf(here),
     status,
-    since: active ? active.since : null,
+    // Of the agent the status is of: since when it works or waits, or is done.
+    since: active ? active.since : newest && status === "done" ? newest.since : null,
     unseen: here.some((run) => run.unseen),
     // Only of the agent the status is of, and not while it waits for a person.
     ...(active?.status === "working" && active.waits ? { waits: active.waits } : {}),
   };
+}
+
+/** The providers of these agents, each once: the one used last first. */
+function harnessesOf(here: Run[]): string[] {
+  const byUse = [...here].sort((a, b) => b.since - a.since);
+  return [...new Set(byUse.map((run) => run.provider))];
 }
 
 function branchOf(worktree: RepoWorktrees["worktrees"][number]): string {
@@ -1125,6 +1145,9 @@ function workspacesOf(entry: RepoWorktrees): Workspace[] {
           path: current.path,
           worktrees,
           harness: lead.harness,
+          harnesses: harnessesOf(
+            group.worktrees.flatMap((worktree) => runsOf({ path: worktree.path }, inTabs)),
+          ),
           status: statusOverrides[group.id] ?? lead.status,
           main: worktrees.some((worktree) => worktree.main),
           since: lead.since,
@@ -1217,6 +1240,7 @@ function sameWorkspaces(a: Workspace[], b: Workspace[]): boolean {
         workspace.path === other.path &&
         sameWorktrees(workspace.worktrees, other.worktrees) &&
         workspace.harness === other.harness &&
+        (workspace.harnesses ?? []).join("\n") === (other.harnesses ?? []).join("\n") &&
         workspace.status === other.status &&
         (workspace.unseen ?? false) === (other.unseen ?? false) &&
         workspace.waits === other.waits &&
@@ -1810,6 +1834,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
     syncChats: (nextChats) => {
       const since: Record<string, number> = {};
+      const rested: Record<string, number> = {};
       for (const chat of nextChats) {
         if (
           chat.status === "working" ||
@@ -1818,10 +1843,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           chat.pending.length > 0
         ) {
           since[chat.id] = chatSince[chat.id] ?? chat.updated_at_ms;
+        } else {
+          // Kept from when it was first seen resting: `updated_at_ms` moves
+          // on for other reasons (a new title, someone looked at it).
+          rested[chat.id] = chatRested[chat.id] ?? chat.updated_at_ms;
         }
       }
       chats = nextChats;
       chatSince = since;
+      chatRested = rested;
       resolveDrafts();
       refreshWorkspaces();
     },
@@ -2813,6 +2843,7 @@ export function forgetDaemon(): void {
   chats = [];
   openers = [];
   chatSince = {};
+  chatRested = {};
   statusOverrides = {};
   drafts = [];
   became.clear();
@@ -2839,6 +2870,7 @@ export function resetWorkspace(): void {
   chats = [];
   openers = [];
   chatSince = {};
+  chatRested = {};
   statusOverrides = {};
   drafts = [];
   draftCount = 0;

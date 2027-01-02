@@ -87,43 +87,80 @@ const WAIT_WORDS: Record<NonNullable<Workspace["waits"]>, string> = {
   monitoring: "monitoring",
 };
 
-/** "2m", "1h 5m"; nothing under a minute. */
+/** "2m", "1h 5m", "3d"; nothing under a minute. */
 function elapsed(since: number, now: number): string {
   const minutes = Math.floor((now - since) / 60_000);
   if (minutes < 1) return "";
   if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24) return `${Math.floor(hours / 24)}d`;
   const rest = minutes % 60;
-  return rest ? `${Math.floor(minutes / 60)}h ${rest}m` : `${Math.floor(minutes / 60)}h`;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
 
-/** The line under a branch name: "Claude Code · working 2m". */
-export function subtitle(workspace: Workspace, harness: string | null, now: number): string {
+/**
+ * The line under a branch name: what its agents do, and for how long:
+ * "working 2m", "done 5m". Whose agents they are is drawn before it
+ * (`AgentMarks`), not said here.
+ */
+export function subtitle(workspace: Workspace, now: number): string {
   if (workspace.main && workspace.status === "idle") return "your checkout";
   // A draft nobody has asked an agent in: there is nothing of it but the row.
-  if (workspace.draft && harness === null) return "no worktree yet";
+  if (workspace.draft && workspace.harness === null) return "no worktree yet";
   let words = STATUS_WORDS[workspace.status];
   if (workspace.status === "working" && workspace.waits) words = WAIT_WORDS[workspace.waits];
-  if (workspace.status === "working" && typeof workspace.since === "number") {
+  if (workspace.status !== "idle" && typeof workspace.since === "number") {
     const time = elapsed(workspace.since, now);
     if (time) words = `${words} ${time}`;
   }
-  return harness ? `${harness} · ${words}` : words;
+  return words;
 }
 
-/** `subtitle`, with the agent's mark before it where it names the agent. */
+/** How many marks a row draws: the rest are named in its label only. */
+const MARKS_SHOWN = 3;
+
+/** The provider ids of a workspace's agents, the one used last first. */
+export function agentsIn(workspace: Workspace): string[] {
+  if (workspace.harnesses?.length) return workspace.harnesses;
+  return workspace.harness ? [workspace.harness] : [];
+}
+
+/**
+ * The marks of a workspace's agents, one for each harness: a stack, with the
+ * one used last on top. Their names are its label, since the line after it
+ * no longer says them.
+ */
+function AgentMarks({ ids, names }: { ids: string[]; names: Record<string, string> }) {
+  if (ids.length === 0) return null;
+  const named = ids.map((id) => names[id] ?? id);
+  const label = named.join(", ");
+  return (
+    <span className="sb-agents" role="img" aria-label={label} title={label}>
+      {named.slice(0, MARKS_SHOWN).map((name, index) => (
+        <span key={ids[index]} className="sb-agent-mark" style={{ zIndex: MARKS_SHOWN - index }}>
+          <AgentLogo name={name} size={14} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** `subtitle`, with the marks of the workspace's agents before it. */
 function Subtitle({
   workspace,
-  harness,
+  names,
   now,
 }: {
   workspace: Workspace;
-  harness: string | null;
+  names: Record<string, string>;
   now: number;
 }) {
-  const line = subtitle(workspace, harness, now);
+  const line = subtitle(workspace, now);
+  // "your checkout" and "no worktree yet" are not about an agent.
+  const agents = line === STATUS_WORDS.idle || workspace.status !== "idle";
   return (
     <>
-      {harness && line.startsWith(harness) ? <AgentLogo name={harness} size={14} /> : null}
+      {agents ? <AgentMarks ids={agentsIn(workspace)} names={names} /> : null}
       <span className="sb-sub">{line}</span>
     </>
   );
@@ -190,7 +227,7 @@ function WorkspaceRow({
   row,
   index,
   at,
-  harness,
+  names,
   opener,
   now,
   reveal,
@@ -200,7 +237,8 @@ function WorkspaceRow({
   /** Place among the workspaces, for the Mod+n hint. */
   index: number;
   at: number;
-  harness: string | null;
+  /** The names of the providers, by id. */
+  names: Record<string, string>;
   /** Name of the agent that created this worktree, if one did. */
   opener: string | null;
   now: number;
@@ -325,7 +363,7 @@ function WorkspaceRow({
                 }}
               />
               <span className="sb-subline">
-                <Subtitle workspace={workspace} harness={harness} now={now} />
+                <Subtitle workspace={workspace} names={names} now={now} />
               </span>
             </span>
           </div>
@@ -363,7 +401,7 @@ function WorkspaceRow({
               <span className="sb-branch">{workspace.name}</span>
               {opener ? <span className="sr-only">, opened by {opener}</span> : null}
               <span className="sb-subline">
-                <Subtitle workspace={workspace} harness={harness} now={now} />
+                <Subtitle workspace={workspace} names={names} now={now} />
                 {/* With several worktrees each draws its own, under the row. */}
                 {pull && !nested ? <PullBadge pull={pull} /> : null}
               </span>
@@ -486,14 +524,15 @@ function DraftRow({
   row,
   index,
   at,
-  harness,
+  names,
   now,
   rowRef,
 }: {
   row: Presence<Workspace>;
   index: number;
   at: number;
-  harness: string | null;
+  /** The names of the providers, by id. */
+  names: Record<string, string>;
   now: number;
   rowRef: (element: HTMLLIElement | null) => void;
 }) {
@@ -601,7 +640,7 @@ function DraftRow({
               <span className="sb-sub">Creating the worktree…</span>
             ) : (
               <span className="sb-subline">
-                <Subtitle workspace={workspace} harness={harness} now={now} />
+                <Subtitle workspace={workspace} names={names} now={now} />
               </span>
             )}
           </span>
@@ -676,7 +715,7 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
     rows.some((row) => row.item.harness !== null || (row.item.opener ?? null) !== null),
   );
   const now = useNow(
-    rows.some((row) => row.item.status === "working" && typeof row.item.since === "number"),
+    rows.some((row) => row.item.status !== "idle" && typeof row.item.since === "number"),
   );
 
   const highlight = useRef<HTMLLIElement>(null);
@@ -849,7 +888,7 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
                 row={row}
                 index={index}
                 at={1 + position}
-                harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
+                names={names}
                 now={now}
                 rowRef={rowRef}
               />
@@ -861,7 +900,7 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
               row={row}
               index={index}
               at={1 + position}
-              harness={workspace.harness ? (names[workspace.harness] ?? workspace.harness) : null}
+              names={names}
               opener={workspace.opener ? (names[workspace.opener] ?? workspace.opener) : null}
               now={now}
               reveal={reveal}
