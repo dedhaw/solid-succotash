@@ -27,7 +27,7 @@ export class Phone {
   /** Makes a repository the daemon knows, and opens it. */
   async openRepo(): Promise<Repo> {
     const repo = this.daemon.makeRepo();
-    await this.daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
+    await this.daemon.openOnComputer(repo.path);
     await this.page.goto("/");
     await this.page.getByRole("button", { name: repo.name }).first().tap();
     return repo;

@@ -15,13 +15,12 @@ test("lists what a phone has, and closes", async ({ phone }) => {
   const { page } = phone;
   await phone.openRepo();
   await open(page, "Machines");
-  // No windows, no keys to press, no Option key.
+  // No windows, no keys to press, no Option key, and no repositories to add or remove.
   await expect(sections(page)).toHaveText([
     "Machines",
     "Agent accounts",
     "Terminal agents",
     "Chats",
-    "Worktrees",
     "Notifications",
     "Local models",
     "Relay",
@@ -90,63 +89,6 @@ test("Notifications: switches are kept, and a test arrives", async ({ phone }) =
   ).toBeVisible();
   await settings(page).getByRole("button", { name: "Clear", exact: true }).tap();
   await expect(settings(page).getByText("Nothing yet.")).toBeVisible();
-});
-
-test("Worktrees: a repository is added, and a bad path is explained on screen", async ({
-  phone,
-}) => {
-  const { page, daemon } = phone;
-  await phone.openRepo();
-  // More of them than fit on the screen.
-  for (let count = 0; count < 5; count++) {
-    const { path } = daemon.makeRepo();
-    await daemon.api("/api/worktrees/repos", { method: "POST", body: { path } });
-  }
-  const added = daemon.makeRepo();
-  await open(page, "Worktrees");
-  const field = settings(page).getByRole("textbox", { name: "Repository path" });
-  const add = settings(page).getByRole("button", { name: "Add", exact: true });
-  await field.fill("/no/such/folder");
-  await add.tap();
-  const problem = settings(page).getByRole("alert");
-  await expect(problem).toBeInViewport({ ratio: 1 });
-  await field.fill(added.path);
-  await add.tap();
-  await expect(problem).toBeHidden();
-  await expect(settings(page).getByText(added.name, { exact: true })).toBeVisible();
-});
-
-test("Worktrees: one is made and removed again", async ({ phone }) => {
-  const { page } = phone;
-  const repo = await phone.openRepo();
-  await open(page, "Worktrees");
-  await settings(page)
-    .getByRole("button", { name: `New worktree in ${repo.name}` })
-    .tap();
-  await settings(page)
-    .getByLabel("Branch", { exact: true })
-    .fill("feat/a-rather-long-branch-name-for-a-phone");
-  await settings(page).getByRole("button", { name: "Create" }).tap();
-  const remove = settings(page).getByRole("button", { name: /^Remove .*a-rather-long-branch/ });
-  // There without a mouse over the row.
-  await expect(remove).toHaveCSS("opacity", "1");
-  await remove.tap();
-  // The question is inside its frame, not across it.
-  const question = settings(page).getByRole("group", { name: /^Remove/ });
-  const text = await question.locator("legend").evaluate((legend) => {
-    const range = document.createRange();
-    range.selectNodeContents(legend);
-    return range.getBoundingClientRect().top;
-  });
-  const button = await question.getByRole("button").first().boundingBox();
-  const frame = await question.boundingBox();
-  expect(text).toBeGreaterThan((frame?.y ?? 0) + 4);
-  expect(button?.y).toBeGreaterThan(text);
-  await settings(page)
-    .getByRole("group")
-    .getByRole("button", { name: /^Remove/ })
-    .tap();
-  await expect(remove).toBeHidden();
 });
 
 test("Local models: a server is added and removed", async ({ phone }) => {

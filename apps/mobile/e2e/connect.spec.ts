@@ -75,7 +75,7 @@ async function openSettings(page: Page, section: "Machines" | "Connection") {
 
 async function addRepo(daemon: Daemon, kind?: string) {
   const repo = daemon.makeRepo(kind);
-  await daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
+  await daemon.openOnComputer(repo.path);
   return repo;
 }
 

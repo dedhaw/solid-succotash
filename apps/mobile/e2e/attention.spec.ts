@@ -9,7 +9,7 @@ const row = (page: Page, title: string) =>
 /** A second repository the daemon knows, next to the one that is open. */
 async function another(phone: Phone) {
   const repo = phone.daemon.makeRepo();
-  await phone.daemon.api("/api/worktrees/repos", { method: "POST", body: { path: repo.path } });
+  await phone.daemon.openOnComputer(repo.path);
   return repo;
 }
 
