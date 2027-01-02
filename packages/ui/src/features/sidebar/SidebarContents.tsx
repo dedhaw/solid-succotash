@@ -603,6 +603,22 @@ export function scrollHints(list: {
   };
 }
 
+/**
+ * Where a list's rows end, from its top: the height it needs to show them all.
+ *
+ * Not its `scrollHeight`. That also counts what is only drawn further down: a
+ * row on its way in is drawn 8px lower for a moment (`sb-item` in the shell's
+ * sidebar.css), and the highlight slides. Measured then, a list whose rows
+ * all fit said that it had more, and nothing measured again when the row had
+ * arrived: the fade stayed over the last row's second line.
+ */
+export function rowsEnd(list: HTMLElement): number {
+  const last = list.lastElementChild;
+  if (!(last instanceof HTMLElement) || last.classList.contains("sb-hl")) return 0;
+  const gap = Number.parseFloat(getComputedStyle(last).marginBottom);
+  return last.offsetTop + last.offsetHeight + (Number.isFinite(gap) ? gap : 0);
+}
+
 /** The Workspaces list, with the highlight that slides to the selected row. */
 function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
   const workspaceId = useWorkspace((state) => state.workspaceId);
@@ -624,7 +640,13 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
     if (!bar) return;
     const row = selected.current === null ? undefined : elements.current.get(selected.current);
     bar.classList.toggle("sb-on", row !== undefined);
-    if (!row) return;
+    if (!row) {
+      // Not left where the last selected row was: past the rows that remain
+      // it would give the list something to scroll to.
+      bar.style.transform = "";
+      bar.style.height = "";
+      return;
+    }
     bar.style.transform = `translateY(${row.offsetTop}px)`;
     bar.style.height = `${row.offsetHeight}px`;
   }, []);
@@ -673,7 +695,12 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
     const list = scroller.current;
     const wrap = list?.parentElement;
     if (!list || !wrap) return;
-    const { above, below } = scrollHints(list);
+    const rows = rowsEnd(list);
+    const { above, below } = scrollHints({
+      scrollTop: list.scrollTop,
+      clientHeight: list.clientHeight,
+      scrollHeight: rows,
+    });
     wrap.toggleAttribute("data-more-above", above);
     wrap.toggleAttribute("data-more-below", below);
     const section = wrap.parentElement;
@@ -681,7 +708,7 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
     // Where the list starts, not the section's height less the list's: that
     // height follows from this number, so it would only ever grow.
     const head = wrap.offsetTop - section.offsetTop;
-    section.style.setProperty("--sb-ws-need", `${head + list.scrollHeight + 1}px`);
+    section.style.setProperty("--sb-ws-need", `${head + rows + 1}px`);
   }, []);
 
   const before = useRef<Presence<Workspace>[] | null>(null);

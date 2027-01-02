@@ -22,7 +22,7 @@ import type { PullRequest, RepoPulls, RepoWorktrees, Worktree } from "../worktre
 import { closeFeedback, useFeedback } from "../worktrees/feedback";
 import { resetPulls } from "../worktrees/pulls";
 import { ROW_MS } from "./rows";
-import { SidebarContents, scrollHints, subtitle } from "./SidebarContents";
+import { rowsEnd, SidebarContents, scrollHints, subtitle } from "./SidebarContents";
 
 vi.mock("../../lib/native", async (original) => ({
   ...(await original<typeof import("../../lib/native")>()),
@@ -596,8 +596,12 @@ describe("More workspaces than the list shows", () => {
     expect(wrap).not.toHaveAttribute("data-more-below");
     expect(wrap).not.toHaveAttribute("data-more-above");
 
+    // Where the last row ends is how tall the rows are together.
+    const last = list.lastElementChild as HTMLElement;
+    const rowsAre = (value: number) =>
+      Object.defineProperty(last, "offsetHeight", { configurable: true, value });
     Object.defineProperty(list, "clientHeight", { configurable: true, value: 300 });
-    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 900 });
+    rowsAre(900);
     fireEvent.scroll(list, { target: { scrollTop: 0 } });
     expect(wrap).toHaveAttribute("data-more-below");
     expect(wrap).not.toHaveAttribute("data-more-above");
@@ -607,14 +611,66 @@ describe("More workspaces than the list shows", () => {
     // The section's own height has no say in it: it is set from this number,
     // so counting it would leave a gap that grows and never closes.
     Object.defineProperty(section, "offsetHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 400 });
+    rowsAre(400);
     fireEvent.scroll(list);
     expect(section.style.getPropertyValue("--sb-ws-need")).toBe("401px");
-    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 900 });
+    rowsAre(900);
 
     fireEvent.scroll(list, { target: { scrollTop: 600 } });
     expect(wrap).toHaveAttribute("data-more-above");
     expect(wrap).not.toHaveAttribute("data-more-below");
+  });
+
+  it("counts rows by where they are laid out: the gap under the last one too", () => {
+    const list = document.createElement("ul");
+    list.innerHTML = '<li class="sb-hl"></li>';
+    // No rows: the highlight is not one.
+    expect(rowsEnd(list)).toBe(0);
+    const row = list.appendChild(document.createElement("li"));
+    Object.defineProperty(row, "offsetTop", { value: 51 });
+    Object.defineProperty(row, "offsetHeight", { value: 48 });
+    expect(rowsEnd(list)).toBe(99);
+    row.style.marginBottom = "3px";
+    document.body.append(list);
+    expect(rowsEnd(list)).toBe(102);
+    list.remove();
+  });
+
+  it("does not say there is more while a row that fits is only drawn lower", () => {
+    // The row of the only workspace, with its second line, as the tray opens:
+    // it rises into place from 8px lower, and the list's scrollHeight counts
+    // where it is drawn. Nothing measures again once it is there, so a "more
+    // below" set now would stay: a fade and a chevron over the second line.
+    open();
+    render(<SidebarContents />);
+    const list = document.querySelector(".sb-ws-list") as HTMLElement;
+    const wrap = list.parentElement as HTMLElement;
+    const last = list.lastElementChild as HTMLElement;
+    Object.defineProperty(last, "offsetHeight", { configurable: true, value: 51 });
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 54 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 59 });
+    fireEvent.scroll(list, { target: { scrollTop: 0 } });
+    expect(wrap).not.toHaveAttribute("data-more-below");
+    const section = screen.getByRole("region", { name: "Workspaces" });
+    expect(section.style.getPropertyValue("--sb-ws-need")).toBe("52px");
+  });
+
+  it("the highlight is not left past the rows when no workspace is selected", () => {
+    open();
+    render(<SidebarContents />);
+    const bar = document.querySelector(".sb-hl") as HTMLElement;
+    const selected = document.querySelector(".sb-ws:has([aria-current])") as HTMLElement;
+    Object.defineProperty(selected, "offsetTop", { configurable: true, value: 51 });
+    Object.defineProperty(selected, "offsetHeight", { configurable: true, value: 48 });
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(bar.style.transform).toBe("translateY(51px)");
+    expect(bar.style.height).toBe("48px");
+
+    // Where it was would be something for the list to scroll to.
+    act(() => useWorkspace.setState({ workspaceId: null }));
+    expect(bar).not.toHaveClass("sb-on");
+    expect(bar.style.transform).toBe("");
+    expect(bar.style.height).toBe("");
   });
 
   it("the lists below it are marked empty until they hold a tab", () => {
