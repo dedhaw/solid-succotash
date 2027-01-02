@@ -39,12 +39,14 @@ interface Drag {
   item: HTMLElement | null;
   line: HTMLElement | null;
   offX: number;
-  offY: number;
   drop: RowDrop | null;
   uneat: () => void;
 }
 
 let dnd: Drag | null = null;
+
+/** How far under the pointer the copy of the row is carried. */
+const GHOST_BELOW = 10;
 
 /** True while a sidebar row is being dragged. */
 export function rowDragActive(): boolean {
@@ -128,7 +130,7 @@ function scrollNear(y: number) {
   else if (y > box.bottom - 22) list.scrollTop += 10;
 }
 
-function begin(handle: HTMLElement, source: DragSource, x0: number, y0: number): Drag {
+function begin(handle: HTMLElement, source: DragSource, x0: number): Drag {
   const box = handle.getBoundingClientRect();
   const inner = handle.cloneNode(true) as HTMLElement;
   for (const id of inner.querySelectorAll("[id]")) id.removeAttribute("id");
@@ -161,7 +163,6 @@ function begin(handle: HTMLElement, source: DragSource, x0: number, y0: number):
     item,
     line: null,
     offX: x0 - box.left,
-    offY: y0 - box.top,
     drop: null,
     uneat: () => setTimeout(() => window.removeEventListener("click", eat, true), 0),
   };
@@ -169,7 +170,8 @@ function begin(handle: HTMLElement, source: DragSource, x0: number, y0: number):
 
 function move(drag: Drag, event: PointerEvent) {
   const x = event.clientX - drag.offX;
-  const y = event.clientY - drag.offY;
+  // Under the pointer, not over it: the line between rows and the row lit for the drop stay in sight.
+  const y = event.clientY + GHOST_BELOW;
   drag.ghost.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
   scrollNear(event.clientY);
   show(drag, targetAt(drag, event.clientX, event.clientY));
@@ -229,7 +231,7 @@ export function armRowDrag(event: PointerEvent, handle: HTMLElement, source: Dra
         stop();
         return;
       }
-      dnd = begin(handle, source, x0, y0);
+      dnd = begin(handle, source, x0);
     }
     move(dnd, at);
   };

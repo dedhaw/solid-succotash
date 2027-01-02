@@ -691,6 +691,13 @@
   color: var(--text-faint);
 }
 
+html.sb-dragging,
+html.sb-dragging * {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* Dragging (drag.ts, and a tab from a strip: app/shell/tabDrag.ts). The row
    that would take the drop is lit; between rows a line says where a
    workspace would stand. */
@@ -700,8 +707,18 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-.sb-item[data-dragging] {
+/* What is inside the item, not the item: its own opacity is the tray's rise. */
+.sb-item[data-dragging] > * {
   opacity: 0.4;
+}
+
+.sb-item[data-dragging] .sb-acts {
+  visibility: hidden;
+}
+
+/* Nothing under the pointer is hovered while a row is carried over it. */
+html.sb-dragging .sb-box {
+  pointer-events: none;
 }
 
 .sb-ins {
@@ -737,13 +754,6 @@
 /* The copy is the row as drawn, without its hint. */
 .sb-ghost .sb-hint {
   display: none;
-}
-
-html.sb-dragging,
-html.sb-dragging * {
-  cursor: grabbing;
-  user-select: none;
-  -webkit-user-select: none;
 }
 
 /* The worktrees of a workspace that holds several, under its row: indented
