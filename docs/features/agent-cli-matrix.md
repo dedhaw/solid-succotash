@@ -31,7 +31,7 @@ written; works with that pull request. **no**: broken or missing in the app.
 | Asks, deny | yes | yes [^auto] | yes | yes | yes |
 | Interrupt a turn | yes | yes | yes [^bg] | yes | yes |
 | Stop leaves nothing running | yes | yes | fixed by #227 and #251 [^server] | fixed by #251 | yes |
-| Message during a turn | daemon refuses it (400); the app's queue was not tested | yes | yes | yes | yes |
+| Message during a turn | on 1 January 2027, 2.1.352: with a queue id the CLI holds it and reads it after the tool call that runs; without one the daemon refuses it (400) | yes | yes | yes | yes |
 | Slash commands | yes | yes | yes | yes | yes |
 | `/monitor-pr` | the CLI lists the skill the app installs [^monitor]; a run was not tested | not tested | not tested | not tested | not tested |
 | Reads an image | yes | yes | yes | attached; the free model used takes none | yes |
