@@ -1,13 +1,23 @@
 /**
  * What the daemon is busy with, on a phone with no repository open: the
  * agents that wait for an answer (the bell's own rows), the ones at work, the
- * ones that are done, and the repositories the daemon knows. Each agent leads
- * to its chat, or to its terminal, and opens its repository on the way.
+ * ones that are done, and the repositories. Each agent leads
+ * to its chat, or to its terminal, and shows its repository on the way.
+ * A phone lists what is open on the computer and opens nothing itself
+ * (app/workspace/openRepos.ts).
  *
  * Reads what the bell keeps current anyway (features/attention).
  */
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
-import { homeOf, isWorkspace, type RepoRef, useWorkspace } from "../../app/workspace/store";
+import { useListedRepos, useOpenOnComputer } from "../../app/workspace/openRepos";
+import {
+  describeWorktree,
+  homeOf,
+  isWorkspace,
+  type RepoRef,
+  useWorkspace,
+} from "../../app/workspace/store";
+import { useHandheld } from "../../lib/touch";
 import { AgentLogo } from "../agents/AgentLogo";
 import type { ChatSession } from "../agents/chat";
 import { chatTitle } from "../agents/history";
@@ -15,6 +25,8 @@ import { chatAlive } from "../agents/housekeeping";
 import { type Session, sessionState } from "../agents/types";
 import { AttentionRows, goToAgent, placeOf } from "../attention/AttentionList";
 import { ago, attentionItems, harnessName, useAttention } from "../attention/store";
+import { Machines, useMachineName } from "../mobile/Machines";
+import { Logo } from "./Logo";
 import "../attention/attention.css";
 
 /** How many finished agents show before "Show more". */
@@ -122,7 +134,7 @@ function Agent({ agent, now }: { agent: RunningAgent; now: number }) {
   );
 }
 
-/** `children` (the welcome screen as elsewhere) while there is nothing to list. */
+/** `children` (the welcome screen as elsewhere) while there is nothing to list; a phone says so. */
 export function Running({
   shown,
   onOpen,
@@ -136,7 +148,11 @@ export function Running({
 }) {
   const chats = useAttention((state) => state.chats);
   const sessions = useAttention((state) => state.sessions);
-  const repos = useWorkspace((state) => state.repos);
+  const handheld = useHandheld();
+  const machine = useMachineName();
+  const known = useWorkspace((state) => state.repos);
+  const repos = useListedRepos();
+  const heard = useOpenOnComputer((state) => state.paths !== undefined);
   const openRepo = useWorkspace((state) => state.openRepo);
   const [all, setAll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -149,17 +165,22 @@ export function Running({
   }, [shown]);
 
   const waiting = useMemo(() => attentionItems(chats, sessions), [chats, sessions]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `isWorkspace` reads what came with `repos`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `isWorkspace` reads what came with `known`
   const agents = useMemo(
     // One in a folder that is no workspace has nowhere to be shown.
-    () => runningAgents(chats, sessions).filter((agent) => isWorkspace(agent.home)),
-    [chats, sessions, repos],
+    () =>
+      runningAgents(chats, sessions).filter(
+        (agent) =>
+          isWorkspace(agent.home) &&
+          repos.some((repo) => repo.path === describeWorktree(agent.home)?.repo.path),
+      ),
+    [chats, sessions, repos, known],
   );
   const working = agents.filter((agent) => agent.status === "working");
   const finished = agents.filter((agent) => agent.status !== "working");
   const more = all ? 0 : finished.length - FINISHED_SHOWN;
 
-  if (waiting.length + agents.length + repos.length === 0) return children;
+  if (!handheld && waiting.length + agents.length + repos.length === 0) return children;
   return (
     <section className="wl-running" aria-label="Welcome">
       {waiting.length > 0 ? (
@@ -187,13 +208,26 @@ export function Running({
         </Section>
       ) : null}
       {repos.length > 0 ? (
-        <Section title="Repositories">
+        <Section title={handheld ? `Open on ${machine}` : "Repositories"}>
           <Repositories repos={repos} onPick={openRepo} />
         </Section>
       ) : null}
-      <button type="button" className="wl-more" onClick={onOpen}>
-        Open a repository
-      </button>
+      {handheld && heard && repos.length === 0 ? (
+        <div className="wl-nothing">
+          <h2 className="wl-nothing-title">Nothing is open on {machine}</h2>
+          <p className="wl-hint">
+            Open a repository in Workspace on that computer, and it appears here.
+          </p>
+          <Logo />
+        </div>
+      ) : null}
+      {handheld ? (
+        <Machines />
+      ) : (
+        <button type="button" className="wl-more" onClick={onOpen}>
+          Open a repository
+        </button>
+      )}
     </section>
   );
 }

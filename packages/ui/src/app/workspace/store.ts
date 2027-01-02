@@ -221,6 +221,11 @@ export interface WorkspaceState extends PaneState {
    * it, in its last workspace. The welcome screen only when none is left open.
    */
   closeRepo: () => void;
+  /**
+   * Back to the start screen with the repository still open: how a phone
+   * leaves one. It shows again in the workspace it was left in.
+   */
+  leaveRepo: () => void;
   selectWorkspace: (workspaceId: string) => void;
   /**
    * Makes one of a workspace's worktrees its current one: where its new tabs
@@ -1526,6 +1531,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
       showNextOpen(repo?.provisional ? workspaceId : null);
     },
+    leaveRepo: () => {
+      useShell.getState().showWelcome();
+      followWorktree(null);
+    },
     selectWorkspace: (workspaceId) => {
       const workspace = get().workspaces.find((candidate) => candidate.id === workspaceId);
       if (!workspace) return;
@@ -1943,6 +1952,19 @@ function dropOpen(gone: (candidate: OpenRepo) => boolean): void {
   const set = openSet();
   const next = set.filter((candidate) => !gone(candidate));
   if (next.length !== set.length) setOpen(next);
+}
+
+/** The paths of the repositories open in this window, on the daemon it talks to now. */
+export const openRepoPaths = (): string[] => openSet().map((candidate) => candidate.path);
+
+/** A phone forgets where it was in repositories that are no longer open on the computer. */
+export function keepOpen(paths: readonly string[]): void {
+  const shown = useWorkspace.getState().repo?.path;
+  dropOpen(
+    (candidate) =>
+      !(shown !== undefined && samePath(candidate.path, shown)) &&
+      !paths.some((path) => samePath(path, candidate.path)),
+  );
 }
 
 /** Drops what the daemon's list no longer holds: repositories, and workspaces to go back to. */

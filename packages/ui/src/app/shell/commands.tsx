@@ -4,6 +4,7 @@ import { isOffered } from "../../features/offered";
 import { useFeaturesIn } from "../../features/registry";
 import { tabKinds } from "../../features/tabKinds";
 import { canPickFolder } from "../../lib/native";
+import { useHandheld } from "../../lib/touch";
 import { COMMANDS_PREFIX, type Command, isMac, useCommandStore, useCommands } from "../commands";
 import { useShell } from "../store";
 import {
@@ -13,6 +14,7 @@ import {
   LAYOUT_LABELS,
   type TabKind,
 } from "../workspace/model";
+import { useListedRepos } from "../workspace/openRepos";
 import { selectCanReopen, selectSolo, useWorkspace } from "../workspace/store";
 import { askForRepository } from "../workspace/sync";
 import { startRename } from "./rename";
@@ -44,7 +46,8 @@ export function ShellCommands() {
   const narrow = useNarrow();
   const settings = useFeaturesIn("settings");
   const repo = useWorkspace((state) => state.repo);
-  const repos = useWorkspace((state) => state.repos);
+  const handheld = useHandheld();
+  const listed = useListedRepos();
   const workspaces = useWorkspace((state) => state.workspaces);
   const workspaceId = useWorkspace((state) => state.workspaceId);
   const layout = useWorkspace((state) => state.layout);
@@ -97,13 +100,14 @@ export function ShellCommands() {
       shortcut: "Mod+O",
       over: ["settings"],
       keywords: ["add", "repo", "folder", "project", "switch"],
+      enabled: !handheld,
       run: () => {
         // The path is typed on the welcome screen or in the switcher's menu: behind Settings.
         if (!canPickFolder()) useShell.getState().closeSettings();
         return askForRepository();
       },
     },
-    ...repos
+    ...listed
       .filter((candidate) => candidate.id !== repo?.id)
       .map(
         (candidate): Command => ({
@@ -116,12 +120,13 @@ export function ShellCommands() {
       ),
     {
       id: "shell.welcome",
-      title: "Close the repository",
+      title: handheld ? "All repositories" : "Close the repository",
       group: "Workspace",
       // Goes to the open repository used before it; the welcome screen when none is left.
       keywords: ["home", "start", "welcome", "close worktree", "switch"],
       enabled: repo !== null,
-      run: () => useWorkspace.getState().closeRepo(),
+      run: () =>
+        handheld ? useWorkspace.getState().leaveRepo() : useWorkspace.getState().closeRepo(),
     },
     {
       id: "shell.sidebar",

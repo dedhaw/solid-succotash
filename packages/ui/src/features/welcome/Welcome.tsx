@@ -5,7 +5,7 @@
  * dialog where there is one (`askForRepository`); elsewhere it turns the
  * prompt into a path field, with the repositories the daemon already knows
  * under it. On a narrow screen what is running comes first (Running.tsx), and
- * the prompt says what a path is asked for.
+ * the prompt says what a path is asked for. A phone has no prompt.
  *
  * The welcome pull request owns this folder.
  */
@@ -19,7 +19,7 @@ import { Repositories, Running } from "./Running";
 import "./welcome.css";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
-import { focusForTyping, useTouchOnly } from "../../lib/touch";
+import { focusForTyping, useHandheld, useTouchOnly } from "../../lib/touch";
 
 /** "⌘O" as separate keys; "Ctrl+O" elsewhere. */
 function keys(): string[] {
@@ -34,6 +34,7 @@ export function Welcome() {
   const dismissed = useShell((state) => state.welcomeDismissed);
   const narrow = useNarrow();
   const touch = useTouchOnly();
+  const handheld = useHandheld();
   const asking = useRepoPrompt((state) => state.open);
   const setAsking = useRepoPrompt((state) => state.setOpen);
   const [path, setPath] = useState("");
@@ -64,7 +65,7 @@ export function Welcome() {
     }
   };
 
-  if (!asking) {
+  if (!asking || handheld) {
     const opener = (
       <section className="wl-welcome" aria-label="Welcome">
         <button
@@ -95,7 +96,7 @@ export function Welcome() {
         </div>
       </section>
     );
-    if (!narrow) return opener;
+    if (!narrow && !handheld) return opener;
     return (
       <Running shown={!hasRepo && !dismissed} onOpen={() => void askForRepository()}>
         {opener}

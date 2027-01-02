@@ -26,8 +26,8 @@ export function isNarrow(): boolean {
 
 export function subscribeNarrow(onChange: () => void): () => void {
   const query = media();
-  query?.addEventListener("change", onChange);
-  return () => query?.removeEventListener("change", onChange);
+  query?.addEventListener?.("change", onChange);
+  return () => query?.removeEventListener?.("change", onChange);
 }
 
 /** True when the shell is in its one-column (phone) layout. */

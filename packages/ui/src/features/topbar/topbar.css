@@ -317,6 +317,24 @@
   position: relative;
 }
 
+.tb-review {
+  position: relative;
+}
+
+.tb-review-count {
+  position: absolute;
+  right: 4px;
+  bottom: 5px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  color: var(--text);
+  font: 600 10px / 14px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .tb-badge {
   position: absolute;
   top: -3px;

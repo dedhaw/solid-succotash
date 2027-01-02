@@ -226,6 +226,25 @@ export function listWorktrees(options: { dirty?: false } = {}): Promise<RepoWork
   return api<RepoWorktrees[]>("/api/worktrees", { query: { dirty: options.dirty } });
 }
 
+/** The daemon's `OpenRepos`. */
+export interface OpenRepos {
+  /** The one opened last first. Null: no app on a computer has ever said. */
+  paths: string[] | null;
+}
+
+/** The repositories open in Workspace on the daemon's computer. */
+export function fetchOpenRepos(): Promise<OpenRepos> {
+  return api<OpenRepos>("/api/worktrees/open");
+}
+
+/** Says what this window opened and closed (app/workspace/openRepos.ts). */
+export function changeOpenRepos(change: {
+  opened: string[];
+  closed: string[];
+}): Promise<OpenRepos> {
+  return api<OpenRepos>("/api/worktrees/open", { method: "PATCH", body: change });
+}
+
 /**
  * The pull requests of the worktrees' branches, per repository. `fresh` asks
  * the daemon to ask GitHub now instead of answering from what it remembers.

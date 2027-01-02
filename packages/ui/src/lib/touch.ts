@@ -2,6 +2,7 @@
  * Phones and tablets: a finger, and a keyboard that takes up the screen.
  */
 import { useSyncExternalStore } from "react";
+import { isTauri } from "./daemon";
 
 /** Must match the "touch" media query in `app/mobile.css`. */
 export const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
@@ -20,6 +21,20 @@ function subscribeTouch(onChange: () => void): () => void {
 /** `isTouchOnly`, kept current while drawing: a tablet can be given a mouse. */
 export function useTouchOnly(): boolean {
   return useSyncExternalStore(subscribeTouch, isTouchOnly, () => false);
+}
+
+/**
+ * True on a phone or tablet, also one with a mouse. It is a remote for a
+ * computer: it lists the repositories open there and opens none itself. Not
+ * about width: a narrow window on a computer is not one.
+ */
+export function isHandheld(): boolean {
+  return isTouchOnly() || (isTauri() && navigator.maxTouchPoints > 0);
+}
+
+/** `isHandheld`, kept current while drawing. */
+export function useHandheld(): boolean {
+  return useSyncExternalStore(subscribeTouch, isHandheld, () => false);
 }
 
 /**
@@ -44,6 +59,9 @@ export const notOnTouch = {
     return () => query?.removeEventListener?.("change", changed);
   },
 };
+
+/** For `FeatureDef.available`: a section of Settings for what only a computer does. */
+export const notOnHandheld = { get: () => !isHandheld(), subscribe: subscribeTouch };
 
 /**
  * The same for the filter of a list that has just opened. On a touch screen the

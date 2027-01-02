@@ -34,6 +34,7 @@ import {
   type FileChange,
   splitPath,
 } from "../environment/changes";
+import { useOffered } from "../offered";
 import type { TabViewProps } from "../tabs";
 import { DiffTable } from "./DiffTable";
 import { NoteBox, NotesBar } from "./NoteBox";
@@ -266,7 +267,8 @@ const Section = memo(function Section({
     );
   }
 
-  const canOpen = file.status !== "deleted" && !isNested(file);
+  const editor = useOffered("editor");
+  const canOpen = editor && file.status !== "deleted" && !isNested(file);
   return (
     <section
       className="rv-file"
