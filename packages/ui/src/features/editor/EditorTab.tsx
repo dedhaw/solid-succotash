@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { CodeIcon } from "../../app/icons/ws";
+import { CodeIcon, PlayIcon } from "../../app/icons/ws";
 import { confirm } from "../../app/overlays";
 import { everyTab, findTabAnywhere, showTab, useWorkspace } from "../../app/workspace/store";
 import { LanguageServerChip, useLanguageServer } from "../lsp";
@@ -19,6 +19,7 @@ import { isMarkdown, MarkdownEditor } from "./markdown/MarkdownEditor";
 import { type LineMark, marksFromDiff } from "./marks";
 import { fileRef, parseFileRef, parseReviewRef } from "./open";
 import { ReviewTabLabel, ReviewView } from "./ReviewView";
+import { canRun, runFile } from "./run";
 import { type Tab as Doc, isDirty, rootName, sameRoot, tabId, useEditor } from "./store";
 import { UntitledView } from "./UntitledView";
 import { dropUntitled, untitledText } from "./untitled";
@@ -64,6 +65,17 @@ export function saveDoc(id: string): Promise<boolean> {
     return Promise.resolve(false);
   }
   return useEditor.getState().save(id);
+}
+
+/**
+ * Runs the file of a document as it is in the editor: unsaved text is saved
+ * first, and nothing is run when that is refused.
+ */
+export async function runDoc(id: string): Promise<boolean> {
+  const doc = findDoc(id);
+  if (!doc || doc.gone || doc.status !== "ready") return false;
+  if (isDirty(doc) && !(await saveDoc(id))) return false;
+  return runFile(doc.root, doc.path);
 }
 
 /**
@@ -398,6 +410,17 @@ function FileView({
         {language ? <span className="ed-lang ws-mono">{languageLabel(language)}</span> : null}
         {doc?.status === "ready" && !doc.gone ? (
           <LanguageServerChip root={root} path={path} />
+        ) : null}
+        {doc?.status === "ready" && !doc.gone && canRun(path) ? (
+          <button
+            type="button"
+            className="ed-run"
+            aria-label={`Run ${name}`}
+            title="Run this file in a terminal"
+            onClick={() => void runDoc(id)}
+          >
+            <PlayIcon size={14} />
+          </button>
         ) : null}
         {doc && dirty && !doc.gone ? (
           // Drawn on a phone or tablet only (editor.css): it may have no Cmd or Ctrl key.

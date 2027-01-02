@@ -34,6 +34,9 @@ and a remote one.
   server, where the machine has one and the user turned it on for the
   repository: see [lsp.md](lsp.md). The header names the server beside the
   language, and counts the errors it found.
+- **Run**: a play button in the header of a file that can be run. It saves
+  the file and types the command for it into a terminal of the worktree: see
+  "Running a file" below.
 - **Markdown** (`.md`, `.markdown`) opens rendered and is edited that way,
   with a formatting bar over it: see "Markdown" below.
 - Lines that differ from the last commit carry a thin bar beside their number:
@@ -84,7 +87,7 @@ and a remote one.
 - **Find in the file** (Mod+F with the editor focused) is CodeMirror's own
   find bar, with replace, Enter / Shift+Enter for the next and previous match
   and Escape to close.
-- Commands, against the focused editor tab: Save file (Mod+S), Save as…
+- Commands, against the focused editor tab: Run file, Save file (Mod+S), Save as…
   (Mod+Shift+S, on an untitled tab), Close file (Mod+W), Next / Previous open
   file (Mod+Shift+] / [), New file, and "Open file: <path>" for every open
   one.
@@ -139,6 +142,31 @@ untitled text stay in the code editor. All of it is in `markdown/`.
   (`localStorage["editor.markdownMode"]`).
 - **Not there yet:** pictures show as their description (the daemon has no
   route for a file's bytes), and the find bar does not mark matches in tables.
+
+## Running a file
+
+The play button in the header, and the **Run file** command (`run.ts`).
+
+- **What runs** goes by the file's extension: `python3` for `.py`, `node` for
+  `.js .mjs .cjs`, `npx tsx` for `.ts .mts .cts .tsx .jsx`, `sh` / `bash` /
+  `zsh`, `ruby`, `go run`, `php`, `lua`, `perl`, `swift`, each with the whole
+  path of the file. A file of any other kind has no button.
+- **A Rust file** is run by its package: `cargo run` with the nearest
+  `Cargo.toml` at or above the file (`--manifest-path` when that is not the
+  worktree's own). A file under `src/bin`, `examples` or `tests` runs as that
+  target (`--bin`, `--example`, `cargo test --test`). With no `Cargo.toml`
+  above it, a message says so.
+- **Unsaved text is saved first.** If the save is refused (the file changed on
+  disk), nothing runs.
+- **The command is typed into a shell**, in a terminal tab called Run: the
+  user's own shell, so it finds what their shell finds, the line can be read
+  and run again with the up arrow, and Ctrl+C stops it. The shell starts in
+  the worktree's root.
+- **One Run terminal per worktree** and window is used again for the next run,
+  while its shell is there. When something still runs in it, a question asks
+  before it is stopped (as Ctrl+C does) and the new command typed.
+- A press is the user's own act on a command they can read. Nothing is read
+  from the repository to decide what runs.
 
 ## The untitled tab
 
@@ -412,6 +440,11 @@ save that fails that way has the same effect. A change of daemon URL
 - `marks.ts` turns a unified diff into the gutter's change bars.
 
 ## Not built yet
+
+- Run has no list of other things to run (the scripts of a `package.json`, a
+  command of one's own), no arguments, and no shortcut. It does not know a
+  file with a `#!` line and no extension.
+- No debugger.
 
 - The review tab's diffs are plain coloured text: no syntax colours (a hunk is
   a fragment, and the highlighter wants a whole file), no side-by-side view,

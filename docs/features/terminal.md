@@ -120,6 +120,12 @@ terminal and its scrollback. Use kill for "stop", delete for "close".
   a terminal agent says it is doing" in [agents.md](agents.md)). Features read
   it with `Spawner::report`; clients get it as the session's `report`.
 
+To type into a terminal as its keyboard would, call `typeInto(id, text)`
+(`api.ts`): the editor's Run button does. It opens a socket of its own and
+waits until the terminal has shown something (a new shell its prompt, 2.5
+seconds at most), so the text is not printed once before the prompt and again
+after.
+
 ## HTTP API
 
 All under `/api/terminal`, with the daemon token like every `/api` route.
