@@ -378,7 +378,18 @@ export const verbs = {
     const furthest = Math.max(...seen.below);
     const wentBack = seen.tops.some((top, at) => at > 0 && top < (seen.tops[at - 1] ?? 0) - 1);
     const grew = (seen.heights.at(-1) ?? 0) > (seen.heights[0] ?? 0) + 1000;
-    const last = seen.below.at(-1) ?? Number.POSITIVE_INFINITY;
+    // The last words are a new row too: where the view is once it has come to rest.
+    const rest = await read<{ below: number }>(
+      ctx,
+      VIEW,
+      `(view) => {
+        const node = view.querySelector(".ag-scroll");
+        return { below: Math.round(node.scrollHeight - node.scrollTop - node.clientHeight) };
+      }`,
+      "See where the conversation comes to rest",
+      { done: "(value) => value.below <= 2", waitMs: 3_000 },
+    );
+    const last = rest?.below ?? Number.POSITIVE_INFINITY;
     return {
       followed: furthest <= 64 && last <= 2 && !wentBack && grew && !seen.offered,
       furthest,

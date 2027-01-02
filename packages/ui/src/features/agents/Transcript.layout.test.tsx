@@ -160,10 +160,11 @@ describe("the end of the transcript", () => {
     const first = scroller().scrollTop;
     expect(first).toBeGreaterThan(800);
     expect(first).toBeLessThan(1800);
-    // The agent writes on meanwhile: the glide is not cut short, and goes to the new end.
+    // The agent writes on meanwhile: the glide is not cut short. It follows
+    // what was written at once, and goes on to the new end.
     height = 2400;
     resized();
-    expect(scroller().scrollTop).toBe(first);
+    expect(scroller().scrollTop).toBe(first + 400);
     for (let frames = 0; frames < 200; frames += 1) frame();
     expect(scroller().scrollTop).toBe(2200);
 
