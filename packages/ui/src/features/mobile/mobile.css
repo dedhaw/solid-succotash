@@ -36,6 +36,8 @@
 .connect-card p {
   margin: 0 0 var(--space-3);
   color: var(--text-muted);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .connect-card .connect-vpn {
@@ -85,6 +87,8 @@
   margin: var(--space-1) 0 var(--space-3);
   color: var(--text-faint);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .connect-card .connect-error,
@@ -96,6 +100,8 @@
   color: var(--danger);
   /* It quotes the address, which may have nowhere to break. */
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .connect-scan {
@@ -247,6 +253,8 @@
   background: var(--bg-sunken);
   font-family: var(--font-mono);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .connection {
@@ -262,6 +270,8 @@
 .connection-intro {
   margin: 0 0 var(--space-4);
   color: var(--text-muted);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .connection-facts {
@@ -281,6 +291,8 @@
 
 .connection-facts dd {
   margin: 0;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .connection-status-online {

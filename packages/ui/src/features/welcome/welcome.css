@@ -275,6 +275,8 @@
   font-size: 12px;
   /* The daemon quotes the path back, and a path has no spaces to break at. */
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .wl-repos {

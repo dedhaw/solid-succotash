@@ -641,6 +641,8 @@
   color: var(--danger);
   font-size: 12px;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* Three hover actions (reveal, pull request, close) reach further over the

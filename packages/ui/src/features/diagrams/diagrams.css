@@ -49,6 +49,8 @@
   padding: 0 10px 8px;
   color: var(--danger);
   font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .dg-rows {
@@ -468,6 +470,8 @@
 .dg-banner > span {
   flex: 1 1 180px;
   min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .dg-banner-btns {
@@ -492,6 +496,8 @@
     color var(--fast) ease,
     transform var(--fast) ease,
     filter var(--fast) ease;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .dg-btn:hover {
@@ -569,6 +575,8 @@
   margin: 0;
   padding: 24px;
   color: var(--text-muted);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .dg-message strong {

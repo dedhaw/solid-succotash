@@ -91,6 +91,32 @@
   /* The whole width the view has: the messages go from edge to edge, as the
      text bar under them does. */
   padding: 22px 24px 20px;
+  /* The transcript is there to be read and copied. */
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* What is pressed in it, not read: a drag over the transcript leaves these out. */
+.ag-chat
+  :is(
+    .ag-earlier,
+    .ag-user-foot,
+    .ag-copy,
+    .ag-codeblock-bar,
+    .ag-html-bar,
+    .ag-html-btn,
+    .ag-fold,
+    .ag-toggle,
+    .ag-subhead,
+    .ag-choice,
+    .ag-btn,
+    .ag-approval-again,
+    .ag-retry,
+    .ag-thinking,
+    .ag-queue
+  ) {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .ag-msg {
@@ -1149,6 +1175,7 @@
   padding: 0 12px;
   color: var(--text-faint);
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .ag-diff-line {
@@ -1163,6 +1190,7 @@
   text-align: center;
   opacity: 0.7;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .ag-diff-add {
@@ -1187,6 +1215,8 @@
 }
 
 .ag-error {
+  user-select: text;
+  -webkit-user-select: text;
   margin-bottom: 0;
   color: var(--danger);
   font-size: 12.5px;

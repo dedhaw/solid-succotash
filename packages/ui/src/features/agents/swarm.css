@@ -25,6 +25,9 @@
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
+  /* Rows to press, also in a workflow's view, which is otherwise selectable. */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sw-head {
@@ -207,6 +210,8 @@
   margin: 0 0 4px;
   padding: 0 6px;
   font: inherit;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .wf-phase-name {
@@ -250,6 +255,8 @@
 }
 
 .wf-open {
+  user-select: none;
+  -webkit-user-select: none;
   margin: 0 0 12px 20px;
   padding: 3px 10px;
   border: 1px solid var(--border-strong);

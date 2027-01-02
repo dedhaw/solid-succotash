@@ -190,6 +190,8 @@
   color: var(--danger);
   font-size: 12px;
   animation: ws-rise var(--fast) var(--ease);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* ---------- the page ---------- */
@@ -333,6 +335,8 @@
   color: var(--text-muted);
   font: 12px var(--font-mono);
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* A pop-out window is the view alone. */

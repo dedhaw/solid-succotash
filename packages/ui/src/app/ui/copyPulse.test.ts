@@ -66,6 +66,13 @@ it("leaves out what cannot be selected, and does nothing with no selection", () 
   expect(pulse()).toBeNull();
 });
 
+it("lights up text that is selectable inside what is not, as the whole app is", () => {
+  copy(select('<div style="user-select: none"><p style="user-select: text">Hello</p></div>'));
+  expect(pulse()).not.toBeNull();
+  copy(select('<div style="user-select: none"><p><span>Label</span></p></div>'));
+  expect(pulse()).toBeNull();
+});
+
 it("lights up a terminal's own selection", () => {
   document.body.innerHTML =
     '<div class="xterm"><div class="xterm-selection"><div></div></div><textarea></textarea></div>';

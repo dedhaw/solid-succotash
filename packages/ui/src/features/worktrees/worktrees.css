@@ -20,6 +20,8 @@
   color: var(--danger);
   font-size: var(--text-s);
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .wt-repos,
@@ -241,6 +243,8 @@
   resize: none;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .wt-label {
@@ -256,6 +260,8 @@
   font-family: var(--font-mono);
   list-style: none;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .wt-text::placeholder,
@@ -323,6 +329,8 @@
 
 .wt-retry {
   margin-top: var(--space-1);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .wt-select:focus-visible,
@@ -336,6 +344,8 @@
 .wt-warning {
   color: var(--warn);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .wt-choice {

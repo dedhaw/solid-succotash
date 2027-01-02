@@ -19,6 +19,8 @@
 
 .chats-panel p {
   margin: 0;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .chats-muted {
@@ -72,6 +74,8 @@
 
 .chats-title,
 .chats-path {
+  user-select: text;
+  -webkit-user-select: text;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

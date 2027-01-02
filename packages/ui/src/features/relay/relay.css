@@ -29,6 +29,8 @@
 .relay p {
   margin: 0;
   line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .relay-muted {
@@ -90,6 +92,8 @@
 .relay-hint {
   color: var(--text-faint);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .relay-actions {
@@ -123,6 +127,8 @@
 
 .relay-error {
   color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .relay-warning {
@@ -158,6 +164,7 @@
   font-size: var(--text-s);
   overflow-wrap: anywhere;
   user-select: all;
+  -webkit-user-select: all;
 }
 
 .relay-example {
@@ -169,4 +176,6 @@
   font-size: var(--text-s);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }

@@ -142,6 +142,8 @@
 
 .tree-error {
   color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .tree-new {
@@ -269,6 +271,8 @@
 .editor-notice span {
   flex: 1;
   min-width: 200px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .editor-notice.warn {
@@ -286,6 +290,8 @@
   border-radius: var(--radius-s);
   background: var(--bg);
   font-size: var(--text-s);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .editor-button:disabled {
@@ -324,6 +330,12 @@
   margin: 0;
   padding: var(--space-5);
   color: var(--text-muted);
+}
+
+/* Why a file cannot be opened is text to copy; the empty pane's line is not. */
+.editor-message[role="alert"] {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .editor-message strong {
@@ -605,6 +617,8 @@
 .ed-banner > span {
   flex: 1 1 180px;
   min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .ed-banner-btns {
@@ -628,6 +642,8 @@
     background-color var(--fast) ease,
     color var(--fast) ease,
     transform var(--fast) ease;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .ed-btn:hover {
@@ -687,6 +703,20 @@
   scrollbar-color: var(--bg-active) transparent;
 }
 
+/* Hover docs, signatures and problems are read and copied. The editor's own
+   text is editable, so it is selectable already; this also covers it if a
+   view is ever made read-only. The completion list is a menu. */
+.code-editor .cm-content,
+.code-editor .cm-tooltip {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.code-editor .cm-tooltip-autocomplete {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* A line an agent just wrote: an accent wash that fades. */
 .ed-flash {
   animation: ed-flash 1800ms ease-out both;
@@ -713,6 +743,8 @@
   color: var(--text-faint);
   font-size: 12.5px;
   cursor: default;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .ed-note strong {
@@ -741,6 +773,8 @@
   margin: 0;
   color: var(--danger);
   font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* ---------- in the tab strip ---------- */

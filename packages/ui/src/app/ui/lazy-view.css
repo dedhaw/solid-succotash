@@ -11,6 +11,9 @@
 
 .lv-failed p {
   margin: 0;
+  /* The error's own words, to copy into a report. */
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .lv-failed strong {

@@ -94,6 +94,8 @@
   color: var(--text-muted);
   font: var(--text-s) var(--font-mono);
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .pf-text {
@@ -107,6 +109,8 @@
   font: 12px / 1.5 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .pf-more {
@@ -124,12 +128,16 @@
   margin: var(--space-3) 0 0;
   color: var(--text-muted);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .pf-failed {
   margin: var(--space-3) 0 0;
   color: var(--danger);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .pf-actions {
@@ -139,4 +147,10 @@
 .pf-actions .ag-pick,
 .pf-actions .ag-pick-none {
   margin-right: auto;
+}
+
+/* Why it could not be fetched: to copy. Its "Try again" beside it is not. */
+.pf-state[role="alert"] > span {
+  user-select: text;
+  -webkit-user-select: text;
 }

@@ -15,6 +15,22 @@ body {
   font: var(--text-m) / 1.45 var(--font-ui);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  /* The app is controls first: nothing is selected by a drag unless its
+     stylesheet says it is something to read or copy (`user-select: text`).
+     So dragging a tab, a row or a divider never paints the labels around it. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* What is typed in is always selectable. WebKit will not even take typing in
+   a field that inherits `none`. `.selectable` is for text to read or copy
+   that has no class of its own. */
+input,
+textarea,
+[contenteditable]:not([contenteditable="false"]),
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 button,
@@ -43,6 +59,18 @@ button:focus-visible,
 input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* While something is dragged (a pane divider, a tab, a sidebar row) nothing
+   is selected, not even the text a stylesheet marks as selectable. */
+.st-dragging,
+.st-dragging *,
+.st-dnd,
+.st-dnd *,
+html.sb-dragging,
+html.sb-dragging * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 /* The window frame: the top bar, then the main panel. The sidebar and the

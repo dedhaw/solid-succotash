@@ -151,6 +151,9 @@
   font-size: 12.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  /* What is asked often names a path or a branch: it can be copied. */
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .ov-modal-actions {

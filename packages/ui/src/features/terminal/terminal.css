@@ -144,6 +144,8 @@
   border-bottom: 1px solid var(--border);
   color: var(--danger);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .terminal-info {
@@ -362,6 +364,8 @@
 
 .tl-empty [role="alert"] {
   color: var(--text-muted);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* Sidebar closed: the account pill floats over the stage's bottom-left
@@ -448,4 +452,6 @@
 .tl-settings-note {
   margin: 0;
   color: var(--text-muted);
+  user-select: text;
+  -webkit-user-select: text;
 }

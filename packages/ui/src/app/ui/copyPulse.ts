@@ -62,20 +62,36 @@ export function toLines(boxes: readonly Box[]): Box[] {
 /** The selected text's boxes, less what is scrolled away or cannot be selected. */
 function textBoxes(range: Range): Box[] {
   const view: Box = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-  // What can be seen of an element's text: null for none of it.
-  const seen = new Map<Element, Box | null>();
-  const seenOf = (element: Element | null): Box | null => {
-    if (!element) return view;
-    const known = seen.get(element);
+  // Whether an element's text can be selected. The app's default is that it
+  // cannot (app/shell.css), so a `none` above is undone by a `text` below it:
+  // `auto` is the only value that takes the parent's answer.
+  const open = new Map<Element, boolean>();
+  const openOf = (element: Element | null): boolean => {
+    if (!element) return true;
+    const known = open.get(element);
     if (known !== undefined) return known;
-    let box = seenOf(element.parentElement);
     const style = getComputedStyle(element);
-    if (style.userSelect === "none" || style.webkitUserSelect === "none") box = null;
-    else if (box && `${style.overflowX}${style.overflowY}` !== "visiblevisible")
+    const value = style.userSelect || style.webkitUserSelect || "auto";
+    const answer = value === "auto" ? openOf(element.parentElement) : value !== "none";
+    open.set(element, answer);
+    return answer;
+  };
+  // Where an element's text is not scrolled away.
+  const clips = new Map<Element, Box>();
+  const clipOf = (element: Element | null): Box => {
+    if (!element) return view;
+    const known = clips.get(element);
+    if (known) return known;
+    let box = clipOf(element.parentElement);
+    const style = getComputedStyle(element);
+    if (`${style.overflowX}${style.overflowY}` !== "visiblevisible")
       box = meet(box, element.getBoundingClientRect());
-    seen.set(element, box);
+    clips.set(element, box);
     return box;
   };
+  // What can be seen of an element's text: null for none of it.
+  const seenOf = (element: Element | null): Box | null =>
+    openOf(element) ? clipOf(element) : null;
 
   const boxes: Box[] = [];
   const root = range.commonAncestorContainer;

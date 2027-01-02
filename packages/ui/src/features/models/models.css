@@ -28,6 +28,8 @@
 
 .models p {
   margin: 0;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .models code {
@@ -42,6 +44,8 @@
 
 .models-error {
   color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .models-ok {
@@ -107,6 +111,8 @@
   font-size: var(--text-s);
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .models-result {
@@ -274,6 +280,8 @@
   border-radius: var(--radius-m);
   background: var(--bg-sunken);
   white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .models-example {
@@ -281,6 +289,8 @@
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: var(--text-s);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .models-warning {

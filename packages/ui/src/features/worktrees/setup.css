@@ -79,6 +79,8 @@
 .su-how {
   min-width: 0;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .su-line[data-state="failed"] .su-text {
@@ -134,6 +136,8 @@
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .su-actions .ws-btn[aria-disabled="true"] {

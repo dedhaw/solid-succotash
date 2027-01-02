@@ -114,6 +114,8 @@
 .up-panel p {
   margin: 0;
   color: var(--text-muted);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .up-section {
@@ -141,6 +143,8 @@
   background: var(--bg-hover);
   color: var(--text-faint);
   font: 11.5px var(--font-mono);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .up-pre-alpha {
@@ -197,6 +201,8 @@
   font: var(--text-s) / 1.55 var(--font-ui);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .up-panel .up-warning {
