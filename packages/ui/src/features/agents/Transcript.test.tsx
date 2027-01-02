@@ -269,9 +269,20 @@ describe("Transcript", () => {
       rerender(<Transcript {...at} turnTokens={171} />);
       expect(line.textContent).toBe("171 tokens");
 
-      // The turn is over: nothing to count.
+      // The agent's words arrive, or a call of its runs: they say that it works,
+      // so the dots go. The count stays, and goes on.
+      rerender(<Transcript {...at} thinking={false} turnTokens={171} />);
+      expect(line).toHaveClass("ag-on");
+      expect(line.querySelector("i")).toBeNull();
+      expect(line.textContent).toBe("171 tokens");
+      rerender(<Transcript {...at} thinking={false} turnTokens={371} />);
+      act(() => void vi.advanceTimersByTime(1100));
+      expect(line.textContent).toBe("371 tokens");
+
+      // The turn is over: nothing to count, and no line.
       rerender(<Transcript {...at} thinking={false} />);
       expect(line.textContent).toBe("");
+      expect(line).not.toHaveClass("ag-on");
     } finally {
       vi.useRealTimers();
     }
