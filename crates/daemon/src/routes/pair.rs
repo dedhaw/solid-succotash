@@ -36,7 +36,7 @@ const MAX_CLAIM_BYTES: usize = 1024;
 /// The code on show, if any, and the token it stands for. In memory only.
 #[derive(Clone)]
 pub struct Pairing {
-    token: Token,
+    token: Arc<Mutex<Token>>,
     shown: Arc<Mutex<Option<Shown>>>,
 }
 
@@ -48,9 +48,21 @@ struct Shown {
 impl Pairing {
     pub fn new(token: Token) -> Self {
         Self {
-            token,
+            token: Arc::new(Mutex::new(token)),
             shown: Arc::default(),
         }
+    }
+
+    /// From now on codes stand for `token`. One that is on show ends: it was
+    /// made for the token before.
+    pub(crate) fn hand_over(&self, token: Token) {
+        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = token;
+        self.cancel(Instant::now());
+    }
+
+    fn token(&self) -> Option<String> {
+        let token = self.token.lock().unwrap_or_else(|e| e.into_inner());
+        token.get().map(str::to_owned)
     }
 
     /// The code that works at `now`.
@@ -91,7 +103,7 @@ impl Pairing {
             return None;
         }
         *shown = None;
-        self.token.get().map(str::to_owned)
+        self.token()
     }
 }
 
@@ -111,7 +123,7 @@ pub fn public(pairing: Pairing) -> Router {
 }
 
 async fn make(State(pairing): State<Pairing>) -> ApiResult<Json<PairCode>> {
-    if pairing.token.get().is_none() {
+    if pairing.token().is_none() {
         return Err(ApiFailure::invalid("this daemon has no token to hand over"));
     }
     Ok(Json(PairCode {

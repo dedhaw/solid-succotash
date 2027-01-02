@@ -15,6 +15,7 @@ pub mod auth;
 pub mod data_lock;
 pub mod error;
 pub mod logging;
+pub mod phone;
 pub mod routes;
 pub mod token_file;
 
@@ -37,10 +38,48 @@ pub type AppState = Arc<Core>;
 /// is for tests only: not even loopback is safe without a token, because any
 /// web page the user visits can send requests there.
 pub fn app(core: Arc<Core>, token: Option<String>) -> Router {
-    let token = auth::Token::new(token);
-    let pairing = routes::pair::Pairing::new(token.clone());
+    app_with(core, Access::new(token))
+}
+
+/// Who may use a daemon, and what it can do for a phone.
+pub struct Access {
+    token: auth::Token,
+    pairing: routes::pair::Pairing,
+    phone: Option<phone::Phone>,
+}
+
+impl Access {
+    /// One token for everybody, which is also the one a phone pairs for.
+    pub fn new(token: Option<String>) -> Self {
+        let token = auth::Token::new(token);
+        Self {
+            pairing: routes::pair::Pairing::new(token.clone()),
+            token,
+            phone: None,
+        }
+    }
+
+    /// The daemon inside the desktop app: `token` is for the app's own
+    /// windows, and a phone pairs for the token that `phone` keeps.
+    pub fn embedded(token: String, phone: phone::Phone) -> Self {
+        Self {
+            token: auth::Token::new(Some(token)),
+            pairing: phone.pairing(),
+            phone: Some(phone),
+        }
+    }
+}
+
+/// [`app`], for a daemon that has more than one token to its name.
+pub fn app_with(core: Arc<Core>, access: Access) -> Router {
+    let Access {
+        token,
+        pairing,
+        phone,
+    } = access;
     let api = routes::router()
         .merge(routes::pair::router(pairing.clone()))
+        .merge(routes::phone::router(phone))
         // Declared before the auth layer so unknown paths also require the
         // token: an unauthenticated caller cannot probe which routes exist.
         .fallback(not_found)
@@ -64,8 +103,17 @@ pub async fn serve(
     listener: TcpListener,
     token: Option<String>,
 ) -> std::io::Result<()> {
+    serve_with(core, listener, Access::new(token)).await
+}
+
+/// [`serve`], for a daemon that has more than one token to its name.
+pub async fn serve_with(
+    core: Arc<Core>,
+    listener: TcpListener,
+    access: Access,
+) -> std::io::Result<()> {
     let _awake = KeepAwake::start();
-    axum::serve(listener, app(core, token)).await
+    axum::serve(listener, app_with(core, access)).await
 }
 
 /// Keeps the daemon answering when a task gets stuck in a blocking call.
