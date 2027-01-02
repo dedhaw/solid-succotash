@@ -22,6 +22,7 @@ import {
 import { basicSetup } from "codemirror";
 import { useEffect, useRef, useState } from "react";
 import { focusForTyping } from "../../lib/touch";
+import { completionPreview, ghostTheme } from "./ghost";
 import { languageByName, languageFor } from "./language";
 import type { LineMark } from "./marks";
 import { attachView } from "./reveal";
@@ -197,6 +198,8 @@ export function CodeEditor({
           languageSlot.of(syntax()),
           supportSlot.of(support ?? []),
           workspaceTheme,
+          completionPreview,
+          ghostTheme,
           marksField,
           flashField,
           EditorView.contentAttributes.of({ "aria-label": `Contents of ${path}` }),
