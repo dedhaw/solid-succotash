@@ -202,6 +202,9 @@ const END = (text: string) => `(view) => {
   };
 }`;
 
+/** The newest words count as in view this far under the screen: a code block of a few lines. */
+const FOLLOW_PX = 160;
+
 export const verbs = {
   /** Has the agent tell its long story, and waits for its last words. */
   async hearLongStory(ctx: VerbContext): Promise<{ heard: boolean; more: number }> {
@@ -374,7 +377,8 @@ export const verbs = {
       | { below: number[]; tops: number[]; heights: number[]; offered: boolean }
       | undefined;
     if (!seen) throw new Error("This scenario has not watched the agent write yet.");
-    // A new row glides into view: for a moment a line or two is under the screen.
+    // A new row glides into view, and a code block that lands is followed a
+    // frame later: for a moment a few lines are under the screen.
     const furthest = Math.max(...seen.below);
     const wentBack = seen.tops.some((top, at) => at > 0 && top < (seen.tops[at - 1] ?? 0) - 1);
     const grew = (seen.heights.at(-1) ?? 0) > (seen.heights[0] ?? 0) + 1000;
@@ -391,7 +395,7 @@ export const verbs = {
     );
     const last = rest?.below ?? Number.POSITIVE_INFINITY;
     return {
-      followed: furthest <= 64 && last <= 2 && !wentBack && grew && !seen.offered,
+      followed: furthest <= FOLLOW_PX && last <= 2 && !wentBack && grew && !seen.offered,
       furthest,
       wentBack,
       grew,
