@@ -5068,3 +5068,175 @@ describe("an agent tab in a workspace of several worktrees", () => {
     expect(workspace().workspaces.find((each) => each.id === "ws_a")?.path).toBe(AUTH_PATH);
   });
 });
+
+describe("a queue whose agent holds messages", () => {
+  const first = said("i1", "Fix the redirect.");
+  const working = (more: Partial<ChatSession> = {}) =>
+    chat({ status: "working", seq: 5, holds: true, ...more });
+  type Options = { method?: string; body?: { text?: string; queue_id?: string } };
+  /** The daemon refuses a message sent into the turn. */
+  let refuses = false;
+
+  beforeEach(() => {
+    refuses = false;
+    hold({ session: working(), items: [first] });
+    workspace().updateTab(onlyTab().id, { ref: "c1" });
+    api.mockImplementation(async (path: string, options?: Options) => {
+      if (path === "/api/agents/chats/c1/messages" && options?.body?.queue_id) {
+        if (refuses) throw new DaemonError(400, "invalid", "the agent is still working");
+        // The agent works and holds it: no item yet.
+        return null;
+      }
+      if (path.startsWith("/api/agents/chats/c1/queue/")) return undefined;
+      return route(path, options);
+    });
+  });
+
+  const messages = () =>
+    calls("POST", "/api/agents/chats/c1/messages").map(
+      ([, options]) => (options as Options).body ?? {},
+    );
+  const takenBack = () =>
+    api.mock.calls
+      .filter(
+        ([path, options]) =>
+          String(path).startsWith("/api/agents/chats/c1/queue/") &&
+          (options as Options | undefined)?.method === "DELETE",
+      )
+      .map(([path]) => String(path).split("/").pop());
+  const queued = () =>
+    [...document.querySelectorAll(".ag-queued-text")].map((row) => row.textContent);
+  const ready = async () => {
+    await show();
+    await screen.findByText("Fix the redirect.");
+  };
+  const ends = (seq: number, interrupted = false) => {
+    emit("item", {
+      session_id: "c1",
+      seq,
+      item: {
+        id: `i${seq}`,
+        at_ms: seq,
+        type: "result",
+        ok: !interrupted,
+        interrupted,
+        error: null,
+        duration_ms: null,
+      },
+    });
+    emit("session", chat({ status: "idle", seq: seq + 1, holds: true }));
+  };
+
+  it("gives the agent a queued message while it works, and the row goes when the agent reads it", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]).toMatchObject({ text: "Later", queue_id: expect.any(String) });
+    // Not read yet: it is still a queued row, which can be changed.
+    expect(queued()).toEqual(["Later"]);
+
+    const id = messages()[0]?.queue_id;
+    emit("item", {
+      session_id: "c1",
+      seq: 6,
+      item: { ...said("i6", "Later"), queue_id: id },
+    });
+    await vi.waitFor(() => expect(queued()).toEqual([]));
+    // The turn that read it ends: it is not sent again.
+    ends(7);
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("gives the agent the queue in order", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await user.type(box(), "Two{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages().map((message) => message.text)).toEqual(["One", "Two"]);
+    expect(queued()).toEqual(["One", "Two"]);
+  });
+
+  it("takes a message back from the agent when it is removed", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: /Remove queued message/ }));
+    expect(takenBack()).toEqual([messages()[0]?.queue_id]);
+    expect(queued()).toEqual([]);
+    ends(6);
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("takes a message back to change it, and gives the agent the change once it is saved", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    const id = messages()[0]?.queue_id;
+
+    await user.type(box(), "{ArrowUp}");
+    expect(box()).toHaveValue("Later");
+    expect(takenBack()).toEqual([id]);
+    // While it is being changed the agent is not given it.
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+
+    await user.type(box(), " on{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages()[1]).toEqual({ text: "Later on", queue_id: id });
+  });
+
+  it("takes the queue back on Stop, and sends nothing until Send", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await vi.waitFor(() => expect(takenBack()).toEqual([messages()[0]?.queue_id]));
+    ends(6, true);
+    await act(async () => {});
+    expect(messages()).toHaveLength(1);
+    expect(queued()).toEqual(["Later"]);
+    expect(screen.queryByRole("group", { name: "Queue paused" })).not.toBeNull();
+  });
+
+  it("sends what the agent did not read when the turn ends, as the same message", async () => {
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    // The daemon restarted, say: no item came for it.
+    ends(6);
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages()[1]).toEqual(messages()[0]);
+  });
+
+  it("leaves the queue for the turn's end when the daemon refuses a message", async () => {
+    const user = userEvent.setup();
+    refuses = true;
+    await ready();
+    await user.type(box(), "One{Enter}");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    await user.type(box(), "Two{Enter}");
+    await act(async () => {});
+    // Not tried again in this turn.
+    expect(messages()).toHaveLength(1);
+    expect(queued()).toEqual(["One", "Two"]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the queue until the turn ends in a chat that does not hold messages", async () => {
+    hold({ session: working({ holds: false }), items: [first] });
+    const user = userEvent.setup();
+    await ready();
+    await user.type(box(), "Later{Enter}");
+    await act(async () => {});
+    expect(messages()).toHaveLength(0);
+    expect(queued()).toEqual(["Later"]);
+  });
+});

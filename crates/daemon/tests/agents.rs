@@ -474,6 +474,7 @@ async fn a_chat_runs_a_turn_and_asks_before_running_a_command() {
             "awaiting_worktree": false,
             "title": "Install",
             "status": "needs",
+            "holds": true,
             "running": true,
             "model": "claude-test-1",
             "requested_model": null,
@@ -1915,4 +1916,63 @@ async fn a_dropped_picture_is_sent_and_shown_over_http() {
     let (status, error) = h.send("POST", &messages, Some(body)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error["code"], "invalid");
+}
+
+#[tokio::test]
+async fn a_queued_message_is_held_by_the_working_agent_and_taken_back_over_http() {
+    let h = Harness::with_scripted_chat();
+    let (_, session) = h
+        .send(
+            "POST",
+            "/api/agents/chats",
+            Some(json!({ "provider": "claude", "worktree": h.worktree(), "prompt": "work slowly" })),
+        )
+        .await;
+    let id = session["id"].as_str().unwrap().to_string();
+    let chat = format!("/api/agents/chats/{id}");
+    // The agent says that it holds messages with its first lines.
+    for _ in 0..2000 {
+        let (_, now) = h.send("GET", &chat, None).await;
+        if now["session"]["holds"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let queue_id = "7b0c6c4e-59a0-4d0a-9a53-0d1f6a8f4c11";
+    let queued = json!({ "text": "and the tests", "queue_id": queue_id });
+
+    let messages = format!("{chat}/messages");
+    let (status, item) = h.send("POST", &messages, Some(queued.clone())).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert!(item.is_null(), "{item}");
+    // It is not in the transcript: the agent has not read it.
+    let (_, now) = h.send("GET", &chat, None).await;
+    let said = |transcript: &Value| {
+        let items = transcript["items"].as_array().unwrap();
+        items.iter().filter(|item| item["type"] == "user").count()
+    };
+    assert_eq!(said(&now), 1);
+    assert_eq!(now["session"]["status"], "working");
+
+    let held = format!("{chat}/queue/{queue_id}");
+    let (status, _) = h.send("DELETE", &held, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = h.send("DELETE", &held, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let bad = json!({ "text": "hello", "queue_id": "one" });
+    let (status, error) = h.send("POST", &messages, Some(bad)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["message"].as_str().unwrap().contains("UUID"));
+
+    // Held again, and read when the tool call ends: its item has the id.
+    let (status, _) = h.send("POST", &messages, Some(queued)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let nudge = Some(json!({ "mode": "auto" }));
+    h.send("POST", &format!("{chat}/mode"), nudge).await;
+    let done = h.wait_for_chat(&id, "done").await;
+    let items = done["items"].as_array().unwrap();
+    let read = items.iter().find(|item| item["queue_id"] == queue_id);
+    assert_eq!(read.unwrap()["text"], "and the tests");
+    assert_eq!(said(&done), 2);
 }
