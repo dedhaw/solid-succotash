@@ -1005,10 +1005,10 @@ describe("Agents (on a narrow screen)", () => {
     act(() => store().openTab("editor", { ref: "/code/app\nnotes.txt" }));
     act(() => store().openTab("term"));
     render(<SidebarContents />);
-    expect(rows("Editors")).toHaveLength(1);
+    expect(rows("Editor")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "New editor tab" })).toBeNull();
     await userEvent.click(
-      (rows("Editors")[0] as HTMLElement).querySelector("button.sb-row") as HTMLElement,
+      (rows("Editor")[0] as HTMLElement).querySelector("button.sb-row") as HTMLElement,
     );
     expect(focusedTab(store())?.kind).toBe("editor");
   });
@@ -1021,7 +1021,7 @@ it("lists no agents in a wide window: they are in the Environment tray", () => {
     "Workspaces",
     "Terminals",
     "Browsers",
-    "Editors",
+    "Editor",
     "Drawings",
   ]);
   expect(screen.queryByRole("button", { name: "New agent" })).toBeNull();
@@ -1144,11 +1144,11 @@ describe("The open tabs belong to the selected workspace", () => {
   it("lists editors and drawings too, each opened with its +", async () => {
     open();
     render(<SidebarContents />);
-    expect(rows("Editors")).toHaveLength(0);
+    expect(rows("Editor")).toHaveLength(0);
     expect(rows("Drawings")).toHaveLength(0);
     await userEvent.click(screen.getByRole("button", { name: "New editor tab" }));
     await userEvent.click(screen.getByRole("button", { name: "New drawing" }));
-    expect(rows("Editors")).toHaveLength(1);
+    expect(rows("Editor")).toHaveLength(1);
     expect(rows("Drawings")).toHaveLength(1);
     act(() =>
       store().updateTab(firstTab("draw")?.id ?? "", { ref: "diagrams/login flow.excalidraw" }),

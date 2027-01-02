@@ -1,7 +1,7 @@
 /**
  * What the sidebar tray lists: Workspaces (one per git worktree, main first,
  * then the drafts: workspaces that have no worktree yet), then what is open
- * in the selected one: Terminals, Browsers, Editors and Drawings (its tabs of
+ * in the selected one: Terminals, Browsers, Editor and Drawings (its tabs of
  * those kinds, each with a close button and a name that can be typed). Its
  * agents are in the Environment tray (features/environment/AgentsTab.tsx);
  * only a narrow screen, which has no tray, lists them here, those no tab
@@ -1279,7 +1279,7 @@ function Lists() {
       />
       <ToolList
         kind="editor"
-        title="Editors"
+        title="Editor"
         add="New editor tab"
         rows={editors}
         from={afterBrowsers}

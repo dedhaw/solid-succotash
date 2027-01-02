@@ -12,7 +12,7 @@ import { openFileFromTree, SHELL, selectWorktree, tabView } from "./shell.js";
 const FRONT = tabView("Editor");
 /** The sidebar's button for an editor tab with no file yet. */
 const NEW_EDITOR_TAB =
-  '.shell nav[aria-label="Workspace"] section[aria-label="Editors"] button[aria-label="New editor tab"]';
+  '.shell nav[aria-label="Workspace"] section[aria-label="Editor"] button[aria-label="New editor tab"]';
 
 export const verbs = {
   /** Opens a file of a repository's main worktree in the editor. */
