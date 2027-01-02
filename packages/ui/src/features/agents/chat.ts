@@ -77,6 +77,8 @@ export interface UserItem extends ItemBase {
   text: string;
   /** Missing when it has none. */
   images?: ChatImage[];
+  /** The queue id it was sent with (`sendChatMessage`). Missing: none. */
+  queue_id?: string;
 }
 
 export interface AssistantItem extends ItemBase {
@@ -580,6 +582,11 @@ export interface ChatSession {
    * in a queue is sent before the person says so.
    */
   limit_stops?: number;
+  /**
+   * The agent holds a message sent with a queue id while it works, and reads
+   * it at its next step (`sendChatMessage`). Missing: it does not.
+   */
+  holds?: boolean;
   /** The chat goes on by itself when such a limit has reset. Missing: it does not. */
   continue_at_reset?: boolean;
   /**
@@ -775,16 +782,37 @@ export async function fetchChatCommands(
  * an ended chat that is not `resumable` ("this chat has ended..."), and for a
  * picture the agent cannot be sent; `not_found` for one that is gone.
  * `text` may be empty when there are `images`.
+ *
+ * `queueId`: a UUID of the caller's for a message that waits in its queue.
+ * The same id never makes two messages: sent again, the answer is what became
+ * of the first. In a chat that `holds`, a message with one is taken while a
+ * turn runs too: the agent holds it and reads it at its next step. The answer
+ * is then null, and the message's item (with `queue_id`) comes when the agent
+ * reads it. Until then `withdrawChatMessage` takes it back.
  */
 export function sendChatMessage(
   id: string,
   text: string,
   images: readonly ChatImageRef[] = [],
-): Promise<UserItem> {
-  return api<UserItem>(`${chatPath(id)}/messages`, {
+  queueId?: string,
+): Promise<UserItem | null> {
+  return api<UserItem | null>(`${chatPath(id)}/messages`, {
     method: "POST",
-    body: images.length > 0 ? { text, images } : { text },
+    body: {
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      ...(queueId ? { queue_id: queueId } : {}),
+    },
   });
+}
+
+/**
+ * Takes back a message the agent holds for its next step. Rejects when it
+ * does not hold it: with `invalid` once the agent has read it, else
+ * `not_found`.
+ */
+export function withdrawChatMessage(id: string, queueId: string): Promise<void> {
+  return api<void>(`${chatPath(id)}/queue/${encodeURIComponent(queueId)}`, { method: "DELETE" });
 }
 
 /**

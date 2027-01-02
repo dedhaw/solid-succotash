@@ -195,6 +195,9 @@ const MAX_SUGGESTION_LABEL_LINES: usize = 10;
 const MAX_OPEN_TOOLS: usize = 2000;
 /// Longest name kept for what started a turn.
 const MAX_ORIGIN_CHARS: usize = 64;
+/// The CLI's word, in `system/init`, for saying what becomes of each message
+/// it is sent (`command_lifecycle` lines).
+const MESSAGE_LIFECYCLE: &str = "msg_lifecycle_v1";
 /// How much of a question to the person is kept.
 pub(super) const MAX_QUESTIONS: usize = 8;
 pub(super) const MAX_QUESTION_OPTIONS: usize = 20;
@@ -355,6 +358,20 @@ pub struct ClaudeCodec {
     /// What is remembered of each tool call until its result arrives.
     open_tools: HashMap<String, OpenTool>,
     interrupts: u64,
+    /// The CLI said that it reports what becomes of a message (see
+    /// [`ChatCodec::hold`]).
+    holds: bool,
+    /// The messages the CLI holds for its next step: the `uuid` each was
+    /// sent with, and the id it is held as (see [`ChatCodec::hold`]). The
+    /// `uuid` is new each time, so what the CLI says late about a message
+    /// that was taken back is not read as said of the same one held again.
+    held: HashMap<String, String>,
+    /// Requests to take a held message back that have no answer yet: the
+    /// request's id, and the message's `uuid`.
+    withdrawals: HashMap<String, String>,
+    withdraw_requests: u64,
+    /// The CLI works on a turn: a message it takes now is read in that turn.
+    in_turn: bool,
     /// The conversation's id as last reported.
     session: Option<String>,
     mode_requests: u64,
@@ -428,6 +445,11 @@ impl ClaudeCodec {
             permission_suggestions: HashMap::new(),
             open_tools: HashMap::new(),
             interrupts: 0,
+            holds: false,
+            held: HashMap::new(),
+            withdrawals: HashMap::new(),
+            withdraw_requests: 0,
+            in_turn: false,
             session: None,
             mode_requests: 0,
             mode: None,
@@ -542,6 +564,20 @@ impl ClaudeCodec {
             self.rule_open = false;
             if refused {
                 updates.push(no_rule());
+            }
+            return;
+        }
+        if let Some(uuid) = self.withdrawals.remove(request_id) {
+            // `cancelled: false`: the CLI had taken it already, or never
+            // had it.
+            let done = !refused && response["response"]["cancelled"] == true;
+            let id = match done {
+                true => self.held.remove(&uuid),
+                false => self.held.get(&uuid).cloned(),
+            };
+            // None: its `command_lifecycle` line said so first.
+            if let Some(id) = id {
+                updates.push(Update::Withdrawn { id, done });
             }
             return;
         }
@@ -1209,6 +1245,13 @@ impl ClaudeCodec {
                     updates.push(Update::Model(model.to_string()));
                 }
                 self.note_mode(message, updates);
+                let lifecycle = message["capabilities"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|one| one == MESSAGE_LIFECYCLE));
+                if lifecycle && !self.holds {
+                    self.holds = true;
+                    updates.push(Update::Holds);
+                }
                 if let Some(servers) = message["mcp_servers"].as_array() {
                     if !servers.is_empty() {
                         updates.push(Update::Send(self.mcp_status()));
@@ -1224,6 +1267,7 @@ impl ClaudeCodec {
                 // every turn, also one the CLI starts by itself. (`init` is
                 // not the sign: a CLI may print it before any turn.)
                 if message["status"] == "requesting" {
+                    self.in_turn = true;
                     updates.push(Update::TurnStart);
                 }
                 // "compacting", until the next status line says otherwise.
@@ -1484,8 +1528,36 @@ impl ClaudeCodec {
         }
     }
 
+    /// What became of a message the CLI was sent. Only those it holds for us
+    /// are followed: the others start their turn as they are written.
+    fn on_lifecycle(&mut self, message: &Value, updates: &mut Vec<Update>) {
+        let Some(uuid) = message["command_uuid"].as_str() else {
+            return;
+        };
+        match message["state"].as_str() {
+            Some("started") => {
+                if let Some(id) = self.held.remove(uuid) {
+                    updates.push(Update::Taken {
+                        id,
+                        into_turn: self.in_turn,
+                    });
+                }
+                self.in_turn = true;
+            }
+            Some("cancelled") => {
+                if let Some(id) = self.held.remove(uuid) {
+                    updates.push(Update::Withdrawn { id, done: true });
+                }
+            }
+            // `queued` (also said a second time when an interrupt leaves the
+            // message where it is) and `completed` change nothing here.
+            _ => {}
+        }
+    }
+
     fn on_result(&mut self, message: &Value, updates: &mut Vec<Update>) {
         self.note_session(message, updates);
+        self.in_turn = false;
         let ok = match message["is_error"].as_bool() {
             Some(is_error) => !is_error,
             None => message["subtype"] == "success",
@@ -1865,12 +1937,14 @@ impl ChatCodec for ClaudeCodec {
                 }
             }
             "result" => self.on_result(&message, &mut updates),
+            "command_lifecycle" => self.on_lifecycle(&message, &mut updates),
             // Answers to our own requests, rate-limit notices and whatever a
             // later version adds.
             _ => {}
         }
         // A message of the conversation itself, not of a sub-agent's.
         if matches!(kind, "assistant" | "user") && message["parent_tool_use_id"].is_null() {
+            self.in_turn = true;
             if let Some(id) = message["uuid"].as_str() {
                 updates.push(Update::At(id.to_string()));
             }
@@ -1944,6 +2018,36 @@ impl ChatCodec for ClaudeCodec {
             .as_array_mut()?
             .insert(0, json!({ "type": "text", "text": context }));
         Some(message.to_string())
+    }
+
+    /// The CLI keeps a `user` line that comes during a turn and reads it
+    /// after the tool call that runs, or as the next turn when none follows
+    /// (2.1.352, tried by hand). With a `uuid` it says what becomes of it, in
+    /// `command_lifecycle` lines.
+    fn hold(&mut self, line: &str, id: &str) -> Option<String> {
+        if !self.holds {
+            return None;
+        }
+        let mut message: Value = serde_json::from_str(line).ok()?;
+        let uuid = uuid::Uuid::new_v4().to_string();
+        message["uuid"] = uuid.as_str().into();
+        self.held.insert(uuid, id.to_string());
+        Some(message.to_string())
+    }
+
+    fn withdraw(&mut self, id: &str) -> Option<String> {
+        let uuid = self.held.iter().find(|(_, held)| *held == id)?.0.clone();
+        self.withdraw_requests += 1;
+        let request_id = format!("withdraw-{}", self.withdraw_requests);
+        self.withdrawals.insert(request_id.clone(), uuid.clone());
+        Some(
+            json!({
+                "type": "control_request",
+                "request_id": request_id,
+                "request": { "subtype": "cancel_async_message", "message_uuid": uuid },
+            })
+            .to_string(),
+        )
     }
 
     fn interrupt(&mut self) -> Option<String> {
@@ -5375,6 +5479,47 @@ mod tests {
             matches!(&nested[..], [Update::Subagent { key, parent: Some(parent), background: false, .. }]
                 if key == "a2" && parent == "a1"),
             "{nested:?}"
+        );
+    }
+
+    #[test]
+    fn a_late_answer_about_a_message_taken_back_is_not_about_the_same_one_held_again() {
+        let mut codec = ClaudeCodec::new(Path::new("/tmp/w"));
+        let init =
+            json!({ "type": "system", "subtype": "init", "capabilities": ["msg_lifecycle_v1"] });
+        assert!(codec.decode(&init.to_string()).contains(&Update::Holds));
+        let line = codec.user_message("and the tests");
+        let uuid_of = |line: &str| {
+            let sent: Value = serde_json::from_str(line).unwrap();
+            sent["uuid"].as_str().unwrap().to_string()
+        };
+        let first = uuid_of(&codec.hold(&line, "q1").unwrap());
+        let asked: Value = serde_json::from_str(&codec.withdraw("q1").unwrap()).unwrap();
+        assert_eq!(asked["request"]["message_uuid"], first.as_str());
+        let cancelled =
+            json!({ "type": "command_lifecycle", "command_uuid": first, "state": "cancelled" });
+        assert_eq!(
+            codec.decode(&cancelled.to_string()),
+            vec![Update::Withdrawn {
+                id: "q1".into(),
+                done: true
+            }]
+        );
+        // Held again before the answer to the request comes.
+        let second = uuid_of(&codec.hold(&line, "q1").unwrap());
+        assert_ne!(first, second);
+        let answer = json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": asked["request_id"],
+            "response": { "cancelled": true, "message_uuid": first } } });
+        assert_eq!(codec.decode(&answer.to_string()), vec![]);
+        let started =
+            json!({ "type": "command_lifecycle", "command_uuid": second, "state": "started" });
+        assert_eq!(
+            codec.decode(&started.to_string()),
+            vec![Update::Taken {
+                id: "q1".into(),
+                into_turn: false
+            }]
         );
     }
 }

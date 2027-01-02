@@ -542,6 +542,17 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// 22,930 of 400,000 tokens, 6 percent. Where it "waits for a line", such a
 /// request is answered and does not count.
 ///
+/// A message with `slowly` starts a tool call that runs until a line comes
+/// that is none of those below. Meanwhile it holds each `user` line it is sent
+/// (`command_lifecycle` `queued`), gives one back when asked
+/// (`cancel_async_message`), and stops for an interrupt. When the call ends
+/// it takes what it holds into the turn (`started`) and says `Took <count>`.
+/// With `slowly, then` the turn ends first (`Worked`), and what it holds is a
+/// turn of its own (`Then took <count>`), as when no tool call follows. It
+/// says in `init` that it reports these (`msg_lifecycle_v1`). With `slowly to
+/// answer` it says that it gave a message back only after the result of the
+/// interrupt that follows.
+///
 /// Its conversation id is `fake-session-1`, or the one it was resumed with.
 /// Started with `--resume` in a directory that has a file `.refuse-resume`,
 /// it says on stderr that it has no such conversation and exits with code 1.
@@ -579,7 +590,7 @@ for arg in "$@"; do
   if [ "$prev" = '--effort' ]; then effort="$arg"; fi
   prev="$arg"
 done
-init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"'"$model"'","permissionMode":"'"$mode"'","mcp_servers":'"$servers"',"apiKeySource":"must never be kept"}'; }
+init() { say '{"type":"system","subtype":"init","session_id":"'"$session"'","model":"'"$model"'","permissionMode":"'"$mode"'","mcp_servers":'"$servers"',"capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"],"apiKeySource":"must never be kept"}'; }
 text_start() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'; }
 delta() { say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$1"'"}}}'; }
 text_end() {
@@ -938,6 +949,68 @@ while IFS= read -r line; do
         *)
           text_end 'The agent finished'; say "$woke" ;;
       esac ;;
+    *slowly*)
+      say '{"type":"system","subtype":"status","status":"requesting"}'
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"s1","name":"Bash","input":{"command":"sleep 600"}}]}}'
+      holds=''; stopped=''
+      while IFS= read -r more; do
+        request="${more##*\"request_id\":\"}"; request="${request%%\"*}"
+        case "$more" in
+          *'"type":"user"'*)
+            id="${more##*\"uuid\":\"}"; id="${id%%\"*}"; holds="$holds $id"
+            say '{"type":"command_lifecycle","command_uuid":"'"$id"'","state":"queued"}' ;;
+          *'"subtype":"cancel_async_message"'*)
+            case "$line" in *'slowly to answer'*) late="$more"; continue ;; esac
+            id="${more##*\"message_uuid\":\"}"; id="${id%%\"*}"; rest=''; had=''
+            for one in $holds; do
+              if [ "$one" = "$id" ]; then had=1; else rest="$rest $one"; fi
+            done
+            holds="$rest"
+            if [ -n "$had" ]; then
+              say '{"type":"command_lifecycle","command_uuid":"'"$id"'","state":"cancelled"}'
+              say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"cancelled":true,"message_uuid":"'"$id"'"}}}'
+            else
+              say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"cancelled":false}}}'
+            fi ;;
+          *'"subtype":"interrupt"'*)
+            say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"still_queued":[]}}}'
+            say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"s1","content":"interrupted","is_error":true}]}}'
+            say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":5}'
+            if [ -n "${late:-}" ]; then
+              request="${late##*\"request_id\":\"}"; request="${request%%\"*}"
+              id="${late##*\"message_uuid\":\"}"; id="${id%%\"*}"; late=''
+              say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"cancelled":true,"message_uuid":"'"$id"'"}}}'
+            fi
+            stopped=1; break ;;
+          *'"subtype":"get_context_usage"'*) context "$more" ;;
+          *'"subtype":"mcp_'*) mcp "$more" ;;
+          *'"subtype":"get_settings"'*|*'"subtype":"apply_flag_settings"'*) settings "$more" ;;
+          *) break ;;
+        esac
+      done
+      if [ -z "$stopped" ]; then
+        say '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"s1","content":"slept","is_error":false}]}}'
+        took=0
+        case "$line" in
+          *'slowly, then'*)
+            text_start; text_end 'Worked'; ok
+            for one in $holds; do
+              took=$((took + 1))
+              say '{"type":"command_lifecycle","command_uuid":"'"$one"'","state":"started"}'
+            done
+            if [ "$took" -gt 0 ]; then
+              say '{"type":"system","subtype":"status","status":"requesting"}'
+              text_start; text_end "Then took $took"; ok
+            fi ;;
+          *)
+            for one in $holds; do
+              took=$((took + 1))
+              say '{"type":"command_lifecycle","command_uuid":"'"$one"'","state":"started"}'
+            done
+            say '{"type":"system","subtype":"status","status":"requesting"}'
+            text_start; text_end "Took $took"; ok ;;
+        esac
+      fi ;;
     *'"text":"mode"'*)
       text_start; text_end "mode $mode"; ok ;;
     *which*)

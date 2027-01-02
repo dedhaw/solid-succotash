@@ -43,6 +43,18 @@
 //                             twenty seconds, as a model writes. Its last
 //                             words: "That was all of it"
 //   anything else             "Noted: <the message>"
+//   "take notes while you     does what the rest of the message says, and in
+//   <any of the above>"       that turn holds the messages it is sent, as the
+//                             CLI does (it says so in `init`:
+//                             `msg_lifecycle_v1`). It gives one back when
+//                             asked (`cancel_async_message`). What it still
+//                             holds when its answer is ready it reads in the
+//                             same turn, and says after the answer
+//                             "Read meanwhile: <the message>" for each.
+//                             Stopped, it answers them one by one afterwards.
+//                             In any other turn a message sent meanwhile
+//                             waits for the turn to end and gets a turn of
+//                             its own.
 //
 // It keeps the rules it is given (the app's settings, "always allow") as the
 // CLI does: a command they allow is run unasked ("Ran without asking:
@@ -409,7 +421,15 @@ function hear(text) {
   writeFileSync(heardFile, JSON.stringify([...heard, text]));
 }
 
+const NOTES = "take notes while you ";
+/** The messages held in the turn that runs, oldest first. Null: this turn holds none. */
+let held = null;
+
+const lifecycle = (uuid, state) => out({ type: "command_lifecycle", command_uuid: uuid, state });
+
 async function turn(text) {
+  const notes = text.trim().startsWith(NOTES);
+  if (notes) held = [];
   out({
     type: "system",
     subtype: "init",
@@ -417,10 +437,18 @@ async function turn(text) {
     cwd: process.cwd(),
     tools: [],
     permissionMode: mode,
+    ...(notes ? { capabilities: ["msg_lifecycle_v1"] } : {}),
   });
-  const answer = await answerTo(text.trim());
+  const answer = await answerTo((notes ? text.trim().slice(NOTES.length) : text).trim());
   const stopped = answer === null;
+  const kept = held ?? [];
+  held = null;
+  // Read in this turn, after the call that ran. A stopped turn reads none.
+  const read = stopped ? [] : kept;
+  for (const { uuid } of read) lifecycle(uuid, "started");
   if (!stopped) assistant({ type: "text", text: answer });
+  for (const message of read) assistant({ type: "text", text: `Read meanwhile: ${message.text}` });
+  if (stopped) for (const message of kept) turns = turns.then(() => turn(message.text));
   out({
     type: "result",
     subtype: stopped ? "error_during_execution" : "success",
@@ -440,9 +468,19 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue;
   const message = JSON.parse(line);
   if (message.type === "control_request") {
+    let response = {};
+    if (message.request?.subtype === "cancel_async_message") {
+      const uuid = message.request.message_uuid;
+      const at = (held ?? []).findIndex((one) => one.uuid === uuid);
+      if (at >= 0) {
+        held.splice(at, 1);
+        lifecycle(uuid, "cancelled");
+      }
+      response = at >= 0 ? { cancelled: true, message_uuid: uuid } : { cancelled: false };
+    }
     out({
       type: "control_response",
-      response: { subtype: "success", request_id: message.request_id, response: {} },
+      response: { subtype: "success", request_id: message.request_id, response },
     });
     if (message.request?.subtype === "apply_flag_settings") takeSettings(message.request.settings);
     if (message.request?.subtype === "set_permission_mode") mode = message.request.mode;
@@ -459,7 +497,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     const text =
       typeof content === "string" ? content : content.map((block) => block.text ?? "").join(" ");
     hear(text);
-    turns = turns.then(() => turn(text));
+    if (held !== null && typeof message.uuid === "string") {
+      held.push({ uuid: message.uuid, text });
+      lifecycle(message.uuid, "queued");
+    } else {
+      turns = turns.then(() => turn(text));
+    }
   }
 }
 // The app let go: a turn that still waits must not keep this alive.

@@ -440,6 +440,10 @@ pub enum ChatItemBody {
         /// The pictures sent with it, in order. Absent when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ChatImage>,
+        /// The [`SendChatMessage::queue_id`] it was sent with. Absent when it
+        /// had none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_id: Option<String>,
     },
     /// Text from the agent, or from one of its sub-agents. While `streaming`
     /// is true more text follows in `delta` events.
@@ -1172,6 +1176,11 @@ pub struct ChatSession {
     /// sent, or the agent has done a turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_stop: Option<LimitStop>,
+    /// The agent holds a message that is sent with a
+    /// [`SendChatMessage::queue_id`] while it works, and takes it at its next
+    /// step. Absent: it does not, and such a message is refused as any other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub holds: bool,
     /// How often a usage limit has stopped the chat since a person last wrote
     /// to it. It stays when the chat went on by itself. While it is not 0, a
     /// client MUST NOT send by itself what a person wrote earlier. Absent: 0.
@@ -1503,6 +1512,16 @@ pub struct SendChatMessage {
     /// Pictures the agent is to see, in order. At most 20.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ChatImageRef>,
+    /// A UUID the client made for this message, for one that waits in the
+    /// client's queue. The same id never makes two messages: sent again, the
+    /// answer is what became of the first. With it, and in a chat that
+    /// [`ChatSession::holds`], a message sent while the agent works is not
+    /// refused: the agent holds it and takes it at its next step, or when the
+    /// turn ends. The answer is then `202` with `null`, and the `user` item
+    /// comes, with this id, when the agent takes the message. Until then
+    /// `DELETE /api/agents/chats/{id}/queue/{queue_id}` takes it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<String>,
 }
 
 /// A picture to send, by the file it is in.

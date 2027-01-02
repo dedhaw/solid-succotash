@@ -652,7 +652,8 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 | `GET /chats` | | Lists chats, oldest first | `ChatSession[]` |
 | `POST /chats` | `{ provider, worktree, prompt?, images?, title?, mode?, model?, effort?, make_worktree? }` | Starts the agent; with `prompt` or `images`, also its first turn | `201` and the `ChatSession` |
 | `GET /chats/{id}` | | The session and its transcript so far | `ChatTranscript` |
-| `POST /chats/{id}/messages` | `{ text, images? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first | `201` and the `user` item |
+| `POST /chats/{id}/messages` | `{ text, images?, queue_id? }` | Sends a user message, which starts a turn. In an ended chat that is `resumable`, starts the agent again first. With `queue_id`, in a chat that `holds`, while a turn runs: the agent holds the message for its next step (see "A message during a turn") | `201` and the `user` item; `202` and `null` when the agent holds it |
+| `DELETE /chats/{id}/queue/{queue_id}` | | Takes back a message the agent holds | `204`; `404` when it holds none by that id; `400` once it has read it |
 | `POST /chats/{id}/interrupt` | | Stops the current turn; the agent stays | `204` |
 | `GET /chats/{id}/permissions/{request_id}` | | All that a pending request asks for, when its `detail` is `truncated` | `200` `PermissionDetail` |
 | `POST /chats/{id}/permissions/{request_id}` | `{ decision, message?, suggestion? }` | Answers a permission request | `204` |
@@ -735,7 +736,7 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   agent has ended is told when it is continued.
 - `POST /messages` answers `400 invalid` when the text is empty (and there are no `images`) or over
   256 KiB, **while a turn is running** (one turn at a time: wait for it or
-  interrupt it first), and in a chat that has ended and cannot be continued
+  interrupt it first; but see "A message during a turn" below), and in a chat that has ended and cannot be continued
   (`running: false` and `resumable: false`; the message starts with "this
   chat has ended", and gives the reason when there is one to give).
 - **A message to an ended chat that is `resumable` continues it.** The CLI is
@@ -761,9 +762,19 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - `POST /title` answers with the session and publishes `session`. `title` is
   one line of at most 120 characters (`400 invalid` when it is empty or
   longer). It works whether the agent is alive or not.
-- The chat view does not send into a turn. A message written while the agent
-  works is **queued** in the view and sent when the turn ends, oldest first,
-  one per turn. Queued messages sit at the end of the transcript as the
+- A message written while the agent works is **queued** in the view. In a
+  chat that `holds` (see "A message during a turn") the view gives the queue
+  to the daemon at once, oldest first, and the agent reads each message at
+  its next step. A message stays a queued row, which can be changed and
+  removed, until its `user` item arrives; changing it (Up, or a press),
+  Remove and Clear take it back from the agent first, and a paused queue is
+  taken back whole. One being changed, and those after it, are not given to
+  the agent until the change is saved. If the daemon refuses a message, the
+  rest of the queue waits for the end of the turn. In any other chat the
+  view does not send into a turn: the queue is sent when the turn ends,
+  oldest first, one per turn, and that is also what happens to a message the
+  agent did not read (the daemon was restarted, say). It is sent under the
+  same `queue_id`, so it is never said twice. Queued messages sit at the end of the transcript as the
   person's bubbles, outlined with a dashed line and marked "Queued", each
   with Send now and Remove. A queued message is **changed in place**: Up at
   the start of the text bar (or a press on its bubble) puts the newest one in
@@ -795,6 +806,35 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
 - A message that was sent at once and could not be sent goes back to the text
   bar. If something else was typed there meanwhile, it is put first in the
   queue, which pauses. It is never dropped.
+- **A message during a turn.** A chat whose agent can take one says so:
+  `holds: true` in its session (Claude Code, once its first lines have said
+  that it reports what becomes of each message: `msg_lifecycle_v1`). There a
+  message sent with a `queue_id` (a UUID the client makes) while a turn runs
+  is not refused. The agent holds it and reads it at its next step: after the
+  tool call that runs, in the same turn, which then answers both messages
+  with one `result`. If no tool call follows, it is the next turn by itself.
+  The route answers `202` with `null`. The message is **not in the
+  transcript** until the agent reads it: its `user` item, with the
+  `queue_id`, is added then, where the agent read it. The chat is `working`
+  until the message is answered.
+  - The same `queue_id` never makes two messages. Sent again while it is
+    held: `202`. Sent again after it was read: `201` with the item it became.
+    With no turn running it is sent at once, as any message (`201`).
+  - `DELETE /chats/{id}/queue/{queue_id}` takes a held message back. The
+    agent then never reads it.
+  - `POST /interrupt` takes back everything the agent holds before it stops
+    the turn: the agent would start on it as soon as it has let go. The
+    messages are still in the queue of the client that sent them.
+  - A message is not given to a turn that is being stopped (`400`, "still
+    working"), and one without a `queue_id` is refused during a turn as before.
+  - When a turn fails while the agent holds a message, the agent goes on to
+    that message by itself. The client's queue would have paused there.
+  - A message read in the middle of a turn is not a point the chat can be
+    rewound to: a conversation is copied up to the end of a turn.
+  - What the app has to tell the agent besides (the note about its
+    worktree, what the person ran in a shell) goes with a message that starts
+    a turn, not with one the agent holds: that one can be taken back.
+  - Codex and Antigravity: `holds` is absent, and nothing changes.
 - **A turn the agent starts by itself** is a turn like any other. Claude
   Code starts one when a task it left in the background ends (a sub-agent
   started with `run_in_background`): the chat is `working` again though
@@ -1458,6 +1498,7 @@ chat was last saved:
       context?,        // ContextUsage: how full the context window is
       limits?,         // RateLimit[]: the account's usage limits
       limit_stops?,    // how often one has since a person last wrote; missing: 0
+      holds?,          // true: the agent holds a message sent with a queue_id during a turn
       limit_stop?,     // LimitStop: a usage limit refused the last turn
       continue_at_reset?, // true: it goes on by itself when such a limit has reset
       other_mode?,     // the agent's mode when it is none of the four, e.g. "bypassPermissions"
@@ -1573,7 +1614,7 @@ null, an empty list or false); a daemon from before the field never sends it:
 
 | type | Fields | Notes |
 |---|---|---|
-| `user` | `text`, `images?` | A message a person sent. `images`: `{ path, name, media_type, width, height }[]`, its pictures; absent when there are none, and `text` is then never empty. Draw one with `GET /api/fs/image` (its folder as `root`, its file name as `path`); the file can be gone |
+| `user` | `text`, `images?`, `queue_id?` | A message a person sent. `queue_id`: the one it was sent with, if any ("A message during a turn"). `images`: `{ path, name, media_type, width, height }[]`, its pictures; absent when there are none, and `text` is then never empty. Draw one with `GET /api/fs/image` (its folder as `root`, its file name as `path`); the file can be gone |
 | `assistant` | `text`, `streaming`, `subagent` | The agent's text, or a sub-agent's. While `streaming` is true more arrives as `delta` events |
 | `tool` | `tool`, `kind`, `target`, `description`, `status`, `added`, `removed`, `subagent`, `summary`?, `output`?, `diff`?, `diff_truncated`?, `background`? | One tool call |
 | `subagent` | `name`, `description`, `prompt`, `status`, `background`?, `activity`?, `tool_uses`?, `tokens`?, `duration_ms`?, `result`?, `subagent`?, `started_at_ms`? | A sub-agent the agent started. `name` is its type, e.g. `Explore`; `prompt` is the task as the agent wrote it |
@@ -1990,7 +2031,13 @@ What a Claude Code chat does and does not do:
   change of mode or effort. If the CLI refuses the rule, or its
   first message comes before an answer about it, the chat says so.
   Agents in a terminal are not given it.
-- **One turn at a time.** A message sent during a turn is refused, not queued.
+- **One turn at a time.** A message sent during a turn is refused, unless
+  it has a `queue_id` and the CLI holds messages ("A message during a turn"
+  above): a `user` line written to the CLI during a turn is read after the
+  tool call that runs. The line carries a `uuid` the daemon makes for it, new each time
+  the message is given to the CLI; the
+  CLI's `command_lifecycle` lines (`queued`, `started`, `cancelled`) say
+  what becomes of it, and `cancel_async_message` takes it back.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is
   thinking is the session's `activity`: from the `content_block_start` of a
   `thinking` block in the agent's own stream to the next block or stop, with
@@ -2611,7 +2658,8 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   first message is `POST /chats` with the prompt; later ones `POST
   /messages`. While a turn runs the send button is Stop (`/interrupt`), and
   so is Escape in the text bar and the command `agents.stop` ("Stop agent");
-  Enter queues the message for when the turn ends (see "Chat sessions").
+  Enter queues the message: for the agent's next step in a chat that
+  `holds`, else for when the turn ends (see "Chat sessions").
   Enter while the chat's transcript still loads queues the message too. A
   message sent after the agent's process has gone (`running: false`) goes to
   the same chat when the daemon says it can start the agent again
