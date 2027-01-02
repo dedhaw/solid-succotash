@@ -283,7 +283,11 @@ export interface TranscriptProps {
   thinking: boolean;
   /** What it is doing meanwhile, when it says so: compacting, in place of the dots. */
   activity?: ChatActivity | undefined;
-  /** What the turn has written so far, in tokens: a count beside the dots, which goes up. */
+  /**
+   * What the turn has written so far, in tokens: a count that goes up, there
+   * for as long as the turn runs. Beside the dots, and alone on the line
+   * while something else says that the agent works (its words, a running call).
+   */
   turnTokens?: number | undefined;
   /** Something the app could not do (send, answer), said under the transcript. */
   error: string | null;
@@ -510,7 +514,9 @@ export function Transcript({
   // The dots say that it works: the words are the count beside them, or that it compacts.
   const written = useCountUp(turnTokens);
   const doing = activityText(activity, written);
-  const dots = activity?.kind !== "compacting";
+  const dots = thinking && activity?.kind !== "compacting";
+  // The count stays while the agent writes or runs something: the line is there for it alone.
+  const waiting = thinking || doing !== null;
 
   // What makes the transcript taller: more rows, more text in the last one, the dots.
   const last = items[items.length - 1];
@@ -527,12 +533,12 @@ export function Transcript({
   // Any other change to a row counts too: to fold an answered card it is laid
   // out small for a moment, and the browser moves the view up to fit. That is
   // not the reader leaving the end.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: arranged, tail, thinking and error are what changes the height
+  // biome-ignore lint/correctness/useExhaustiveDependencies: arranged, tail, waiting and error are what changes the height
   useLayoutEffect(() => {
     const added = count > counted.current;
     counted.current = count;
     if (stick.current) toEnd(added && wasLoaded.current);
-  }, [arranged, count, tail, thinking, error]);
+  }, [arranged, count, tail, waiting, error]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `sent` is the trigger
   useLayoutEffect(() => {
@@ -638,7 +644,7 @@ export function Transcript({
             {error}
           </div>
         ) : null}
-        <div className={thinking ? "ag-thinking ag-on" : "ag-thinking"} aria-hidden="true">
+        <div className={waiting ? "ag-thinking ag-on" : "ag-thinking"} aria-hidden="true">
           {dots ? (
             <>
               <i />

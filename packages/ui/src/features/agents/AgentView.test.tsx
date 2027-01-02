@@ -903,6 +903,14 @@ describe("a running chat", () => {
     // A sub-agent's row still says that it works: no dots under it.
     emit("session", chat({ seq: 11 }));
     expect(line).not.toHaveClass("ag-on");
+    // The turn's count is under it all the same, and goes up to the next number.
+    emit("session", chat({ seq: 12, turn_tokens: 300 }));
+    expect(line).toHaveClass("ag-on");
+    expect(line.querySelector("i")).toBeNull();
+    expect(line.textContent).toBe("300 tokens");
+    emit("session", chat({ seq: 13, turn_tokens: 420 }));
+    await waitFor(() => expect(line.textContent).toBe("420 tokens"), { timeout: 3000 });
+    expect(line.querySelector("i")).toBeNull();
   });
 
   it("tells the status line how full the context is, and warns of a limit", async () => {

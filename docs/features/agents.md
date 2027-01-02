@@ -1587,8 +1587,9 @@ have nothing to say, and a daemon from before them never sends them:
 - `turn_tokens` is what the agent has written in the turn that is running,
   so far, in tokens: the provider's own count of each answer of the turn
   that is complete, and a running count of the one being written (its
-  thinking as the provider guesses it, its text and tool input at four
-  characters a token). The provider's count takes the running one's place
+  thinking as the provider guesses it, its text and tool input at the
+  characters a token that the chat's complete answers had, three until it
+  has shown that). The provider's count takes the running one's place
   when the answer is complete, so the number can step back a little. The
   turn's `result` item has the final count. Absent when no turn runs, over
   a restart, and for a provider that does not say (Codex). A change of it
@@ -2048,7 +2049,12 @@ What a Claude Code chat does and does not do:
   answer's `message_delta` has `usage.output_tokens`, thinking included, and
   those of a turn add up to its `result`'s. Until an answer has one it is
   counted as it comes: the `thinking_tokens` of its thinking blocks, and the
-  characters of its text and tool input, four to a token. The
+  characters of its text and tool input. Those are three to a token (1,684
+  characters of prose were 578 tokens) until the chat's own complete answers
+  have shown their rate: the characters they had, and their `output_tokens`
+  less `output_tokens_details.thinking_tokens`, once that is 100 tokens and
+  between two and six characters a token. The rate is the chat's, and is
+  kept from turn to turn. The
   `output_tokens` of `message_start` and of `assistant` lines is a
   placeholder and is not read, nor is a sub-agent's stream.
 - **A line has a limit.** What the CLI prints is read line by line, for every
@@ -2929,7 +2935,10 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
     not count the turn, a thinking `activity` that has a count puts that
     there, "~269 tokens". A `compacting` activity reads "Compacting the
     conversation…" in place of the dots. The line shows for an `activity` also while a sub-agent or a
-    command runs: it is the agent's own.
+    command runs: it is the agent's own. The count stays for the whole
+    turn: while the agent's words arrive or a call of its runs, the dots
+    go (those say that it works) and the count is alone on the line,
+    still going up.
   - **Copy** (`Copy.tsx`): a code block has a bar with its language's name
     ("text" when none is given) and Copy; a user bubble has Copy under its
     right end (beside "Show more" on a long one), never beside it, where a
