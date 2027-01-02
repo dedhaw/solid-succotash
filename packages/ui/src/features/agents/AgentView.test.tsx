@@ -4136,17 +4136,72 @@ describe("the model", () => {
     expect(selector("Claude Code, Fable 5.2")).toBeInTheDocument();
   });
 
-  it("cannot change while a turn runs", async () => {
+  it("changes the model under a turn that runs", async () => {
     const user = userEvent.setup();
-    hold({ session: chat({ status: "working" }), items: [said("i1", "Go")] });
+    hold({
+      session: chat({ status: "working", requested_model: null }),
+      items: [said("i1", "Go")],
+    });
     withCodex();
     await show();
     await screen.findByText("Go");
 
     await user.click(selector("Claude Code, Default"));
+    expect(row("Codex", "Default")).toBeEnabled();
+    await user.click(row("Claude Code", "Fable 5.2"));
+
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: FABLE.id },
+    });
+    // The same chat, and its turn goes on.
+    expect(onlyTab().ref).toBe("c1");
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+    await user.click(selector("Claude Code, Fable 5.2"));
+    expect(row("Claude Code", "Fable 5.2")).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("leaves a turn that runs to finish when another harness is picked", async () => {
+    const user = userEvent.setup();
+    hold({ session: chat({ status: "working" }), items: [said("i1", "Go")] });
+    withCodex(true);
+    await show();
+    await screen.findByText("Go");
+
+    await user.click(selector("Claude Code, Default"));
+    await user.click(row("Codex", "GPT-5.2 Codex"));
+
+    expect(selector("Codex, GPT-5.2 Codex")).toBeInTheDocument();
+    expect(onlyTab().ref).toBeUndefined();
+    expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(0);
+    expect(calls("POST", "/api/agents/chats/c1/stop")).toHaveLength(0);
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
+  });
+
+  it("cannot change while the first message is on its way to a chat that is not there yet", async () => {
+    const user = userEvent.setup();
+    withCodex();
+    await show();
+    // The daemon does not answer the start yet, and says nothing of the chat.
+    let answer: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    api.mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+      if (path !== "/api/agents/chats" || options?.method !== "POST") return route(path, options);
+      await gate;
+      return route(path, options);
+    });
+    await user.type(box(), "Go{Enter}");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats")).toHaveLength(1));
+
+    await user.click(selector("Claude Code, Default"));
     expect(row("Codex", "Default")).toBeDisabled();
     expect(row("Claude Code", "Fable 5.2")).toBeDisabled();
     expect(row("Claude Code", "Default, Opus 5.5")).toBeEnabled();
+
+    // Once the chat is there, they can be picked again.
+    await act(async () => answer());
+    await waitFor(() => expect(row("Claude Code", "Fable 5.2")).toBeEnabled());
   });
 });
 

@@ -864,7 +864,10 @@ All under `/api/agents`. Errors use the usual `{ code, message }` body.
   afterwards. A restored chat is started again in the mode it was in.
 - `model` at the start is passed to the CLI with the provider's model flag
   (Claude Code: `--model <id>`) and is the session's `requested_model`.
-  `POST /model` changes the model of a live chat, from its next turn on:
+  `POST /model` changes the model of a live chat, also in the middle of a
+  turn, which goes on (the daemon holds nothing back: each CLI answers the
+  change at once; what the running turn does with it is said with each
+  harness below):
   `{ "model": "sonnet" }`, or `{ "model": null }` for the CLI's own default.
   It answers with the session, whose `requested_model` is already the new
   one, and publishes `session`. It answers `400 invalid` for a model that is
@@ -1909,8 +1912,12 @@ What a Claude Code chat does and does not do:
   with `model: "sonnet"` and no prompt, `POST /model` with `haiku` (the
   session's `model` became `claude-haiku-5-5`), with an unknown model
   (`requested_model` went back to `haiku`) and with null (`model` became the
-  default's). That a turn then runs on the new model, and `--model` together
-  with `--resume`, were not exercised with the real CLI.
+  default's). In the middle of a turn, with the real CLI and a real model
+  (2.1.352): a turn started on `haiku` called `Bash` (`sleep 5`); `set_model`
+  with `sonnet`, sent while the command ran, was answered `success` at once,
+  and the turn's next request, the answer after the command, came from
+  `claude-sonnet-5-5` (the `result` line's `modelUsage` named both). `--model`
+  together with `--resume` was not exercised with the real CLI.
 - **What hooks and the harness say to the person** becomes a `notice` item.
   Seen from Claude Code 2.1.352, with hooks set up for it:
   - a `system`/`informational` line (`content`, `level`): a hook's
@@ -2164,7 +2171,11 @@ What a Codex chat does and does not do (`chat/codex.rs`,
   field says why and has Interrupt (Escape does the same), and closing the tab
   does not stop the chat (`StillWorking.tsx`).
 - The model and the effort are said when the conversation is opened, and
-  changed from the next turn on. "Default" is looked up (the person's setting,
+  changed from the next turn on. A change in the middle of a turn is taken
+  too (`thread/settings/update` was answered at once, with a
+  `thread/settings/updated` after it, and the turn went on to its end:
+  checked with 0.180.0 and a real model; which model then answered was not
+  looked at). "Default" is looked up (the person's setting,
   else what Codex lists as its default), since Codex cannot be told to forget
   one. Codex takes any name for a model; a wrong one fails the next turn.
 - After a restart `thread/resume` goes on with the conversation, in the
@@ -2263,7 +2274,9 @@ and nothing with a real model.
   ends both. A command that agy starts to stay (`IsDaemon`) lets the turn end.
   It has a row as running in the background and ends with the chat's process.
 - **Sub-agents** have a row each with what they run. The turn ends after them.
-- **The model** is changed with the next message at the latest. Its name says
+- **The model** is changed with the next message at the latest; in the
+  middle of a turn `session/set_model` is answered at once and the turn goes
+  on (checked with agy and a real model). Its name says
   the thinking level (`gemini-3.8-flash-low`), so there is no separate choice.
 - agy gives a file before and after a change; `line_diff.rs` finds the lines.
 - After a restart `session/resume` goes on with the conversation.
@@ -3062,8 +3075,11 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   (`POST /chats/{id}/model`); picking one of another provider starts a new
   empty chat on the tab (the old one stays on the daemon, and its agent is
   stopped as `/clear` stops it; a queue pauses); with no live chat
-  the pick is used for the next start. Everything but the current row is
-  disabled while a turn runs. The last pick is the default of the next empty
+  the pick is used for the next start. A turn that runs is no obstacle: the
+  model changes under it, and a pick of another provider leaves the chat to
+  finish its turn, as `/clear` does. Everything but the current row is
+  disabled only while a first message is on its way to a chat the daemon has
+  not answered with yet. The last pick is the default of the next empty
   chat (`localStorage["agents.harness"]` for the provider,
   `localStorage["agents.model"]` for the model), else the first listed
   provider with `chat: true` and its default. A daemon without `GET /models`

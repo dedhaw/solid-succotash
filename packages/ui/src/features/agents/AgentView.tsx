@@ -771,6 +771,10 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
 
   const turn = session?.status === "working" || session?.status === "needs";
   const busy = turn || pendingShown;
+  // The model can change under a turn that runs: the agent takes it with its
+  // next request. Not while the first message is on its way to a chat the
+  // daemon has not answered with yet: there is nothing to change then.
+  const canPick = session !== null || !pendingShown;
   /** The turn is over and a sub-agent goes on; a message can be sent all the same. */
   const stillWorking = !turn && session?.still_working === true;
   /** The agent waits for a pull request's checks, merges one, or monitors one. */
@@ -1718,7 +1722,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           null;
         // A name only the agent's CLI knows (`sonnet`) is the agent's to take.
         if (!section || (!model && wanted !== "default")) return false;
-        if (busy) setError("The model can be changed when the agent is done.");
+        if (!canPick) setError("The model can be changed once the chat has started.");
         else if ((model?.id ?? null) !== modelId) pickModel(section, model);
         return true;
       }
@@ -1865,8 +1869,8 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     if (ofModel) {
       setText("");
       if (choice.current) return;
-      if (busy) {
-        setError("The model can be changed when the agent is done.");
+      if (!canPick) {
+        setError("The model can be changed once the chat has started.");
         return;
       }
       const section = models?.find((entry) => entry.provider === providerId);
@@ -2482,7 +2486,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
                 tabId={tab.id}
                 placement="up"
                 current={current}
-                canChange={!busy}
+                canChange={canPick}
                 onPick={pickModel}
                 onDone={focusInput}
               />
@@ -2766,7 +2770,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           tabId={tab.id}
           placement="down"
           current={current}
-          canChange={!busy}
+          canChange={canPick}
           onPick={pickModel}
           onDone={focusInput}
         />

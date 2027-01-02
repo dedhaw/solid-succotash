@@ -2105,6 +2105,48 @@ async fn the_model_of_a_running_chat_can_be_changed_and_survives_a_restart() {
 }
 
 #[tokio::test]
+async fn the_model_changes_in_the_middle_of_a_turn_which_goes_on() {
+    let h = Harness::new();
+    let session = h.start(Some("hang on")).await;
+    h.until(&session.id, |transcript| {
+        texts(transcript) == vec!["Thinking"]
+    })
+    .await;
+
+    // Not held back until the turn ends: each CLI takes it at once.
+    let changed = h
+        .agents
+        .chat
+        .set_model(&session.id, Some("opus".into()))
+        .unwrap();
+    assert_eq!(changed.requested_model.as_deref(), Some("opus"));
+    assert_eq!(changed.status, ChatStatus::Working);
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.model.as_deref() == Some("full-opus")
+        })
+        .await;
+    assert_eq!(transcript.session.status, ChatStatus::Working);
+    assert_eq!(texts(&transcript), vec!["Thinking"]);
+
+    // One it does not know goes back to the last one, and the turn goes on.
+    h.agents
+        .chat
+        .set_model(&session.id, Some("no-such-model".into()))
+        .unwrap();
+    let transcript = h
+        .until(&session.id, |transcript| {
+            transcript.session.requested_model.as_deref() == Some("opus")
+        })
+        .await;
+    assert_eq!(transcript.session.status, ChatStatus::Working);
+
+    h.agents.chat.interrupt(&session.id).unwrap();
+    let transcript = h.until_status(&session.id, ChatStatus::Idle).await;
+    assert_eq!(transcript.session.model.as_deref(), Some("full-opus"));
+}
+
+#[tokio::test]
 async fn a_change_of_model_is_refused_for_a_bad_model_or_an_ended_chat() {
     let h = Harness::new();
     let session = h.start(None).await;

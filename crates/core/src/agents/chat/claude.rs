@@ -40,7 +40,9 @@
 //!   model of the running process; without `model` it goes back to the
 //!   default. The answer is a `control_response`: `success` with the model's
 //!   full name in `response.model`, or `error` for a model it does not know
-//!   (checked by sending both, without a turn).
+//!   (checked by sending both, without a turn). In the middle of a turn it
+//!   is answered at once too, and the turn's next request to a model goes to
+//!   the new one (checked with a turn that waited for a command).
 //!
 //! - A `control_request` with subtype `apply_flag_settings` and `settings:
 //!   { "effortLevel": "low" }` changes the effort of the running process from
