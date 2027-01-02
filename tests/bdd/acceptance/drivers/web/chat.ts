@@ -155,6 +155,28 @@ export const verbs = {
     return { held: !now.turn && now.paused && now.waits.join() === body.message, ...now };
   },
 
+  /**
+   * Whether a message that waited is now one Dana said in the conversation,
+   * and waits no more. Looked at again a moment later: a message the app
+   * sends a second time shows only then.
+   */
+  async saidFromQueue(
+    ctx: VerbContext,
+    body: { message: string },
+  ): Promise<Queue & { said: boolean; mine: string[] }> {
+    const wanted = JSON.stringify(body.message);
+    const all = await said(
+      ctx,
+      "Wait for the message among what Dana said",
+      `(value) => value.mine.some((one) => one.includes(${wanted}))`,
+    );
+    const now = await queue(ctx, "See that nothing waits", "(value) => value.waits.length === 0");
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const later = await said(ctx, "Read the conversation again", "() => true");
+    const times = later.mine.filter((one) => one.includes(body.message)).length;
+    return { said: times === 1 && now.waits.length === 0, mine: later.mine, ...now };
+  },
+
   /** Sends what the queue holds, with the button beside "Queue paused". */
   async release(ctx: VerbContext, body: { message: string }): Promise<{ answered: boolean }> {
     await clickText(
