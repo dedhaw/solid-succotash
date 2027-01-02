@@ -251,6 +251,11 @@
     opacity: 1;
   }
 
+  /* The drawer's lists follow one another: Agents is not sent to its end. */
+  .sb-ws-sec {
+    flex: 0 1 auto;
+  }
+
   /* Where a repository is tells two of one name apart: whole, under the name. */
   .wl-running {
     padding-right: max(16px, env(safe-area-inset-right));

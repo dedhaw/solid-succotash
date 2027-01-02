@@ -10,6 +10,7 @@ import { resetWorkspace, tabWorkspace, useWorkspace } from "../../app/workspace/
 import { SPAWN_SETTLE_MS, useWorkspaceSync } from "../../app/workspace/sync";
 import type { DaemonEvent } from "../../lib/events";
 import { AUTH_PATH, GROUPED, SWARM_PATH } from "../../test/groups";
+import { stubViewport } from "../mobile/testing";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
 import { agentForTab, chatForTab } from "./AgentView";
 import { resetAgentData, STAY_MS, staysIn, useAgentData } from "./agentData";
@@ -3779,6 +3780,80 @@ describe("the model", () => {
       "aria-expanded",
       "false",
     );
+  });
+
+  it("stays on the text bar under a tab strip, and the menu opens beside the button pressed", async () => {
+    const user = userEvent.setup();
+    await show();
+    act(() => workspace().openTab("term"));
+    act(() => workspace().activateTab(workspace().panes[0]?.id ?? "", onlyTab().id));
+    expect(workspace().panes).toHaveLength(1);
+    expect(workspace().panes[0]?.tabs).toHaveLength(2);
+
+    const view = screen.getByTestId(`view-${onlyTab().id}`);
+    expect(view.querySelector(".ag-root")).toHaveAttribute("data-solo", "false");
+    expect(view.querySelector(".ag-root")).toHaveAttribute("data-sel", "true");
+    const onBar = within(view).getByRole("button", {
+      name: "Agent model: Claude Code, Default",
+    });
+    const onTab = screen.getByRole("button", { name: "Change model" });
+    expect(onBar).not.toHaveAttribute("tabindex");
+
+    await user.click(onBar);
+    expect(screen.getByRole("menu", { name: "Agent model" })).toHaveClass("ag-menu-up");
+    expect(onBar).toHaveAttribute("aria-expanded", "true");
+    expect(onTab).toHaveAttribute("aria-expanded", "false");
+
+    // The other button moves the menu to itself: it does not close it.
+    await user.click(onTab);
+    expect(screen.getByRole("menu", { name: "Agent model" })).toHaveClass("ag-menu-down");
+    expect(onBar).toHaveAttribute("aria-expanded", "false");
+    expect(onTab).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(onTab);
+    expect(onTab).toHaveAttribute("aria-expanded", "false");
+    expect(useAgentData.getState().menu).toBeNull();
+
+    // From either one, a pick is the tab's.
+    await user.click(onBar);
+    await user.click(row("Claude Code", "Fable 5.2"));
+    expect(
+      within(view).getByRole("button", { name: "Agent model: Claude Code, Fable 5.2" }),
+    ).toHaveTextContent("Fable 5.2");
+  });
+
+  it("is on the tab alone in a pane beside another", async () => {
+    await show();
+    const agent = onlyTab().id;
+    act(() => workspace().openTab("term"));
+    const term = workspace().panes[0]?.tabs[1]?.id ?? "";
+    act(() => workspace().splitPane(workspace().panes[0]?.id ?? "", "right", term));
+    expect(workspace().panes).toHaveLength(2);
+    expect(screen.getByTestId(`view-${agent}`).querySelector(".ag-root")).toHaveAttribute(
+      "data-sel",
+      "false",
+    );
+    expect(
+      within(screen.getByTestId(`view-${agent}`)).getByRole("button", {
+        name: "Agent model: Claude Code, Default",
+        hidden: true,
+      }),
+    ).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("is on the tab alone under a phone's tab strip", async () => {
+    stubViewport(true);
+    try {
+      await show();
+      act(() => workspace().openTab("term"));
+      expect(workspace().panes).toHaveLength(1);
+      expect(screen.getByTestId(`view-${onlyTab().id}`).querySelector(".ag-root")).toHaveAttribute(
+        "data-sel",
+        "false",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("starts the chat with the model picked, and remembers the pick", async () => {

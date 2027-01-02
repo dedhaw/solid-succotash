@@ -87,6 +87,8 @@ interface AgentData {
   fresh: Record<string, true>;
   /** Id of the tab whose model menu is open. */
   menu: string | null;
+  /** Which of its two buttons opened it: the selector on the text bar, or the tab. It opens beside that one. */
+  menuFrom: "bar" | "tab";
   /**
    * Agents whose home just became another worktree, and the worktree they
    * left, by agent id. The tab that shows one keeps showing it there
@@ -124,7 +126,8 @@ interface AgentData {
   /** The effort a tab's chat turned out to have, as `noteModel`. */
   noteEffort: (tabId: string, providerId: string, effort: string | null) => void;
   setFresh: (tabId: string, worktree: string, fresh: boolean) => void;
-  toggleMenu: (tabId: string) => void;
+  /** Opens the menu beside the button pressed; a second press of that button closes it. */
+  toggleMenu: (tabId: string, from?: "bar" | "tab") => void;
   closeMenu: () => void;
 }
 
@@ -280,6 +283,7 @@ export const useAgentData = create<AgentData>((set, get) => ({
   pickedEffort: {},
   fresh: {},
   menu: null,
+  menuFrom: "tab",
   staying: {},
 
   loadProviders: async () => {
@@ -445,7 +449,11 @@ export const useAgentData = create<AgentData>((set, get) => ({
     else return;
     set({ fresh: next });
   },
-  toggleMenu: (tabId) => set({ menu: get().menu === tabId ? null : tabId }),
+  toggleMenu: (tabId, from = "tab") => {
+    const { menu, menuFrom } = get();
+    if (menu === tabId && menuFrom === from) set({ menu: null });
+    else set({ menu: tabId, menuFrom: from });
+  },
   closeMenu: () => {
     if (get().menu !== null) set({ menu: null });
   },
@@ -470,6 +478,7 @@ export function resetAgentData(): void {
     pickedEffort: {},
     fresh: {},
     menu: null,
+    menuFrom: "tab",
     staying: {},
   });
 }

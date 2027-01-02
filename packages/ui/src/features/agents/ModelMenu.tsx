@@ -4,8 +4,10 @@
  * models chosen for the menu: three of those its CLI lists, until more are
  * added under Settings > Accounts. The row of the tab's provider and model
  * is checked, and is there whatever was chosen.
- * It opens upwards from the selector on the text bar when the tab is alone,
- * and in the pane's top-left corner (under the tab) otherwise.
+ * It opens upwards from the selector on the text bar, and in the pane's
+ * top-left corner (under the tab) from the tab's button. An agent with the
+ * whole stage under a tab strip has both buttons, and the menu opens beside
+ * the one pressed.
  */
 import { Check } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";

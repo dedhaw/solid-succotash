@@ -128,7 +128,8 @@ function AgentLabel({ tab, active, worktree }: TabLabelProps) {
 
 /** Opens the model menu of the tab in front. */
 function ModelButton({ tab }: Pick<TabLabelProps, "tab">) {
-  const open = useAgentData((state) => state.menu === tab.id);
+  // Opened from the selector on the text bar, the menu is that one's.
+  const open = useAgentData((state) => state.menu === tab.id && state.menuFrom === "tab");
   return (
     <button
       type="button"
@@ -144,7 +145,7 @@ function ModelButton({ tab }: Pick<TabLabelProps, "tab">) {
         const workspace = useWorkspace.getState();
         const pane = findTab(workspace, (other) => other.id === tab.id)?.pane;
         if (pane) workspace.focusPane(pane.id);
-        useAgentData.getState().toggleMenu(tab.id);
+        useAgentData.getState().toggleMenu(tab.id, "tab");
       }}
     >
       <ChevronDown size={12} aria-hidden="true" />

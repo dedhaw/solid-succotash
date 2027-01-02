@@ -40,6 +40,7 @@ import { DaemonError } from "../../lib/daemon";
 import { dropFailure, filesOf, hasFiles, keepFiles } from "../../lib/drops";
 import { focusForTyping, isTouchOnly } from "../../lib/touch";
 import { rankPaths } from "../editor/quickOpen";
+import { useNarrow } from "../mobile/drawer";
 import { Dictation } from "../models/Dictation";
 import { StatusPills } from "../statusline/StatusPills";
 import type { TabViewProps } from "../tabs";
@@ -468,6 +469,14 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
   useAgentFeed();
   const workspace = useWorkspace((state) => tabWorkspace(state, tab));
   const solo = useSolo();
+  // The selector on the text bar: there when the agent has the whole stage,
+  // tab strip or not (then the tab has the model menu's button too). In a
+  // pane beside others, and on a phone, the tab alone has it.
+  const whole = useWorkspace((state) => state.panes.length === 1);
+  const narrow = useNarrow();
+  const onBar = solo || (whole && !narrow);
+  // The menu opens beside the button pressed: up from the bar, or down under the tab.
+  const menuUp = useAgentData((state) => onBar && (solo || state.menuFrom === "bar"));
   /** The pane reaches the stage's bottom-left corner, where the sidebar's pill sits. */
   const corner = useWorkspace((state) => {
     const rect = paneRects(state.tree)[paneId];
@@ -1693,7 +1702,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
       case "model": {
         // Nothing named: the model menu has them all.
         if (args === "") {
-          if (!menuOpen) toggleMenu(tab.id);
+          if (!menuOpen) toggleMenu(tab.id, onBar ? "bar" : "tab");
           return true;
         }
         const section = models?.find((entry) => entry.provider === providerId);
@@ -2302,6 +2311,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
     <div
       className={focus ? "ag-root ag-focus" : "ag-root"}
       data-solo={solo}
+      data-sel={onBar}
       data-corner={corner}
       data-visible={visible}
       data-mode={chatMode ? "chat" : "terminal"}
@@ -2454,12 +2464,12 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               type="button"
               className="ag-sel"
               aria-haspopup="menu"
-              aria-expanded={menuOpen && solo}
+              aria-expanded={menuOpen && menuUp}
               aria-label={`Agent model: ${name}, ${onModel}`}
               title={`${name}\nModel: ${onModel}`}
               data-ag-menu={tab.id}
-              tabIndex={solo ? undefined : -1}
-              onClick={() => toggleMenu(tab.id)}
+              tabIndex={onBar ? undefined : -1}
+              onClick={() => toggleMenu(tab.id, "bar")}
             >
               <span className="ag-sel-dot" data-status={status} />
               <AgentLogo name={name} />
@@ -2467,7 +2477,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
               <span className="ag-sel-model">{onModel}</span>
               <ChevronDown size={12} aria-hidden="true" />
             </button>
-            {solo ? (
+            {menuUp ? (
               <ModelMenu
                 tabId={tab.id}
                 placement="up"
@@ -2750,7 +2760,7 @@ export function AgentView({ tab, paneId, visible, focused }: TabViewProps) {
           </div>
         ) : null}
       </div>
-      {solo ? null : (
+      {menuUp ? null : (
         <ModelMenu
           tabId={tab.id}
           placement="down"
