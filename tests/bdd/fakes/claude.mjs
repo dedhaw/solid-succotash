@@ -35,6 +35,13 @@
 //   greeting back"
 //   "please write a list"     asks to write the new file `shopping.txt`, writes
 //                             it, then says "Wrote shopping.txt" or "Left it: ..."
+//   "please tell the long     says a long story at once: forty chapters of
+//   story"                    paragraphs, lists and code, and reads a file
+//                             before each (nothing is read). Its last words:
+//                             "That is the whole story"
+//   "please tell it slowly"   says a story a few words at a time, for about
+//                             twenty seconds, as a model writes. Its last
+//                             words: "That was all of it"
 //   anything else             "Noted: <the message>"
 //
 // It keeps the rules it is given (the app's settings, "always allow") as the
@@ -293,6 +300,56 @@ function writeList() {
   );
 }
 
+/** One chapter of the story: a heading, paragraphs, a list and some code. */
+function chapter(n) {
+  const line = `In chapter ${n} the kettle was carried from one shelf to the next, and nothing was spilled on the way. `;
+  return [
+    `## Chapter ${n}`,
+    line.repeat(4).trim(),
+    `- the kettle of chapter ${n}\n- its lid, which rattles\n- the shelf it stands on, ${"which is long and made of oak and holds a good many things besides ".repeat(3).trim()}`,
+    `\`\`\`sh\n# chapter ${n}\nfor shelf in top middle bottom; do\n  echo "move the kettle to the $shelf shelf"\ndone\n\`\`\``,
+    line.repeat(3).trim(),
+  ].join("\n\n");
+}
+
+const CHAPTERS = 40;
+
+/** Says the long story at once, reading a file before each chapter. */
+function tellLongStory() {
+  for (let n = 1; n <= CHAPTERS; n++) {
+    const id = `toolu_${randomUUID()}`;
+    const path = join(process.cwd(), `chapter-${n}.md`);
+    assistant({ type: "tool_use", id, name: "Read", input: { file_path: path } });
+    result(id, `the notes for chapter ${n}`, false);
+    assistant({ type: "text", text: chapter(n) });
+  }
+  return "That is the whole story";
+}
+
+const pause = (ms) => new Promise((later) => setTimeout(later, ms));
+
+/** Says a story a few words at a time, as the CLI prints what a model writes. Null: stopped. */
+async function tellSlowly() {
+  let stopped = false;
+  waiting.set("me", () => {
+    stopped = true;
+  });
+  const event = (body) => out({ type: "stream_event", parent_tool_use_id: null, event: body });
+  const text = Array.from({ length: 12 }, (_, at) => chapter(at + 1)).join("\n\n");
+  const words = text.split(/(?<=\s)/);
+  event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+  for (let at = 0; at < words.length && !stopped; at += 4) {
+    const delta = { type: "text_delta", text: words.slice(at, at + 4).join("") };
+    event({ type: "content_block_delta", index: 0, delta });
+    await pause(25);
+  }
+  event({ type: "content_block_stop", index: 0 });
+  waiting.delete("me");
+  if (stopped) return null;
+  assistant({ type: "text", text });
+  return "That was all of it";
+}
+
 async function answerTo(text) {
   if (text.startsWith("The app was closed during this turn")) {
     if (said.at(-1) === "please run the slow job") return runSlowJob();
@@ -313,6 +370,8 @@ async function answerTo(text) {
     return changeGreeting("good morning", "greetings");
   }
   if (text === "please write a list") return writeList();
+  if (text === "please tell the long story") return tellLongStory();
+  if (text === "please tell it slowly") return tellSlowly();
   if (text === "please run the slow job") {
     return (await run({ command: SLOW_JOB }))?.startsWith("Ran") ? runSlowJob() : null;
   }
