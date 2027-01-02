@@ -3040,9 +3040,11 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   with its answer, or "Not answered". The bell's list and the notification
   say "Claude Code asks Which colour?": a click goes to the chat, where it
   is answered.
-- **Model**: with no tab strip it is a selector on the text bar's top-left;
-  with one, the tab in front has the provider, its model and the menu button
-  together, before the chat's title. Both say the model the agent is on
+- **Model**: it is a selector on the text bar's top-left while the agent
+  has the whole stage (not in a pane beside others, nor on a phone); under a
+  tab strip the tab in front has the provider, its model and the menu button
+  together, before the chat's title. With both, the menu opens beside the
+  one pressed. Both say the model the agent is on
   (`runningModel.ts`): the chat's `model`, in words ("claude-opus-5-5" is
   "Opus 5.5"); until the agent has reported one, and for a terminal agent,
   the model it was asked for; with neither, "Default". A chat whose agent is

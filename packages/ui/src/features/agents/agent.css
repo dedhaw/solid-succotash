@@ -1987,7 +1987,8 @@ label.ag-choice:hover {
   flex: none;
 }
 
-/* With a tab strip the harness is on the tab: the selector folds away. */
+/* In a pane beside others the harness is on the tab alone: the selector folds
+   away. An agent with the whole stage keeps it, tab strip or not (data-sel). */
 .ag-sel {
   position: relative;
   display: flex;
@@ -2020,7 +2021,7 @@ label.ag-choice:hover {
     visibility 0s linear var(--med);
 }
 
-.ag-root[data-solo="true"] .ag-sel {
+.ag-root[data-sel="true"] .ag-sel {
   height: 30px;
   max-width: 300px;
   overflow: visible;
@@ -2492,7 +2493,7 @@ label.ag-choice:hover {
   outline-offset: -1.5px;
 }
 
-.ag-root[data-solo="true"] .ag-bar {
+.ag-root[data-sel="true"] .ag-bar {
   border-top-left-radius: 0;
 }
 
@@ -2618,7 +2619,7 @@ label.ag-choice:hover {
   width: 0;
 }
 
-.ag-root[data-solo="true"] .ag-pills {
+.ag-root[data-sel="true"] .ag-pills {
   margin: 0 0 6px 18px;
 }
 

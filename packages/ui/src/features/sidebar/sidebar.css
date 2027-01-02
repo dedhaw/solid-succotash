@@ -64,6 +64,8 @@
 
 /* The lists share the tray's height, and Workspaces is the one that gives:
    it takes all the room the lists below it leave, and scrolls inside that.
+   With few workspaces it still takes that room, so the lists below it stand
+   at the tray's end and Workspaces has the tray's body to itself.
    It gives way only down to 55% of the tray (or to its own rows, when they
    are fewer: --sb-ws-need, which SidebarContents.tsx measures); past that
    the lists below run off the tray's end and the tray scrolls as a whole. */
@@ -79,7 +81,7 @@
 
 .sb-ws-sec {
   display: flex;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   flex-direction: column;
   min-height: min(var(--sb-ws-need, 0px), 55%);
 }

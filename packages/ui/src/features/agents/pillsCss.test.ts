@@ -24,7 +24,7 @@ it("keeps the pills and the row beside Start inside a pane narrower than they ar
 it("takes no room for the folded selector, which would let the pane scroll sideways", () => {
   expect(rule(".ag-sel")).toContain("overflow: hidden;");
   // Shown, its corner stands outside it.
-  expect(rule('.ag-root[data-solo="true"] .ag-sel')).toContain("overflow: visible;");
+  expect(rule('.ag-root[data-sel="true"] .ag-sel')).toContain("overflow: visible;");
 });
 
 it("lets no menu keep a least width that its pane does not have", () => {
