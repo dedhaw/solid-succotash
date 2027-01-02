@@ -81,7 +81,7 @@ async fn pictures_reach_the_agent_and_stay_in_the_transcript() {
         .await
         .unwrap();
     assert!(
-        matches!(&item.body, ChatItemBody::User { text, images } if text == "and this?" && images.len() == 1)
+        matches!(&item.body, ChatItemBody::User { text, images, .. } if text == "and this?" && images.len() == 1)
     );
     let done = h
         .until(&session.id, |transcript| {

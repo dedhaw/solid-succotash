@@ -14,13 +14,14 @@ use workspace_protocol::agents::{
 };
 use workspace_protocol::Event;
 
+use super::Sent;
 use super::{
     detail_size, make_room, mentions, worktree_evidence, WorktreeCall, WorktreeEvidence,
     CONTINUE_MESSAGE, SPAWN_WINDOW_MS, TOPIC, WORKTREE_CALL_WINDOW_MS,
 };
 use crate::agents::testing::{scripted_claude, FakeRunner, FakeSpawner};
 use crate::agents::{Service, FAN_OUT_WINDOW_MS};
-use crate::{Context, Error, EventBus};
+use crate::{Context, Error, EventBus, Result};
 
 mod effort;
 mod mcp;
@@ -243,6 +244,7 @@ async fn a_turn_streams_into_the_transcript_and_ends_done() {
             &ChatItemBody::User {
                 text: "hello there".into(),
                 images: Vec::new(),
+                queue_id: None,
             },
             &ChatItemBody::Assistant {
                 text: "Hello".into(),
@@ -551,6 +553,7 @@ fn old_items_lose_their_detail_when_a_chat_holds_too_much() {
         body: ChatItemBody::User {
             text: "long ".repeat(100),
             images: Vec::new(),
+            queue_id: None,
         },
     };
     // Ten bytes of output and nine of diff a row; what is said is not detail.
@@ -824,6 +827,7 @@ async fn malformed_lines_are_skipped_and_the_turn_goes_on() {
             &ChatItemBody::User {
                 text: "garbage in".into(),
                 images: Vec::new(),
+                queue_id: None,
             },
             // Among the garbage is a request the app does not know.
             &ChatItemBody::Notice {
@@ -1505,6 +1509,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
             &ChatItemBody::User {
                 text: "permission please".into(),
                 images: Vec::new(),
+                queue_id: None,
             },
             &ChatItemBody::Tool {
                 tool: "Bash".into(),
@@ -1555,6 +1560,7 @@ async fn a_chat_waiting_for_permission_is_continued_with_the_request_cleared() {
             &ChatItemBody::User {
                 text: CONTINUE_MESSAGE.into(),
                 images: Vec::new(),
+                queue_id: None,
             },
             &ChatItemBody::Assistant {
                 text: "Carrying on".into(),
@@ -1608,6 +1614,7 @@ async fn a_chat_working_on_a_turn_is_continued_with_its_text_and_sub_agents_clos
         == ChatItemBody::User {
             text: CONTINUE_MESSAGE.into(),
             images: Vec::new(),
+            queue_id: None,
         }));
 }
 
@@ -1863,6 +1870,7 @@ async fn a_chat_the_user_stopped_while_it_was_coming_back_stays_ended() {
         == ChatItemBody::User {
             text: CONTINUE_MESSAGE.into(),
             images: Vec::new(),
+            queue_id: None,
         }));
     again.agents.chat.flush();
     assert_eq!(again.saved(&session.id)["session"]["running"], false);
@@ -1895,6 +1903,7 @@ async fn a_chat_the_user_interrupted_while_it_was_coming_back_does_not_go_on() {
         == ChatItemBody::User {
             text: CONTINUE_MESSAGE.into(),
             images: Vec::new(),
+            queue_id: None,
         }));
 }
 
@@ -3455,6 +3464,7 @@ async fn a_moved_chat_cut_short_is_continued_in_its_home_after_a_restart() {
         == ChatItemBody::User {
             text: CONTINUE_MESSAGE.into(),
             images: Vec::new(),
+            queue_id: None,
         }));
     assert_eq!(transcript.session.home, h.new_worktree());
 }
@@ -4340,3 +4350,181 @@ mod awake;
 
 #[path = "seen_tests.rs"]
 mod seen;
+
+/// The `user` items of a transcript: what was said, and the queue id.
+fn said_as(transcript: &ChatTranscript) -> Vec<(&str, Option<&str>)> {
+    let said = transcript.items.iter().filter_map(|item| match &item.body {
+        ChatItemBody::User { text, queue_id, .. } => Some((text.as_str(), queue_id.as_deref())),
+        _ => None,
+    });
+    said.collect()
+}
+
+const QUEUED: &str = "7b0c6c4e-59a0-4d0a-9a53-0d1f6a8f4c11";
+const QUEUED_NEXT: &str = "7b0c6c4e-59a0-4d0a-9a53-0d1f6a8f4c12";
+
+impl Harness {
+    /// A chat whose agent is in a tool call that runs until it is nudged.
+    async fn working_slowly(&self, prompt: &str) -> ChatSession {
+        let session = self.start(Some(prompt)).await;
+        let running = |transcript: &ChatTranscript| {
+            transcript.session.holds
+                && transcript
+                    .items
+                    .iter()
+                    .any(|item| matches!(item.body, ChatItemBody::Tool { .. }))
+        };
+        self.until(&session.id, running).await.session
+    }
+
+    async fn queue(&self, id: &str, text: &str, queue_id: &str) -> Result<Sent> {
+        let chat = &self.agents.chat;
+        chat.send_queued(id, text, &[], Some(queue_id)).await
+    }
+}
+
+#[tokio::test]
+async fn a_message_queued_while_the_agent_works_is_read_at_its_next_step() {
+    let h = Harness::new();
+    let session = h.working_slowly("work slowly").await;
+    assert_eq!(session.status, ChatStatus::Working);
+
+    let held = h.queue(&session.id, "and the tests", QUEUED).await;
+    assert_eq!(held.unwrap(), Sent::Held);
+    // Sent again, it is still one message. One without an id is refused.
+    let again = h.queue(&session.id, "and the tests", QUEUED).await;
+    assert_eq!(again.unwrap(), Sent::Held);
+    let plain = h.agents.chat.send(&session.id, "hello").await;
+    assert!(
+        matches!(&plain, Err(Error::Invalid(message)) if message.contains("still working")),
+        "{plain:?}"
+    );
+    // The agent has not read it: it is not in the transcript.
+    let transcript = h.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(said_as(&transcript), vec![("work slowly", None)]);
+    assert_eq!(transcript.session.status, ChatStatus::Working);
+
+    // The tool call ends, and the agent reads the message in the same turn.
+    h.nudge(&session.id);
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(
+        said_as(&transcript),
+        vec![("work slowly", None), ("and the tests", Some(QUEUED))]
+    );
+    assert_eq!(texts(&transcript), vec!["Took 1"]);
+    assert_eq!(results(&transcript), 1);
+    // It is where the agent read it: after the call, before the answer.
+    let kinds: Vec<&str> = transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::User { .. } => Some("user"),
+            ChatItemBody::Tool { .. } => Some("tool"),
+            ChatItemBody::Assistant { .. } => Some("assistant"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, vec!["user", "tool", "user", "assistant"]);
+
+    // A client that sends it once more is told what became of it.
+    let items = transcript.items.len();
+    let sent = h.queue(&session.id, "and the tests", QUEUED).await.unwrap();
+    assert!(
+        matches!(&sent, Sent::Said(item) if matches!(&item.body, ChatItemBody::User { text, .. } if text == "and the tests")),
+        "{sent:?}"
+    );
+    let transcript = h.agents.chat.transcript(&session.id).unwrap();
+    assert_eq!(transcript.items.len(), items);
+    assert_eq!(transcript.session.status, ChatStatus::Done);
+}
+
+#[tokio::test]
+async fn a_queued_message_with_no_turn_running_is_sent_at_once() {
+    let h = Harness::new();
+    let session = h.start(Some("hello")).await;
+    h.until_status(&session.id, ChatStatus::Done).await;
+    let sent = h.queue(&session.id, "hello again", QUEUED).await.unwrap();
+    assert!(matches!(sent, Sent::Said(_)), "{sent:?}");
+    let transcript = h
+        .until(&session.id, |transcript| results(transcript) == 2)
+        .await;
+    assert_eq!(
+        said_as(&transcript),
+        vec![("hello", None), ("hello again", Some(QUEUED))]
+    );
+    let bad = h.queue(&session.id, "hello", "not-a-uuid").await;
+    assert!(matches!(bad, Err(Error::Invalid(_))), "{bad:?}");
+}
+
+#[tokio::test]
+async fn a_message_the_agent_holds_can_be_taken_back() {
+    let h = Harness::new();
+    let session = h.working_slowly("work slowly").await;
+    h.queue(&session.id, "one", QUEUED).await.unwrap();
+    h.queue(&session.id, "two", QUEUED_NEXT).await.unwrap();
+
+    h.agents.chat.withdraw(&session.id, QUEUED).await.unwrap();
+    let gone = h.agents.chat.withdraw(&session.id, QUEUED).await;
+    assert!(matches!(gone, Err(Error::NotFound(_))), "{gone:?}");
+
+    h.nudge(&session.id);
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(
+        said_as(&transcript),
+        vec![("work slowly", None), ("two", Some(QUEUED_NEXT))]
+    );
+    assert_eq!(texts(&transcript), vec!["Took 1"]);
+    // Read, it cannot be taken back.
+    let read = h.agents.chat.withdraw(&session.id, QUEUED_NEXT).await;
+    assert!(
+        matches!(&read, Err(Error::Invalid(message)) if message.contains("read this message")),
+        "{read:?}"
+    );
+}
+
+#[tokio::test]
+async fn stopping_the_turn_takes_back_what_the_agent_holds() {
+    let h = Harness::new();
+    let session = h.working_slowly("work slowly").await;
+    h.queue(&session.id, "one", QUEUED).await.unwrap();
+    h.agents.chat.interrupt(&session.id).unwrap();
+    // The chat rests: no answer is owed to a message that was taken back.
+    let transcript = h.until_status(&session.id, ChatStatus::Idle).await;
+    assert_eq!(said_as(&transcript), vec![("work slowly", None)]);
+    assert_eq!(results(&transcript), 1);
+    // The client still has it in its queue, and sends it when told to.
+    let sent = h.queue(&session.id, "hello", QUEUED).await.unwrap();
+    assert!(matches!(sent, Sent::Said(_)), "{sent:?}");
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Hello"]);
+}
+
+#[tokio::test]
+async fn a_held_message_the_turn_did_not_read_is_a_turn_of_its_own() {
+    let h = Harness::new();
+    let session = h.working_slowly("work slowly, then stop").await;
+    h.queue(&session.id, "one", QUEUED).await.unwrap();
+    h.nudge(&session.id);
+    // The first turn ends, and the chat works on: the message is owed one.
+    let transcript = h.until_status(&session.id, ChatStatus::Done).await;
+    assert_eq!(texts(&transcript), vec!["Worked", "Then took 1"]);
+    assert_eq!(results(&transcript), 2);
+    assert_eq!(
+        said_as(&transcript),
+        vec![("work slowly, then stop", None), ("one", Some(QUEUED))]
+    );
+    let order: Vec<&str> = transcript
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ChatItemBody::User { text, .. } | ChatItemBody::Assistant { text, .. } => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec!["work slowly, then stop", "Worked", "one", "Then took 1"]
+    );
+}

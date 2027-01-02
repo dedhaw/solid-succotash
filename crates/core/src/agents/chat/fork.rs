@@ -336,6 +336,7 @@ impl State {
             // Only the source waits for a limit, and only it was told to.
             limit_stop: None,
             limit_stops: 0,
+            holds: false,
             continue_at_reset: false,
             // They are of the source's process.
             mcp_servers: Vec::new(),
