@@ -251,8 +251,11 @@ Android:
 2. `make ios-init`, once per checkout. Creates `apps/mobile/src-tauri/gen/apple`
    and copies our icon into it from `apps/mobile/src-tauri/icons/ios` (the
    generated project has Tauri's; see [The app icon](#the-app-icon)).
-3. Start a daemon to connect to. The simulator shares the Mac's network, so
-   `make daemon` and then `127.0.0.1` with the token the daemon shows.
+3. Have a daemon to connect to. The simulator shares the Mac's network. For
+   what is open in the Mac app, switch on
+   [Let your phone connect](network.md#let-your-phone-connect-to-the-mac-app)
+   there, and pair with its `127.0.0.1` address by "Copy link". Or run
+   `make daemon` and enter `127.0.0.1` with the token the daemon shows.
 4. `make ios-sim SIM="iPhone 17"` builds a debug app with the UI inside it,
    installs it and opens it. Without `SIM` it uses the simulator that is
    already running. The connect screen appears.
@@ -269,7 +272,8 @@ For a real iPhone (not tried yet):
 - `make ios-dev ARGS="--host"` (the dev server must listen on the network;
   `vite.config.ts` honours `TAURI_DEV_HOST`), or a release build with
   `npm run tauri -w @workspace/mobile -- ios build`.
-- Run the daemon on the VPN address with a token:
+- Switch on "Let your phone connect" in the Mac app, or run a daemon on the VPN
+  address with a token:
   `WORKSPACE_TOKEN=<secret> cargo run -p workspace-daemon -- --host <vpn-ip>`.
 
 Android is the same shape: `make android-init`, then `make android-dev`.

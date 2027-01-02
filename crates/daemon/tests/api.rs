@@ -406,6 +406,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/network/probe", &["POST"]),
     ("/api/network/self", &["GET"]),
     ("/api/pair", &["GET", "POST", "DELETE"]),
+    ("/api/network/phone", &["GET", "PUT"]),
     ("/api/notify", &["GET", "POST", "DELETE"]),
     ("/api/notify/read", &["POST"]),
     ("/api/notify/x/read", &["POST"]),
@@ -471,11 +472,14 @@ fn no_route_is_declared_beside_the_token_check() {
     }
     for call in [".route(", ".nest(", ".merge(", "_service(", "fallback("] {
         assert!(!after.contains(call), "{call} after the token check");
-        assert!(!elsewhere.contains(call), "{call} in lib.rs outside `app`");
+        assert!(
+            !elsewhere.contains(call),
+            "{call} in lib.rs outside `app_with`"
+        );
     }
 }
 
-/// `app` in lib.rs, in parts. Without comments.
+/// `app_with` in lib.rs, in parts. Without comments.
 struct App {
     /// `/api` up to the layer that checks the token.
     before: String,
@@ -491,7 +495,7 @@ fn app_source() -> App {
     let code = source("lib.rs");
     let lines = code.lines().filter(|it| !it.trim_start().starts_with("//"));
     let code = lines.collect::<Vec<_>>().join("\n");
-    let app = body_of(&code, "app");
+    let app = body_of(&code, "app_with");
     let (api, outer) = app.split_once("\n    Router::new()").unwrap();
     let api = api.split_once("let api = routes::router()").unwrap().1;
     let check = api.find("auth::require_token").unwrap();

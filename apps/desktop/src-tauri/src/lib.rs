@@ -101,7 +101,10 @@ fn start_embedded_daemon(
     tauri::async_runtime::spawn(async move {
         let result = async {
             let listener = tokio::net::TcpListener::from_std(listener)?;
-            workspace_daemon::serve(serve_core, listener, Some(serve_token)).await
+            // Off until the user switches it on (ADR-028).
+            let phone = workspace_daemon::phone::Phone::start(serve_core.clone());
+            let access = workspace_daemon::Access::embedded(serve_token, phone);
+            workspace_daemon::serve_with(serve_core, listener, access).await
         }
         .await;
         match result {
@@ -501,6 +504,18 @@ mod tests {
         for dir in dirs {
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Off: a launch must not open anything to other devices by itself.
+    #[cfg(desktop)]
+    #[test]
+    fn the_embedded_daemon_offers_phone_access_and_has_it_off() {
+        let dir = temp_dir("phone");
+        let (info, _core) = start_embedded_daemon(dir.clone()).unwrap();
+        let response = get(&info, "/api/network/phone", Some(&info.token));
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains(r#""on":false,"port":null"#), "{response}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

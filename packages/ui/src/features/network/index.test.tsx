@@ -410,13 +410,16 @@ describe("how to reach the connected machine from elsewhere", () => {
   function on(info: SelfInfo, daemon: Parameters<typeof setDaemon>[0] = { url: LOCAL }) {
     network();
     const usual = fetch;
-    vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
-      input.endsWith("/api/network/self") ? Promise.resolve(json(info)) : usual(input, init),
-    );
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+      if (input.endsWith("/api/network/self")) return Promise.resolve(json(info));
+      if (input.endsWith("/api/network/phone")) return Promise.resolve(json(phoneOff));
+      return usual(input, init);
+    });
     setDaemon(daemon);
     render(<Panel />);
     return screen.getByRole("region", { name: "Connected machine" });
   }
+  const phoneOff = { on: false, port: null, urls: [], local_url: null, problem: null };
   const closed: SelfInfo = {
     ...selfInfo,
     port: 9000,
@@ -432,11 +435,18 @@ describe("how to reach the connected machine from elsewhere", () => {
     );
   });
 
-  it("does not suggest the random port of the app's built-in daemon", async () => {
+  it("offers the switch for phones with the app's built-in daemon, and no command", async () => {
     const current = on(closed, { url: "http://127.0.0.1:50000", embedded: true });
-    await waitFor(() => expect(current).toHaveTextContent("the daemon built into this app"));
-    expect(current).toHaveTextContent("workspaced --host 100.64.10.1 --token");
-    expect(current).not.toHaveTextContent("--port");
+    expect(
+      await within(current).findByRole("switch", { name: "Let your phone connect" }),
+    ).not.toBeChecked();
+    expect(current).not.toHaveTextContent("workspaced");
+  });
+
+  it("offers no switch with a daemon that is not built in", async () => {
+    const current = on(closed);
+    await waitFor(() => expect(current).toHaveTextContent("workspaced --host"));
+    expect(within(current).queryByRole("switch")).toBeNull();
   });
 
   it("says so when the machine is on no mesh network", async () => {

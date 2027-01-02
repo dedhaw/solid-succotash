@@ -25,6 +25,7 @@ import {
 import "./network.css";
 import { Loader, LoaderMark } from "../../app/ui/Loader";
 import { PairAddresses } from "./PairCode";
+import { PhoneAccess } from "./PhoneAccess";
 import type { Peer, PeersResponse, ProviderStatus, SelfInfo } from "./types";
 
 function useDaemonTarget(): DaemonTarget {
@@ -291,7 +292,7 @@ function Discovered({
   );
 }
 
-function ThisMachine({ info, embedded }: { info: SelfInfo | null; embedded: boolean }) {
+function ThisMachine({ info }: { info: SelfInfo | null }) {
   if (!info) return null;
   const reachable = info.addresses.filter((address) => address.reachable);
   const first = info.addresses[0];
@@ -307,16 +308,12 @@ function ThisMachine({ info, embedded }: { info: SelfInfo | null; embedded: bool
     );
   }
   if (first) {
-    // The built-in daemon uses a random port, so do not suggest it.
-    const port = embedded ? null : `--port ${info.port}`;
     return (
       <p className="net-note">
-        <strong>{info.hostname}</strong> is on a mesh network, but{" "}
-        {embedded ? "the daemon built into this app" : "this daemon"} only answers on the machine
-        itself. To reach it from another device, run this there and keep it running:{" "}
+        <strong>{info.hostname}</strong> is on a mesh network, but this daemon only answers on the
+        machine itself. To reach it from another device, run this there and keep it running:{" "}
         <code className="net-command">
-          workspaced <span>--host {first.address}</span> {port ? <span>{port}</span> : null}
-          {port ? " " : null}
+          workspaced <span>--host {first.address}</span> <span>--port {info.port}</span>{" "}
           <span>--token &lt;a-long-secret&gt;</span>
         </code>
       </p>
@@ -567,7 +564,7 @@ function Panel() {
             ) : null}
           </div>
         </div>
-        <ThisMachine info={info} embedded={target.embedded === true} />
+        {target.embedded ? <PhoneAccess /> : <ThisMachine info={info} />}
       </section>
 
       <section className="net-section" aria-label="Saved machines">

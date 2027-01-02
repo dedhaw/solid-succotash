@@ -2,7 +2,7 @@
 
 Use Workspace on one machine from another: the Mac app or a phone connects to
 a `workspaced` daemon on a second machine over a mesh VPN or any address it
-can reach.
+can reach. A phone can also connect to the Mac app itself.
 
 The app talks to exactly one daemon at a time. Settings → **Machines** shows
 which one, lists the machines on your mesh network, marks the ones that run
@@ -42,6 +42,42 @@ A machine that is online but where no Workspace daemon answered is marked
 "Workspace not found": the row says to start `workspaced` there, and
 connecting is only a quiet "Try anyway".
 
+## Let your phone connect to the Mac app
+
+The phone then shows what is open in the app on your Mac. `workspaced` on the
+same Mac would not do: it has data of its own.
+
+1. Turn on your VPN (Tailscale, NetBird or ZeroTier) on the Mac and the phone.
+2. In the Mac app open Settings, Machines and switch on **Let your phone
+   connect**. macOS may ask whether Workspace may accept incoming connections.
+3. Choose **Pair a phone** next to the address (below).
+
+It is off until you do this, and stays as you left it after a restart. While it
+is on, the daemon inside the app listens in addition to its own port:
+
+| | |
+|---|---|
+| Addresses | each one a VPN that is up gives this Mac, and `127.0.0.1` for the iPhone simulator. Never all interfaces, and never another address of the Mac |
+| Port | 7433, or the next free one up to 7443. The page says so when it is not 7433. It is remembered, so that the address a phone saved stays right, and changes only when another program has taken it |
+| Token | its own, in `<data dir>/daemon-token`, the same after a restart. The token of the app's own windows does not work there |
+
+A VPN that comes up later, or gives the Mac another address, is noticed within
+about half a minute. When the address is another one, pair the phone again. An
+address stays open while a VPN's tool gives no answer, as on a busy computer,
+for as long as the Mac has it.
+
+Switching it off closes all of it at once, connected phones too, and takes back
+a code that is on show. Phones keep their token, and can connect again when you
+switch it on. To shut them out for good, switch it off, delete
+`<data dir>/daemon-token` and switch it on. The data dir of the app is
+`~/Library/Application Support/app.workspace.desktop`.
+
+It works while the app runs: closing the window is fine, quitting is not, and a
+Mac that sleeps does not answer. The switch is not there when the app is
+connected to another machine, in a browser tab or on a phone, and `workspaced`
+has none: it listens where `--host` says. The reasons are in
+[ADR-028](../adr/028-the-mac-app-lets-a-phone-in-when-asked.md).
+
 ## Pair a phone
 
 An iPhone does not need the token typed in. On a computer that is connected to
@@ -58,10 +94,13 @@ works once and for two minutes. It disappears when it was used, has expired, or
 the page closes, and "Hide the code" makes it useless at once. If the page says
 that the code was used and it was not you, give the daemon a new token.
 
-The button is there only for an address that answers. The daemon built into the
-desktop app listens on this computer only, so to pair with it, start
-`workspaced` on the VPN address first (above). A daemon from before this
-feature says that it is too old.
+**Copy link**, beside the code, copies what the code says. It is for the iPhone
+simulator, which has no camera: `xcrun simctl openurl booted "<link>"` opens it
+there. The link is as secret as the code.
+
+The button is there only for an address that answers. For the Mac app, switch on
+"Let your phone connect" first (above). A daemon from before this feature says
+that it is too old.
 
 The code is not the token. The phone trades it for the token
 ([ADR-014](../adr/014-a-phone-pairs-with-a-one-time-code.md)). Android has no
@@ -99,9 +138,9 @@ function, `normaliseDaemonAddress` in `features/network/address.ts`:
 A user, password, query or fragment is refused, so a token cannot end up in
 the address.
 
-The daemon built into the desktop app listens on loopback with a random port,
-so it cannot be reached from another device. To use your Mac from your phone,
-run `workspaced` on the Mac as above.
+The daemon built into the desktop app is on a random port of its own, which is
+for the app's windows only. Another device reaches it at the addresses under
+"Let your phone connect", once that is on.
 
 ## Supported networks
 
@@ -159,6 +198,8 @@ All routes need the daemon token, except `POST /pair/claim`.
 | `GET /api/network/peers?probe=true&port=7433` | `{ providers, peers }`. `probe` and `port` are optional. With `probe`, each online peer with an address gets `workspace: ProbeResult`. A peer that carries one of this machine's own addresses (any provider's `self_addresses`) is left out |
 | `POST /api/network/probe` | Body `{ addresses: string[], port?: number }` → `{ results: ProbeResult[] }`, in the order given |
 | `GET /api/network/self` | `{ hostname, port, addresses: [{ provider, address, url, reachable }] }` |
+| `GET /api/network/phone` | `PhoneAccess`: `{ on, port, urls, local_url, problem }`. Only from the daemon inside the Mac app, asked by the app itself; anywhere else, also for a phone that came in this way, 404 |
+| `PUT /api/network/phone` | Body `{ on }` → `PhoneAccess`, once it is done |
 | `POST /api/pair` | Makes a pairing code, in place of any earlier one → `{ code, expires_in_seconds }` |
 | `GET /api/pair` | `{ waiting }`: whether that code can still be used |
 | `DELETE /api/pair` | Takes the code back |
