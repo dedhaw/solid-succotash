@@ -28,6 +28,12 @@ const LAST_KEY = "agents.harness";
 /** The model picked with it. Absent: the harness's own default. */
 const LAST_MODEL_KEY = "agents.model";
 
+/**
+ * The agent and model every new chat starts with (Settings, "Chats"), as
+ * JSON. Absent: the ones picked last.
+ */
+const USUAL_KEY = "agents.default";
+
 /** The effort level picked last with a harness. Absent: its own default. */
 const lastEffortKey = (providerId: string) => `agents.effort.${providerId}`;
 
@@ -81,6 +87,11 @@ interface AgentData {
   /** The effort level picked with them, by tab id. */
   pickedEffort: Record<string, EffortPicked>;
   /**
+   * The agent and model a new chat starts with, set under Settings. Null: the
+   * ones picked last. A pick made in a tab still counts for that tab.
+   */
+  usual: ModelPick | null;
+  /**
    * Tab and worktree pairs (`freshKey`) that asked for a new chat: not given
    * an older one. It holds until the tab is bound to a chat again there.
    */
@@ -119,6 +130,8 @@ interface AgentData {
   release: (id: string) => void;
   /** The person's choice for a tab: kept for the tab, and as the last pick. */
   pick: (tabId: string, providerId: string, model?: string | null) => void;
+  /** Sets what a new chat starts with, on this device; null: what was picked last. */
+  setUsual: (usual: ModelPick | null) => void;
   /** The model a tab's chat turned out to have. Not a choice: the last pick stays. */
   noteModel: (tabId: string, providerId: string, model: string | null) => void;
   /** The person's choice of effort for a tab: kept for the tab, and as the last pick. */
@@ -226,6 +239,19 @@ function stored(key: string): string | null {
 
 const lastPicked = () => stored(LAST_KEY);
 
+/** What is stored as the usual agent and model. Anything else there is ignored. */
+function storedUsual(): ModelPick | null {
+  try {
+    const usual: unknown = JSON.parse(stored(USUAL_KEY) ?? "null");
+    if (typeof usual !== "object" || usual === null) return null;
+    const { provider, model } = usual as Record<string, unknown>;
+    if (typeof provider !== "string" || provider === "") return null;
+    return { provider, model: typeof model === "string" ? model : null };
+  } catch {
+    return null;
+  }
+}
+
 /** The mode an empty chat starts in: the one picked last, else the default. */
 export function lastMode(): ChatMode {
   const mode = stored(LAST_MODE_KEY) as ChatMode | null;
@@ -281,6 +307,7 @@ export const useAgentData = create<AgentData>((set, get) => ({
   picked: {},
   pickedModel: {},
   pickedEffort: {},
+  usual: storedUsual(),
   fresh: {},
   menu: null,
   menuFrom: "tab",
@@ -422,6 +449,16 @@ export const useAgentData = create<AgentData>((set, get) => ({
       // Private mode: the choice lasts for this window.
     }
   },
+  setUsual: (usual) => {
+    // `picked` anew: what draws an empty chat reads it, and draws again.
+    set({ usual, picked: { ...get().picked } });
+    try {
+      if (usual === null) localStorage.removeItem(USUAL_KEY);
+      else localStorage.setItem(USUAL_KEY, JSON.stringify(usual));
+    } catch {
+      // Private mode: the choice lasts for this window.
+    }
+  },
   noteModel: (tabId, providerId, model) => {
     const known = get().pickedModel[tabId];
     if (known?.provider === providerId && known.model === model) return;
@@ -459,6 +496,15 @@ export const useAgentData = create<AgentData>((set, get) => ({
   },
 }));
 
+// Set in another window.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== USUAL_KEY && event.key !== null) return;
+    const { picked } = useAgentData.getState();
+    useAgentData.setState({ usual: storedUsual(), picked: { ...picked } });
+  });
+}
+
 /** For tests. */
 export function resetAgentData(): void {
   noted.clear();
@@ -476,6 +522,7 @@ export function resetAgentData(): void {
     picked: {},
     pickedModel: {},
     pickedEffort: {},
+    usual: storedUsual(),
     fresh: {},
     menu: null,
     menuFrom: "tab",
@@ -488,8 +535,9 @@ export function providerName(providers: Provider[] | null, id: string): string {
 }
 
 /**
- * The harness of a tab's empty chat: what was picked for the tab, else what
- * was picked last anywhere if it can still be used, else the first provider
+ * The harness of a tab's empty chat: what was picked for the tab, else the
+ * one set under Settings, else what was picked last anywhere, each if it can
+ * still be used, else the first provider
  * of the model menu that can chat, else the first installed one that can.
  */
 export function harnessFor(
@@ -503,13 +551,15 @@ export function harnessFor(
     !!id && (providers === null || providers.some((provider) => provider.id === id));
   const picked = state.picked[tabId];
   if (usable(picked)) return picked;
-  const last = lastPicked();
-  // The last pick may have been removed or signed out since.
-  const offered =
+  // Either may have been removed or signed out since.
+  const offered = (id: string) =>
     models !== null
-      ? models.some((entry) => entry.provider === last)
-      : providers === null || providers.find((p) => p.id === last)?.installed;
-  if (usable(last) && offered) return last;
+      ? models.some((entry) => entry.provider === id)
+      : providers === null || providers.find((p) => p.id === id)?.installed;
+  const usual = useAgentData.getState().usual?.provider;
+  if (usable(usual) && offered(usual)) return usual;
+  const last = lastPicked();
+  if (usable(last) && offered(last)) return last;
   const installed = (providers ?? []).filter((provider) => provider.installed);
   return (
     models?.find((entry) => entry.chat && usable(entry.provider))?.provider ??
@@ -522,7 +572,8 @@ export function harnessFor(
 
 /**
  * The model of a tab's next chat with `providerId`: what was picked for the
- * tab with that harness, else what was picked last anywhere with it. Null is
+ * tab with that harness, else the one set under Settings with it, else what
+ * was picked last anywhere with it. Null is
  * the harness's own default, which is also what a model the harness no longer
  * lists becomes (`listed` false: the model of a chat that runs is kept as it is).
  */
@@ -533,13 +584,18 @@ export function modelFor(
   listed = true,
 ): string | null {
   const ofTab = state.pickedModel[tabId];
+  const usual = useAgentData.getState().usual;
   const model =
     ofTab?.provider === providerId
       ? ofTab.model
       : // A harness given to the tab without a model (`showAgentTab`) is on its default.
-        state.picked[tabId] === undefined && lastPicked() === providerId
-        ? stored(LAST_MODEL_KEY)
-        : null;
+        state.picked[tabId] !== undefined
+        ? null
+        : usual?.provider === providerId
+          ? usual.model
+          : lastPicked() === providerId
+            ? stored(LAST_MODEL_KEY)
+            : null;
   if (model === null || !listed || state.models === null) return model;
   const entry = state.models.find((candidate) => candidate.provider === providerId);
   return entry?.models.some((candidate) => candidate.id === model) ? model : null;

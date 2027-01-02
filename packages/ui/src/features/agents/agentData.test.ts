@@ -268,6 +268,58 @@ describe("what was picked last", () => {
     expect(harnessFor("t", { ...state, providers: [] })).toBe("claude");
   });
 
+  it("gives way to the agent and model set under Settings, which a pick in a tab does not change", () => {
+    const both = [provider("claude"), provider("codex")];
+    const models = [section("claude", ["opus"]), section("codex", ["gpt"])];
+    data().pick("t1", "codex", "gpt");
+    data().setUsual({ provider: "claude", model: "opus" });
+    expect(harnessFor("t2", { ...data(), providers: both, models })).toBe("claude");
+    expect(modelFor("t2", "claude", { ...data(), models })).toBe("opus");
+    // The tab it was picked in keeps its own, and the next tab does not follow it.
+    expect(harnessFor("t1", { ...data(), providers: both, models })).toBe("codex");
+    expect(modelFor("t1", "codex", { ...data(), models })).toBe("gpt");
+    data().pick("t3", "codex", "gpt");
+    expect(harnessFor("t4", { ...data(), providers: both, models })).toBe("claude");
+    // Another harness in a tab is on what was picked last with it, not on the set model.
+    expect(modelFor("t4", "codex", { ...data(), models })).toBe("gpt");
+
+    // Kept for the next launch.
+    resetAgentData();
+    expect(data().usual).toEqual({ provider: "claude", model: "opus" });
+
+    // Signed out since: what was picked last, until it is back.
+    const signedOut = [section("codex", ["gpt"])];
+    expect(harnessFor("t2", { ...data(), providers: both, models: signedOut })).toBe("codex");
+    expect(modelFor("t2", "codex", { ...data(), models: signedOut })).toBe("gpt");
+    // Its model is no longer listed: the harness's own default.
+    expect(modelFor("t2", "claude", { ...data(), models: [section("claude")] })).toBeNull();
+
+    data().setUsual(null);
+    expect(localStorage.getItem("agents.default")).toBeNull();
+    expect(harnessFor("t2", { ...data(), providers: both, models })).toBe("codex");
+  });
+
+  it("draws the empty chats again when the setting changes, here or in another window", () => {
+    const before = data().picked;
+    data().setUsual({ provider: "claude", model: null });
+    expect(data().picked).not.toBe(before);
+    expect(modelFor("t", "claude", { ...data(), models: null })).toBeNull();
+
+    const then = data().picked;
+    localStorage.setItem("agents.default", JSON.stringify({ provider: "codex", model: "gpt" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "agents.default" }));
+    expect(data().usual).toEqual({ provider: "codex", model: "gpt" });
+    expect(data().picked).not.toBe(then);
+  });
+
+  it("ignores a stored setting that is not one", () => {
+    for (const junk of ["{", "7", '"claude"', '{"provider":""}', '{"model":"opus"}']) {
+      localStorage.setItem("agents.default", junk);
+      resetAgentData();
+      expect(data().usual).toBeNull();
+    }
+  });
+
   it("starts the next chat in auto when what is remembered is no mode", () => {
     localStorage.setItem("agents.mode", "root");
     expect(lastMode()).toBe("auto");
