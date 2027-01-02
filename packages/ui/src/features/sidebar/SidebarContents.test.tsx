@@ -1470,8 +1470,8 @@ describe("Pull requests", () => {
     await within(main as HTMLElement).findByText("#7");
     expect(login).toHaveTextContent("#8");
     expect(screen.queryByRole("button", { name: /^Open pull request/ })).toBeNull();
-    // Main has no other action: nothing slides over its row.
-    expect(main?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
+    // Main has its pin and nothing else.
+    expect(main?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acts-3");
     expect(login?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acts-3");
 
     expect(runCommand("workspace.openPull")).toBe(false);
@@ -1518,8 +1518,7 @@ describe("Pull requests", () => {
     open();
     render(<SidebarContents />);
     const [main, login] = rows("Workspaces") as HTMLElement[];
-    // Main has no Close and, here, no Reveal: the pull request alone brings the actions.
-    expect(main?.querySelector(".sb-ws-main")).not.toHaveClass("sb-acted");
+    // Main has no Close and, here, no Reveal: its pin, and then the pull request.
     const action = await screen.findByRole("button", { name: "Pull request #7 of main" });
     expect(main?.querySelector(".sb-ws-main")).toHaveClass("sb-acted");
     expect(main).toContainElement(action);

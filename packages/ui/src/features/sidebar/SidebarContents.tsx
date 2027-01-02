@@ -13,7 +13,7 @@
  * the selected workspace, rows grow in and collapse out (rows.tsx), and the
  * hover actions slide in over the row's right edge.
  */
-import { ChevronDown, ChevronUp, Ellipsis, GitBranchPlus, Pencil } from "lucide-react";
+import { ChevronDown, ChevronUp, Ellipsis, GitBranchPlus, Pencil, Pin, PinOff } from "lucide-react";
 import {
   type ComponentType,
   type CSSProperties,
@@ -30,6 +30,7 @@ import {
 import { type Command, formatShortcut, useCommands, withKeys } from "../../app/commands";
 import { BranchIcon, FolderIcon, PlusIcon, XIcon } from "../../app/icons/ws";
 import { RenameField, startRename, useIsRenaming } from "../../app/shell/rename";
+import { dropTabOnWorkspace, takesTab } from "../../app/shell/workspaceDrop";
 import { useShell } from "../../app/store";
 import { LoaderMark } from "../../app/ui/Loader";
 import { focusedTab, type Tab, type TabKind, tabTitle } from "../../app/workspace/model";
@@ -56,7 +57,8 @@ import { tabKind } from "../tabKinds";
 import { newTerminalTab } from "../terminal/terminals";
 import { PullBadge } from "../worktrees/PullBadge";
 import { describePull, pullLink, usePull } from "../worktrees/pulls";
-import { closeWorkspace, isGroup, nameDraft, revealWorkspace } from "./actions";
+import { closeWorkspace, isGroup, nameDraft, revealWorkspace, stepWorkspace } from "./actions";
+import { armRowDrag } from "./drag";
 import { NewWorkspace } from "./NewWorkspace";
 import { PullAction, pullItems, rowTitle, usePullCommands } from "./pull";
 import { RowMenu, type RowMenuItem } from "./RowMenu";
@@ -201,6 +203,8 @@ function WorkspaceRow({
   const workspace = row.item;
   const selected = useWorkspace((state) => state.workspaceId === workspace.id);
   const selectWorkspace = useWorkspace((state) => state.selectWorkspace);
+  const pinWorkspace = useWorkspace((state) => state.pinWorkspace);
+  const pinned = workspace.pinned ?? false;
   const closable = !workspace.main;
   // The daemon keeps it as a group: it can be named, and a worktree added to it.
   const grouped = isGroup(workspace);
@@ -234,6 +238,16 @@ function WorkspaceRow({
               },
             ]
           : []),
+        {
+          key: "pin",
+          icon: pinned ? (
+            <PinOff size={13} strokeWidth={1.7} aria-hidden="true" />
+          ) : (
+            <Pin size={13} strokeWidth={1.7} aria-hidden="true" />
+          ),
+          label: pinned ? "Unpin" : "Pin to the top",
+          run: () => pinWorkspace(workspace.id, !pinned),
+        },
         ...(addable
           ? [
               {
@@ -258,7 +272,7 @@ function WorkspaceRow({
     : [];
   const actions = touch
     ? Number(more.length > 0)
-    : Number(reveal) + Number(closable) + Number(openable) + Number(addable);
+    : 1 + Number(reveal) + Number(closable) + Number(openable) + Number(addable);
   const acted = actions > 0;
 
   // Back on the row once the name was typed, or the field left, with the keyboard.
@@ -278,13 +292,15 @@ function WorkspaceRow({
     >
       <div
         className={
-          actions > 3
-            ? "sb-ws-main sb-acted sb-acts-4"
-            : actions > 2
-              ? "sb-ws-main sb-acted sb-acts-3"
-              : acted
-                ? "sb-ws-main sb-acted"
-                : "sb-ws-main"
+          actions > 4
+            ? "sb-ws-main sb-acted sb-acts-5"
+            : actions > 3
+              ? "sb-ws-main sb-acted sb-acts-4"
+              : actions > 2
+                ? "sb-ws-main sb-acted sb-acts-3"
+                : acted
+                  ? "sb-ws-main sb-acted"
+                  : "sb-ws-main"
         }
       >
         {renaming ? (
@@ -323,6 +339,14 @@ function WorkspaceRow({
               useDrawerStore.getState().setOpen(false);
             }}
             onDoubleClick={rename}
+            // To another place among the pinned ones, or among the rest.
+            onPointerDown={(event) => {
+              if (row.leaving) return;
+              armRowDrag(event.nativeEvent, event.currentTarget, {
+                kind: "workspace",
+                id: workspace.id,
+              });
+            }}
             onKeyDown={(event) => {
               if (event.key !== "F2" || !grouped) return;
               event.preventDefault();
@@ -346,6 +370,14 @@ function WorkspaceRow({
               </span>
             </span>
             <span className="sb-meta">
+              {pinned ? (
+                <>
+                  <span className="sb-pin" aria-hidden="true">
+                    <Pin size={11} strokeWidth={1.7} />
+                  </span>
+                  <span className="sr-only">, pinned</span>
+                </>
+              ) : null}
               <span
                 className="sb-dot"
                 data-status={workspace.status}
@@ -388,6 +420,20 @@ function WorkspaceRow({
                 <FolderIcon size={13} />
               </button>
             ) : null}
+            <button
+              type="button"
+              className="ws-iconbtn sb-act"
+              aria-label={pinned ? `Unpin ${workspace.name}` : `Pin ${workspace.name} to the top`}
+              aria-pressed={pinned}
+              title={pinned ? "Unpin" : "Pin to the top"}
+              onClick={() => pinWorkspace(workspace.id, !pinned)}
+            >
+              {pinned ? (
+                <PinOff size={13} strokeWidth={1.7} aria-hidden="true" />
+              ) : (
+                <Pin size={13} strokeWidth={1.7} aria-hidden="true" />
+              )}
+            </button>
             {addable ? (
               <button
                 type="button"
@@ -760,6 +806,8 @@ function WorkspaceList({ rows }: { rows: Presence<Workspace>[] }) {
             const before = elements.current.get(workspace.id);
             if (before && before !== element) observer.current?.unobserve(before);
             if (element) {
+              // What a drag looks for (app/shell/workspaceDrop.ts).
+              element.dataset.ws = workspace.id;
               elements.current.set(workspace.id, element);
               observer.current?.observe(element);
             } else elements.current.delete(workspace.id);
@@ -933,6 +981,11 @@ function ToolRow({
             useDrawerStore.getState().setOpen(false);
           }}
           onDoubleClick={() => startRename(tab.id, "sidebar")}
+          // Onto a workspace's row: the tab moves into that workspace. An agent's tab goes where its agent goes.
+          onPointerDown={(event) => {
+            if (row.leaving || tab.kind === "agent") return;
+            armRowDrag(event.nativeEvent, event.currentTarget, { kind: "tab", tabId: tab.id });
+          }}
           onKeyDown={(event) => {
             if (event.key !== "F2") return;
             event.preventDefault();
@@ -1174,6 +1227,71 @@ function TablessAgent({
   );
 }
 
+/**
+ * What the drags do, for the keyboard: pin the selected workspace, move it
+ * up or down the list, and move the tab in front into another workspace.
+ */
+function useArrangeCommands(): Command[] {
+  const workspaces = useWorkspace((state) => state.workspaces);
+  const selected = useSelectedWorkspace();
+  const front = useWorkspace((state) => (state.repo ? focusedTab(state) : undefined));
+  return useMemo(() => {
+    const { pinWorkspace, placeWorkspace } = useWorkspace.getState();
+    const movable = selected !== undefined && !selected.draft;
+    const pinned = selected?.pinned ?? false;
+    const step = (by: 1 | -1) =>
+      selected ? stepWorkspace(workspaces, selected.id, by) : undefined;
+    const up = step(-1);
+    const down = step(1);
+    const keywords = ["sidebar", "order", "reorder", "arrange", "pin"];
+    return [
+      {
+        id: "workspace.pin",
+        title: pinned ? "Unpin this workspace" : "Pin this workspace to the top",
+        group: "Workspace",
+        keywords,
+        enabled: movable,
+        run: () => {
+          if (selected) pinWorkspace(selected.id, !pinned);
+        },
+      },
+      {
+        id: "workspace.moveUp",
+        title: "Move this workspace up",
+        group: "Workspace",
+        keywords,
+        enabled: movable && up !== undefined,
+        run: () => {
+          if (selected && up !== undefined) placeWorkspace(selected.id, up);
+        },
+      },
+      {
+        id: "workspace.moveDown",
+        title: "Move this workspace down",
+        group: "Workspace",
+        keywords,
+        enabled: movable && down !== undefined,
+        run: () => {
+          if (selected && down !== undefined) placeWorkspace(selected.id, down);
+        },
+      },
+      ...(front && front.kind !== "agent"
+        ? workspaces
+            .filter((workspace) => takesTab(front.id, workspace.id))
+            .map(
+              (workspace): Command => ({
+                id: `workspace.takeTab.${workspace.id}`,
+                title: `Move this tab to workspace: ${workspace.name}`,
+                group: "Workspace",
+                keywords: ["tab", "send", "drag"],
+                run: () => void dropTabOnWorkspace(front.id, workspace.id),
+              }),
+            )
+        : []),
+    ];
+  }, [workspaces, selected, front]);
+}
+
 /** One repository's lists. Keyed by repository, so switching does not animate every row. */
 function Lists() {
   const listed = useWorkspace((state) => state.workspaces);
@@ -1201,6 +1319,7 @@ function Lists() {
   const canAdd = useWorkspace((state) => state.repo !== null && !state.repo.provisional);
   const newDraft = useWorkspace((state) => state.newDraft);
   const pullCommands = usePullCommands();
+  const arrangeCommands = useArrangeCommands();
   const commands: Command[] = [
     {
       id: "workspace.draft",
@@ -1211,6 +1330,7 @@ function Lists() {
       run: () => void newDraft(),
     },
     ...pullCommands,
+    ...arrangeCommands,
   ];
   useCommands(commands);
   return (

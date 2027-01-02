@@ -20,6 +20,7 @@ import {
 import { PullBadge } from "../worktrees/PullBadge";
 import { describePull, usePull } from "../worktrees/pulls";
 import { addWorktree, isGroup, moveToWorkspace, nameWorkspace, removeOneWorktree } from "./actions";
+import { armRowDrag } from "./drag";
 import { RowMenu } from "./RowMenu";
 import { type Presence, Row, usePresence } from "./rows";
 
@@ -106,6 +107,16 @@ function WorktreeRow({
             pull ? `${worktree.path}\nPull request ${describePull(pull).words}` : worktree.path
           }
           onClick={() => selectWorktree(worktree.path)}
+          // Onto another workspace, or between rows for one of its own. Dragging selects nothing.
+          onPointerDown={(event) => {
+            if (!movable || row.leaving) return;
+            armRowDrag(event.nativeEvent, event.currentTarget, {
+              kind: "worktree",
+              path: worktree.path,
+              branch: worktree.branch,
+              from: workspace.id,
+            });
+          }}
         >
           <span className="sb-ico">
             <BranchIcon size={12} />

@@ -833,6 +833,13 @@
   opacity: 0;
 }
 
+/* Past the stage's edge (over the sidebar, on its way to a workspace's row)
+   the ghost is drawn over the whole window: the stage would clip it. */
+.st-ghost.st-ghost-out {
+  position: fixed;
+  z-index: 60;
+}
+
 .st-ghost-in {
   display: flex;
   align-items: center;

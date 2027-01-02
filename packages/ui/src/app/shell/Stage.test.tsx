@@ -1211,3 +1211,119 @@ describe("a stage per workspace", () => {
     expect(state().parked).toBe(parked);
   });
 });
+
+describe("dragging a tab onto a workspace's row in the sidebar", () => {
+  const listed = (path: string, branch: string, group: string, main = false) => ({
+    repo: "r1",
+    path,
+    branch,
+    head: "abc1234def",
+    detached: false,
+    bare: false,
+    locked: false,
+    prunable: false,
+    main,
+    dirty: false,
+    workspace: group,
+  });
+
+  /** A repository with two workspaces, and the sidebar's rows for them left of the stage. */
+  function withSidebar() {
+    state().syncDaemon(
+      [
+        {
+          repo: { id: "r1", path: "/code/app", name: "app" },
+          worktrees: [
+            listed("/code/app", "main", "main:r1", true),
+            listed("/code/app-b", "bravo", "ws_b"),
+          ],
+          error: null,
+          workspaces: [
+            { id: "main:r1", name: null, worktrees: ["/code/app"], created_ms: 1 },
+            { id: "ws_b", name: null, worktrees: ["/code/app-b"], created_ms: 2 },
+          ],
+        },
+      ],
+      [],
+    );
+    state().openRepo("r1");
+    const box = (top: number, height: number) => () =>
+      ({ left: -264, right: -8, top, bottom: top + height, width: 256, height }) as DOMRect;
+    const list = document.createElement("ul");
+    list.className = "sb-ws-list";
+    list.getBoundingClientRect = box(0, 600);
+    for (const [index, id] of ["main:r1", "ws_b"].entries()) {
+      const row = document.createElement("li");
+      row.className = "sb-ws";
+      row.dataset.ws = id;
+      row.getBoundingClientRect = box(index * 40, 40);
+      list.append(row);
+    }
+    document.body.append(list);
+    return list;
+  }
+
+  afterEach(() => {
+    document.querySelector(".sb-ws-list")?.remove();
+    document.querySelector("body > .st-ghost")?.remove();
+  });
+
+  it("moves the tab into that workspace, and keeps the selection", () => {
+    fakeLayout();
+    const list = withSidebar();
+    const { container } = render(<Stage shown />);
+    act(() => state().openTab("term"));
+    const terminal = state().panes[0]?.tabs.find((tab) => tab.kind === "term");
+    const mounted = { ...mounts };
+
+    drag(
+      /Terminal/,
+      [
+        [400, 300],
+        [-100, 60],
+      ],
+      false,
+    );
+    const row = list.querySelector('[data-ws="ws_b"]');
+    expect(row).toHaveAttribute("data-drop", "into");
+    // Past the stage's edge the ghost is the window's, where the pointer is.
+    const ghost = document.querySelector<HTMLElement>("body > .st-ghost");
+    expect(ghost).toHaveClass("st-ghost-out");
+    expect(container.querySelector(".st-drop")).not.toHaveAttribute("data-on");
+    // Its own workspace takes nothing.
+    pointer(window, "pointermove", -100, 20);
+    expect(list.querySelector("[data-drop]")).toBeNull();
+    pointer(window, "pointermove", -100, 60);
+    pointer(window, "pointerup", -100, 60);
+
+    expect(row).not.toHaveAttribute("data-drop");
+    expect(state().workspaceId).toBe("main:r1");
+    expect(kinds()).toEqual([["agent"]]);
+    expect(state().parked.ws_b?.panes.flatMap((pane) => pane.tabs.map((tab) => tab.id))).toEqual([
+      terminal?.id,
+    ]);
+    // It works on where it did, and its view was not mounted again.
+    expect(state().parked.ws_b?.panes[0]?.tabs[0]?.wt).toBe("/code/app");
+    expect(mounts).toEqual(mounted);
+    expect(container.querySelector(".st-stage")).not.toHaveClass("st-dnd");
+  });
+
+  it("does not take an agent's tab", () => {
+    fakeLayout();
+    const list = withSidebar();
+    render(<Stage shown />);
+    act(() => state().openTab("term"));
+    drag(
+      /Claude Code/,
+      [
+        [400, 300],
+        [-100, 60],
+      ],
+      false,
+    );
+    expect(list.querySelector("[data-drop]")).toBeNull();
+    pointer(window, "pointerup", -100, 60);
+    expect(kinds()).toEqual([["agent", "term"]]);
+    expect(state().parked.ws_b).toBeUndefined();
+  });
+});
