@@ -265,11 +265,6 @@
   padding-top: 2px;
 }
 
-/* A worktree an agent created. */
-.sb-ico-opened {
-  color: var(--accent);
-}
-
 .sb-text {
   display: flex;
   flex-direction: column;
@@ -298,6 +293,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A workspace's name is a title, not a branch: the branches are under it. */
+.sb-row-ws .sb-branch {
+  font-family: var(--font-ui);
+  font-size: 13px;
 }
 
 .sb-row > .sb-sub {
@@ -812,12 +813,6 @@ html.sb-dragging .sb-box {
   opacity: 0;
 }
 
-.sb-wt-main.sb-acts-2:hover > .sb-row.sb-row-wt .sb-text,
-.sb-wt-main.sb-acts-2:focus-within > .sb-row.sb-row-wt .sb-text {
-  -webkit-mask-image: linear-gradient(to left, transparent 30px, #000 46px);
-  mask-image: linear-gradient(to left, transparent 30px, #000 46px);
-}
-
 .sb-wt-add .sb-row-wt {
   height: auto;
   min-height: 26px;
@@ -825,20 +820,11 @@ html.sb-dragging .sb-box {
   padding-bottom: 4px;
 }
 
-/* "Move to…": drawn on the page, below its button (the list clips). */
+/* A row's menu (RowMenu.tsx): drawn on the page, below its button (the list clips). */
 .sb-move-menu {
   position: fixed;
   z-index: 40;
   max-width: 260px;
-}
-
-.sb-move-name {
-  min-width: 0;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* A workspace's name, typed in place of it (double-click, F2). */

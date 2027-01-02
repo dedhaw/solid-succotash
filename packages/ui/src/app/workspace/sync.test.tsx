@@ -901,7 +901,7 @@ describe("an agent's worktree joining the workspace it is in", () => {
       "/code/app-login",
       "/code/app-cart",
     ]);
-    expect(await screen.findByText("Claude Code added fix/cart to feat/login")).toBeInTheDocument();
+    expect(await screen.findByText("Claude Code added fix/cart to Login")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
     expect(staying()).toEqual({});
   });
@@ -915,7 +915,7 @@ describe("an agent's worktree joining the workspace it is in", () => {
     chatMoves(toCart());
 
     await settled();
-    expect(await screen.findByText("Claude Code added fix/cart to feat/login")).toBeInTheDocument();
+    expect(await screen.findByText("Claude Code added fix/cart to Login")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
     expect(group()?.path).toBe("/code/app-login");
     expect(focusedTab(store())).toMatchObject({ kind: "term" });
@@ -961,8 +961,8 @@ describe("an agent's worktree joining the workspace it is in", () => {
     });
 
     await settled();
-    expect(await screen.findByText("Claude Code added fix/cart to feat/login")).toBeInTheDocument();
-    expect(screen.getByText("Claude Code added docs to feat/login")).toBeInTheDocument();
+    expect(await screen.findByText("Claude Code added fix/cart to Login")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code added docs to Login")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show" })).not.toBeInTheDocument();
     expect(group()?.path).toBe("/code/app-login");
     expect(tabs().find((tab) => tab.id === id)?.wt).not.toBe("/code/app-cart");

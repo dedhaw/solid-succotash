@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listCommands, runCommand } from "../../app/commands";
 import { useOverlays } from "../../app/overlays";
 import { useShell } from "../../app/store";
-import { resetWorkspace, useWorkspace } from "../../app/workspace/store";
+import { resetWorkspace, selectWorktree, useWorkspace } from "../../app/workspace/store";
 import { resetDaemon, setDaemon } from "../../lib/daemon";
 import { resetAgentData } from "../agents/agentData";
 import type { RepoWorktrees, Worktree } from "../worktrees/api";
@@ -298,6 +298,44 @@ describe("Dragging a branch", () => {
     drag(swarm(), [middle("ws_a") + 2]);
     await act(async () => {});
     expect(moves).toEqual([]);
+  });
+
+  it("says why a move failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        new URL(String(input)).pathname === "/api/workspaces/move"
+          ? new Response(JSON.stringify({ code: "invalid", message: "no such workspace" }), {
+              status: 400,
+            })
+          : new Response("[]", { status: 200 }),
+      ),
+    );
+    render(<SidebarContents />);
+    drag(swarm(), [60, middle("ws_b")]);
+    await waitFor(() =>
+      expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
+        "Could not move swarm: no such workspace",
+      ]),
+    );
+  });
+
+  it("has commands that move the current branch, for the keyboard", async () => {
+    render(<SidebarContents />);
+    const titles = () => listCommands().map((command) => command.title);
+    // Main's branch does not move, and a workspace of one branch has none to give.
+    expect(titles().some((title) => title.startsWith("Move main to"))).toBe(false);
+    act(() => selectWorktree("/code/app-swarm"));
+    expect(titles()).toContain("Move swarm to workspace: bravo");
+    expect(titles()).toContain("Move swarm to a workspace of its own");
+    expect(titles()).not.toContain("Move swarm to workspace: main");
+    expect(titles()).not.toContain("Move swarm to workspace: auth");
+    await act(async () => void runCommand("workspace.moveBranch.ws_b"));
+    await waitFor(() =>
+      expect(moves).toEqual([{ repo: "r1", path: "/code/app-swarm", workspace: "ws_b" }]),
+    );
+    act(() => store().selectWorkspace("ws_c"));
+    expect(titles().some((title) => title.startsWith("Move charlie to"))).toBe(false);
   });
 
   it("becomes a workspace of its own between rows, listed there", async () => {

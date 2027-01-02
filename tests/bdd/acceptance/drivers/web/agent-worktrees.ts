@@ -51,7 +51,8 @@ const ROWS = `(list) => {
   const tidy = (element) => (element?.textContent ?? "").replace(/\\s+/g, " ").trim();
   return {
     rows: Array.from(list.querySelectorAll(${JSON.stringify(WORKSPACE_ROW)})).filter(reachable).map((row) => ({
-      branch: tidy(row.querySelector(".sb-branch")),
+      // The row shows a title read from the branch; the branch itself is in data-branch.
+      branch: row.dataset.branch ?? tidy(row.querySelector(".sb-branch")),
       selected: row.getAttribute("aria-current") === "true",
       says: tidy(row.querySelector(".sb-sub")),
     })),

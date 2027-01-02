@@ -165,18 +165,15 @@ describe("Workspaces", () => {
     const [main, login] = rows("Workspaces");
     expect(main).toHaveTextContent("main");
     expect(main).toHaveTextContent("your checkout");
-    expect(login).toHaveTextContent("feat/login");
+    expect(login).toHaveTextContent("Login");
     expect(within(main as HTMLElement).getByRole("button", { name: /^main/ })).toHaveAttribute(
       "aria-current",
       "true",
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /^feat\/login/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Login/ }));
     expect(store().workspaceId).toBe("/code/app-login");
-    expect(screen.getByRole("button", { name: /^feat\/login/ })).toHaveAttribute(
-      "aria-current",
-      "true",
-    );
+    expect(screen.getByRole("button", { name: /^Login/ })).toHaveAttribute("aria-current", "true");
     expect(document.querySelector(".sb-hl")).toHaveClass("sb-on");
   });
 
@@ -205,13 +202,11 @@ describe("Workspaces", () => {
     );
     render(<SidebarContents />);
     const [main, login, cart] = rows("Workspaces") as HTMLElement[];
-    await waitFor(() => expect(cart).toHaveTextContent("fix/cart, opened by Claude Code"));
+    await waitFor(() => expect(cart).toHaveTextContent("Cart, opened by Claude Code"));
     // The agent is listed where it belongs: the workspace it opened does not say it works there.
     expect(main).toHaveTextContent("Claude Code · working");
     expect(cart).not.toHaveTextContent("working");
-    expect(cart?.querySelector(".sb-ico-opened")).not.toBeNull();
     expect(login).not.toHaveTextContent("opened by");
-    expect(login?.querySelector(".sb-ico-opened")).toBeNull();
     // Nothing was selected for the user.
     expect(store().workspaceId).toBe("/code/app");
   });
@@ -341,7 +336,7 @@ describe("Workspaces", () => {
     const view = render(<SidebarContents />);
     expect(screen.queryByRole("button", { name: /Reveal/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Close workspace main" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Close workspace feat/login" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close workspace Login" })).toBeInTheDocument();
 
     vi.mocked(native.canReveal).mockReturnValue(true);
     view.unmount();
@@ -370,8 +365,8 @@ describe("Workspaces", () => {
       </>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
-    const dialog = screen.getByRole("alertdialog", { name: "Close feat/login?" });
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Login" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Close Login?" });
     expect(dialog).toHaveTextContent("/code/app-login");
     await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
 
@@ -381,7 +376,7 @@ describe("Workspaces", () => {
     expect(screen.getByText("Deleted /code/app-login")).toBeInTheDocument();
     // The row stays while it collapses, out of reach, then goes.
     const leaving = document.querySelector(".sb-leaving");
-    expect(leaving).toHaveTextContent("feat/login");
+    expect(leaving).toHaveTextContent("Login");
     expect(rows("Workspaces")).toHaveLength(1);
     await waitFor(() => expect(document.querySelector(".sb-leaving")).toBeNull(), {
       timeout: ROW_MS + 1000,
@@ -404,8 +399,8 @@ describe("Workspaces", () => {
       </>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Close feat/login?" });
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Login" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Close Login?" });
     expect(dialog).toHaveTextContent(
       "1 agent is still running in it and will be left without a directory.",
     );
@@ -445,7 +440,7 @@ describe("Workspaces", () => {
       </>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace fix/cart" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Cart" }));
     await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
     await waitFor(() => expect(store().workspaceId).toBe("/code/app-login"));
     expect(store().workspaces).toHaveLength(3);
@@ -474,7 +469,7 @@ describe("Workspaces", () => {
         <Overlays />
       </>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Login" }));
     await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
     await waitFor(() => expect(store().workspaces).toHaveLength(2));
     expect(store().workspaceId).toBe("/code/app-cart");
@@ -495,7 +490,7 @@ describe("Workspaces", () => {
       </>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Login" }));
     await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
     const again = await screen.findByRole("alertdialog", { name: "Delete feat/login anyway?" });
     expect(again).toHaveTextContent("feat/login has uncommitted changes");
@@ -516,7 +511,7 @@ describe("Workspaces", () => {
         <Overlays />
       </>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Login" }));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
   });
@@ -535,9 +530,9 @@ describe("Workspaces", () => {
         <Overlays />
       </>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace feat/login" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Login" }));
     await userEvent.click(screen.getByRole("button", { name: "Close and delete folder" }));
-    expect(await screen.findByText("Could not close feat/login: disk on fire")).toBeInTheDocument();
+    expect(await screen.findByText("Could not close Login: disk on fire")).toBeInTheDocument();
     // Not git saying no: nothing to force, and the workspace is still there.
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(store().workspaceId).toBe("/code/app-login");
@@ -549,7 +544,7 @@ describe("Workspaces", () => {
     open();
     render(<SidebarContents />);
     act(() => store().syncDaemon(listing(MAIN), null));
-    expect(document.querySelector(".sb-leaving")).toHaveTextContent("feat/login");
+    expect(document.querySelector(".sb-leaving")).toHaveTextContent("Login");
     act(() => store().syncDaemon(listing(MAIN, LOGIN), null));
     expect(document.querySelector(".sb-leaving")).toBeNull();
     expect(rows("Workspaces")).toHaveLength(2);
@@ -558,7 +553,7 @@ describe("Workspaces", () => {
     act(() => vi.advanceTimersByTime(ROW_MS / 2));
     act(() => store().syncDaemon(listing(MAIN), null));
     act(() => vi.advanceTimersByTime(ROW_MS / 2 + 1));
-    expect(document.querySelector(".sb-leaving")).toHaveTextContent("feat/login");
+    expect(document.querySelector(".sb-leaving")).toHaveTextContent("Login");
     act(() => vi.advanceTimersByTime(ROW_MS / 2));
     expect(document.querySelector(".sb-leaving")).toBeNull();
   });
@@ -569,7 +564,7 @@ describe("Workspaces", () => {
     expect(document.querySelector(".sb-entering")).toBeNull();
     act(() => store().syncDaemon(listing(MAIN, LOGIN, CART), null));
     const added = rows("Workspaces")[2] as HTMLElement;
-    expect(added).toHaveTextContent("fix/cart");
+    expect(added).toHaveTextContent("Cart");
     expect(added).toHaveClass("sb-entering");
     expect(rows("Workspaces")[0]).not.toHaveClass("sb-entering");
   });
@@ -1451,19 +1446,19 @@ describe("Pull requests", () => {
     const badge = await within(login as HTMLElement).findByText("#108");
     expect(badge.closest(".wt-pr")).toHaveAttribute("data-tone", "ok");
     // It is part of the row, which is a button: not one itself.
-    const row = within(login as HTMLElement).getByRole("button", { name: /^feat\/login/ });
+    const row = within(login as HTMLElement).getByRole("button", { name: /^Login/ });
     expect(row).toContainElement(badge);
     expect(badge.closest("a, [role=link]")).toBeNull();
-    // Said once: the row's name stays its branch and status, and the pull
+    // Said once: the row's name stays its title and status, and the pull
     // request is in its description, which is also the tooltip.
-    expect(row).toHaveAccessibleName(/^feat\/login\s*idle/);
+    expect(row).toHaveAccessibleName(/^Login\s*idle/);
     expect(row).not.toHaveAccessibleName(/pull request|#108|passkey/i);
     expect(row).toHaveAccessibleDescription(
-      "/code/app-login\nPull request #108 Sign in with a passkey — checks passing",
+      "/code/app-login\nBranch feat/login\nPull request #108 Sign in with a passkey — checks passing",
     );
     expect(row).toHaveAttribute(
       "title",
-      "/code/app-login\nPull request #108 Sign in with a passkey — checks passing",
+      "/code/app-login\nBranch feat/login\nPull request #108 Sign in with a passkey — checks passing",
     );
     expect(badge.closest(".wt-pr")).toHaveAttribute("aria-hidden", "true");
     // The subtitle is still there, before it.
@@ -1490,7 +1485,7 @@ describe("Pull requests", () => {
     expect(await tone("#1")).toBe("merged");
     expect(await tone("#2")).toBe("danger");
     expect(await tone("#3")).toBe("muted");
-    expect(screen.getByRole("button", { name: /^feat\/login/ })).toHaveAccessibleDescription(
+    expect(screen.getByRole("button", { name: /^Login/ })).toHaveAccessibleDescription(
       /Pull request #2 Sign in with a passkey — checks failing$/,
     );
   });
@@ -1504,9 +1499,9 @@ describe("Pull requests", () => {
     // The mark of an open pull request, not of a merge.
     expect(badge.querySelector("svg")).toHaveClass("lucide-git-pull-request");
     expect(badge.querySelector("svg")).not.toHaveClass("lucide-git-merge");
-    expect(screen.getByRole("button", { name: /^feat\/login/ })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: /^Login/ })).toHaveAttribute(
       "title",
-      "/code/app-login\nPull request #108 Sign in with a passkey — auto-merge on",
+      "/code/app-login\nBranch feat/login\nPull request #108 Sign in with a passkey — auto-merge on",
     );
     expect(screen.getByRole("button", { name: "Pull request #108 of feat/login" })).toHaveAttribute(
       "title",
@@ -1556,9 +1551,9 @@ describe("Pull requests", () => {
     render(<SidebarContents />);
     const [main, login, cart] = rows("Workspaces") as HTMLElement[];
     await within(login as HTMLElement).findByText("#108");
-    expect(within(login as HTMLElement).getByRole("button", { name: /^feat/ })).toHaveAttribute(
+    expect(within(login as HTMLElement).getByRole("button", { name: /^Login/ })).toHaveAttribute(
       "title",
-      "/code/app-login\nPull request #108 — checks passing",
+      "/code/app-login\nBranch feat/login\nPull request #108 — checks passing",
     );
     expect(main?.querySelector(".wt-pr")).toBeNull();
     expect(cart?.querySelector(".wt-pr")).toBeNull();
@@ -1757,12 +1752,12 @@ describe("A workspace that holds several worktrees", () => {
     openGrouped();
     render(<SidebarContents />);
     // Main, the two-worktree workspace, and the one-worktree one, which nests nothing.
-    expect(workspaceButton("auth-rework")).toBeInTheDocument();
-    expect(nested("auth-rework")).toHaveLength(2);
+    expect(workspaceButton("Auth rework")).toBeInTheDocument();
+    expect(nested("Auth rework")).toHaveLength(2);
     expect(screen.queryByRole("list", { name: "Worktrees of solo" })).toBeNull();
     expect(screen.queryByRole("list", { name: "Worktrees of main" })).toBeNull();
 
-    const [auth, swarm] = nested("auth-rework") as HTMLElement[];
+    const [auth, swarm] = nested("Auth rework") as HTMLElement[];
     expect(
       within(auth as HTMLElement).getByRole("button", { name: /^auth-rework/ }),
     ).toHaveAttribute("aria-current", "true");
@@ -1808,7 +1803,7 @@ describe("A workspace that holds several worktrees", () => {
     );
     openGrouped();
     render(<SidebarContents />);
-    const swarm = nested("auth-rework")[1] as HTMLElement;
+    const swarm = nested("Auth rework")[1] as HTMLElement;
     expect(await within(swarm).findByText("#41")).toBeInTheDocument();
     expect(within(swarm).getByRole("button", { name: /^swarm-1/ })).toHaveAttribute(
       "title",
@@ -1879,76 +1874,6 @@ describe("A workspace that holds several worktrees", () => {
     expect(screen.getByRole("button", { name: /^solo/ })).toHaveFocus();
   });
 
-  it("moves a nested worktree to another workspace, or to one of its own", async () => {
-    const moves: unknown[] = [];
-    daemon((url, init) => {
-      // The list stays as it was: the row is there for the second move.
-      if (url.pathname === "/api/worktrees") return json(grouped());
-      if (url.pathname !== "/api/workspaces/move") return undefined;
-      moves.push(bodyOf(init));
-      return json({ id: "ws_b", name: null, worktrees: [], created_ms: 3 });
-    });
-    openGrouped();
-    withOverlays();
-
-    const swarm = nested("auth-rework")[1] as HTMLElement;
-    await userEvent.click(
-      within(swarm).getByRole("button", { name: "Move swarm-1 to another workspace" }),
-    );
-    const menu = screen.getByRole("menu", { name: "Move swarm-1 to" });
-    // The other workspaces and one of its own; never main, never its own.
-    expect(
-      within(menu)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent),
-    ).toEqual(["solo", "Own workspace"]);
-    expect(within(menu).getAllByRole("menuitem")[0]).toHaveFocus();
-    await userEvent.click(within(menu).getByRole("menuitem", { name: "solo" }));
-    await waitFor(() =>
-      expect(moves).toEqual([{ repo: "r1", path: "/code/app-swarm", workspace: "ws_b" }]),
-    );
-    expect(screen.queryByRole("menu")).toBeNull();
-
-    await userEvent.click(
-      within(swarm).getByRole("button", { name: "Move swarm-1 to another workspace" }),
-    );
-    await userEvent.click(screen.getByRole("menuitem", { name: "Own workspace" }));
-    await waitFor(() => expect(moves).toHaveLength(2));
-    expect(moves[1]).toEqual({ repo: "r1", path: "/code/app-swarm", workspace: null });
-  });
-
-  it("closes the Move menu on Escape and on a press outside, moving nothing", async () => {
-    const calls = daemon();
-    openGrouped();
-    render(<SidebarContents />);
-    const button = screen.getByRole("button", { name: "Move swarm-1 to another workspace" });
-    await userEvent.click(button);
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(button).toHaveFocus();
-    await userEvent.click(button);
-    await userEvent.click(document.body);
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(calls.some((call) => call.includes("/api/workspaces"))).toBe(false);
-  });
-
-  it("says why a move failed", async () => {
-    daemon((url) =>
-      url.pathname === "/api/workspaces/move"
-        ? json({ code: "not_found", message: "no such workspace" }, 404)
-        : undefined,
-    );
-    openGrouped();
-    withOverlays();
-    await userEvent.click(
-      screen.getByRole("button", { name: "Move swarm-1 to another workspace" }),
-    );
-    await userEvent.click(screen.getByRole("menuitem", { name: "solo" }));
-    expect(
-      await screen.findByText(/^Could not move swarm-1: no such workspace/),
-    ).toBeInTheDocument();
-  });
-
   it("removes one nested worktree after a confirm, leaving the rest of the workspace", async () => {
     let removed = false;
     const calls = daemon((url, init) => {
@@ -1998,8 +1923,8 @@ describe("A workspace that holds several worktrees", () => {
     store().selectWorkspace("ws_a");
     withOverlays();
 
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace auth-rework" }));
-    const dialog = screen.getByRole("alertdialog", { name: "Close auth-rework?" });
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Auth rework" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Close Auth rework?" });
     expect(dialog).toHaveTextContent("/code/app-auth");
     expect(dialog).toHaveTextContent("/code/app-swarm");
     await userEvent.click(screen.getByRole("button", { name: "Close and delete folders" }));
@@ -2015,7 +1940,7 @@ describe("A workspace that holds several worktrees", () => {
       "DELETE /api/worktrees?repo=r1&path=%2Fcode%2Fapp-swarm&force=true",
     ]);
     expect(useOverlays.getState().toasts.map((toast) => toast.text)).toEqual([
-      "Deleted 2 worktrees of auth-rework",
+      "Deleted 2 worktrees of Auth rework",
     ]);
     expect(store().workspaceId).toBe("main:r1");
   });
@@ -2029,7 +1954,7 @@ describe("A workspace that holds several worktrees", () => {
     });
     openGrouped();
     withOverlays();
-    await userEvent.click(screen.getByRole("button", { name: "Close workspace auth-rework" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close workspace Auth rework" }));
     await userEvent.click(screen.getByRole("button", { name: "Close and delete folders" }));
     await screen.findByRole("alertdialog", { name: "Delete swarm-1 anyway?" });
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -2041,7 +1966,7 @@ describe("A workspace that holds several worktrees", () => {
     expect(calls.filter((call) => call.includes("force=true"))).toHaveLength(0);
   });
 
-  it("renames on double-click: Enter keeps the name; F2 and an empty name go back to the branch", async () => {
+  it("renames on double-click: Enter keeps the name; F2 and an empty name go back to the title of the branch", async () => {
     const names: unknown[] = [];
     let named: string | null = null;
     const calls = daemon((url, init) => {
@@ -2057,25 +1982,25 @@ describe("A workspace that holds several worktrees", () => {
     openGrouped();
     render(<SidebarContents />);
 
-    await userEvent.dblClick(workspaceButton("auth-rework"));
-    const field = screen.getByRole("textbox", { name: "Name for workspace auth-rework" });
-    expect(field).toHaveValue("auth-rework");
+    await userEvent.dblClick(workspaceButton("Auth rework"));
+    const field = screen.getByRole("textbox", { name: "Name for workspace Auth rework" });
+    expect(field).toHaveValue("Auth rework");
     await userEvent.clear(field);
-    await userEvent.type(field, "Auth rework{Enter}");
-    await waitFor(() => expect(workspaceButton("Auth rework")).toHaveFocus());
-    expect(names).toEqual([{ name: "Auth rework" }]);
-    expect(store().workspaces.find((each) => each.id === "ws_a")?.name).toBe("Auth rework");
+    await userEvent.type(field, "Sign in{Enter}");
+    await waitFor(() => expect(workspaceButton("Sign in")).toHaveFocus());
+    expect(names).toEqual([{ name: "Sign in" }]);
+    expect(store().workspaces.find((each) => each.id === "ws_a")?.name).toBe("Sign in");
 
-    fireEvent.keyDown(workspaceButton("Auth rework"), { key: "F2" });
-    await userEvent.clear(screen.getByRole("textbox", { name: "Name for workspace Auth rework" }));
+    fireEvent.keyDown(workspaceButton("Sign in"), { key: "F2" });
+    await userEvent.clear(screen.getByRole("textbox", { name: "Name for workspace Sign in" }));
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(names).toHaveLength(2));
     expect(names[1]).toEqual({ name: null });
 
     // Escape: nothing is asked of the daemon.
     const before = calls.length;
-    await waitFor(() => expect(workspaceButton("auth-rework")).toBeInTheDocument());
-    await userEvent.dblClick(workspaceButton("auth-rework"));
+    await waitFor(() => expect(workspaceButton("Auth rework")).toBeInTheDocument());
+    await userEvent.dblClick(workspaceButton("Auth rework"));
     await userEvent.type(screen.getByRole("textbox", { name: /^Name for workspace/ }), "x{Escape}");
     expect(screen.queryByRole("textbox", { name: /^Name for workspace/ })).toBeNull();
     expect(calls.slice(before).some((call) => call.startsWith("PATCH"))).toBe(false);
@@ -2086,9 +2011,9 @@ describe("A workspace that holds several worktrees", () => {
     render(<SidebarContents />);
     expect(screen.queryByRole("button", { name: /^Add a worktree/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Move / })).toBeNull();
-    await userEvent.dblClick(screen.getByRole("button", { name: /^feat\/login/ }));
+    await userEvent.dblClick(screen.getByRole("button", { name: /^Login/ }));
     expect(screen.queryByRole("textbox")).toBeNull();
-    fireEvent.keyDown(screen.getByRole("button", { name: /^feat\/login/ }), { key: "F2" });
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Login/ }), { key: "F2" });
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 });
