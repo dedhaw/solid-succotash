@@ -2018,7 +2018,8 @@ What a Claude Code chat does and does not do:
 - **One turn at a time.** A message sent during a turn is refused, unless
   it has a `queue_id` and the CLI holds messages ("A message during a turn"
   above): a `user` line written to the CLI during a turn is read after the
-  tool call that runs. The line carries the `queue_id` as its `uuid`; the
+  tool call that runs. The line carries a `uuid` the daemon makes for it, new each time
+  the message is given to the CLI; the
   CLI's `command_lifecycle` lines (`queued`, `started`, `cancelled`) say
   what becomes of it, and `cancel_async_message` takes it back.
 - **Thinking is not in the transcript**: the CLI sent it empty. That it is

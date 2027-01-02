@@ -1549,7 +1549,7 @@ impl Service {
         queue_id: Option<&str>,
     ) -> Result<Sent> {
         if let Some(queue_id) = queue_id {
-            // The agent is told it as the message's id, and it is kept.
+            // It is kept with the message's item, and in paths.
             if uuid::Uuid::try_parse(queue_id).is_err() {
                 return Err(Error::Invalid("the queue id must be a UUID".into()));
             }
