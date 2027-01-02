@@ -3,6 +3,7 @@
   flex: none;
   color: var(--text-soft);
   user-select: none;
+  -webkit-user-select: none;
 }
 
 /* The neutral mark takes the theme's text colours, so it reads the same on

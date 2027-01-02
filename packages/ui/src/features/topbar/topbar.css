@@ -285,6 +285,8 @@
   margin: 6px 4px 2px;
   color: var(--danger);
   font-size: 11.5px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .tb-path-busy {

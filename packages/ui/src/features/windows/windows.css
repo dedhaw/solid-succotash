@@ -126,4 +126,6 @@
 
 .windows-error {
   color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
 }

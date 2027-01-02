@@ -85,6 +85,8 @@
 
 .notify-panel p {
   margin: 0;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .notify-muted {
@@ -175,6 +177,8 @@
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .notify-item-body {

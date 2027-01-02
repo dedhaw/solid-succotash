@@ -114,6 +114,12 @@
   color: var(--text-faint);
 }
 
+/* An error, not the empty line: it can be copied. */
+.palette-empty[role="alert"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .command-failure {
   position: fixed;
   /* Centred with auto margins, not left: 50%, which leaves the message only
@@ -133,6 +139,8 @@
   background: var(--bg-active);
   color: var(--danger);
   box-shadow: 0 12px 32px color-mix(in srgb, var(--bg-sunken) 70%, transparent);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 @media (max-width: 700px) {
