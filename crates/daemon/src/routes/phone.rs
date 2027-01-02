@@ -25,7 +25,7 @@ fn offered(phone: Option<Phone>) -> Result<Phone, ApiFailure> {
 }
 
 async fn status(State(phone): State<Option<Phone>>) -> ApiResult<Json<PhoneAccess>> {
-    Ok(Json(offered(phone)?.status().await))
+    Ok(Json(offered(phone)?.access().await))
 }
 
 async fn change(

@@ -104,7 +104,7 @@ impl Phone {
         self.0.pairing.clone()
     }
 
-    pub async fn status(&self) -> PhoneAccess {
+    pub async fn access(&self) -> PhoneAccess {
         let state = self.0.state.lock().await;
         let url = |open: &Open| base_url(&open.address.to_string(), open.port);
         let (local, mesh): (Vec<_>, Vec<_>) =
@@ -144,7 +144,7 @@ impl Phone {
             })?;
             drop(state);
         }
-        Ok(self.status().await)
+        Ok(self.access().await)
     }
 
     /// Opens what should be open and is not, and closes what should not be.
