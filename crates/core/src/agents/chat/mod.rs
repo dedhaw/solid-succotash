@@ -1676,8 +1676,9 @@ impl Service {
         Ok(state.session.clone())
     }
 
-    /// Changes the model of a live chat, from its next turn on. `None` goes
-    /// back to the CLI's own default. The model is not checked here: if the
+    /// Changes the model of a live chat, also in the middle of a turn: the
+    /// agent takes it with its next request or its next turn, as its CLI
+    /// does, and the turn goes on. `None` goes back to the CLI's own default. The model is not checked here: if the
     /// agent refuses it, `requested_model` goes back to what it was. In a
     /// chat that has ended and is resumable the model is only kept: the agent
     /// is started with it by the next message.

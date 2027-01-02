@@ -149,6 +149,12 @@ function route(path: string, options: Options = {}): unknown {
   if (!transcript) throw new DaemonError(404, "not_found", "no such chat");
   if (method === "GET") return transcript;
   // The first message sent is "m1", the next "m2".
+  if (rest === "/model") {
+    const model = (options.body?.model ?? null) as string | null;
+    const session = { ...transcript.session, requested_model: model };
+    chats.set(id, { ...transcript, session });
+    return session;
+  }
   if (rest === "/messages") return said(`m${sentTexts().length}`, String(options.body?.text));
   return undefined;
 }
@@ -459,16 +465,20 @@ describe("commands at awkward moments", () => {
     expect(calls("POST", "/api/agents/chats")).toHaveLength(0);
   });
 
-  it("does not change the model under a turn that runs, from its list or typed out", async () => {
+  it("changes the model under a turn that runs, from its list", async () => {
     const user = userEvent.setup();
     commands = [command("model", "<model>")];
     await showChat({ status: "working" });
     await user.type(box(), "/model opus");
     await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
     await user.click(screen.getByRole("option", { name: /Opus 5\.5/ }));
-    expect(await alert()).toHaveTextContent("The model can be changed when the agent is done.");
+    await waitFor(() => expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(1));
+    expect(calls("POST", "/api/agents/chats/c1/model")[0]?.[1]).toMatchObject({
+      body: { model: "claude-opus-5-5" },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(box()).toHaveValue("");
-    expect(calls("POST", "/api/agents/chats/c1/model")).toHaveLength(0);
+    expect(calls("POST", "/api/agents/chats/c1/interrupt")).toHaveLength(0);
     expect(queued()).toEqual([]);
   });
 });

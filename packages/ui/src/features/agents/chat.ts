@@ -838,7 +838,8 @@ export function setChatMode(id: string, mode: ChatMode): Promise<ChatSession> {
 }
 
 /**
- * Changes the model of a chat; null goes back to the CLI's own default. In an
+ * Changes the model of a chat; null goes back to the CLI's own default. Works
+ * in the middle of a turn, which goes on. In an
  * ended chat that is `resumable` nothing is started: the model is kept for
  * when a message starts it again. Rejects (`invalid`) in an ended chat that
  * is not `resumable`.

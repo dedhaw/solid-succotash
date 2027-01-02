@@ -26,7 +26,11 @@ export interface ModelMenuProps {
   placement: "up" | "down";
   /** The provider in use and its model. A null model is the provider's default. */
   current: { provider: string; model: string | null };
-  /** False while a turn runs: neither the model nor the harness can change under it. */
+  /**
+   * False while a chat is being started and is not there yet. A turn that
+   * runs does not count: the model changes under it, and another harness
+   * leaves the chat to finish it.
+   */
   canChange: boolean;
   /** Another row than the checked one was chosen. A null model is the provider's default. */
   onPick: (provider: ProviderModels, model: AgentModel | null) => void;

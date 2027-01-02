@@ -512,7 +512,7 @@ pub fn scripted_claude() -> HashMap<String, std::sync::Arc<dyn ChatAdapter>> {
 /// | `enterwt` | calls `EnterWorktree` with the name `wt-new`, ends the turn |
 /// | `lookfor` | searches for the text `wt-new` (`Grep`), ends the turn |
 /// | `swarm` | starts a sub-agent in a worktree of its own (`isolation: worktree`), ends the turn |
-/// | `hang` | streams "Thinking" and waits; an interrupt ends the turn |
+/// | `hang` | streams "Thinking" and waits; an interrupt ends the turn, and a `set_model` request is answered meanwhile, as the CLI answers one in the middle of a turn |
 /// | `garbage` | prints lines that are not messages, then answers "Still here" |
 /// | `fail` | ends the turn with an error |
 /// | `crash` | starts a tool, complains on stderr and exits with code 3 |
@@ -614,6 +614,17 @@ mcp() {
       say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"mcpServers":[{"name":"good","status":"connected","scope":"project","tools":[{"name":"ping"}],"config":{"command":"must never be kept"}},{"name":"broken","scope":"user",'"$broken"',"config":{"command":"hush-command","headers":{"Authorization":"must never be kept"}}}]}}}' ;;
   esac
 }
+set_model() {
+  request="${1##*\"request_id\":\"}"; request="${request%%\"*}"
+  case "$1" in
+    *'"model":"no-such-model"'*)
+      say '{"type":"control_response","response":{"subtype":"error","request_id":"'"$request"'","error":"Model '"'no-such-model'"' not found"}}'
+      return 0 ;;
+    *'"model":"'*) model="${1##*\"model\":\"}"; model="full-${model%%\"*}" ;;
+    *) model='claude-test-1' ;;
+  esac
+  say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"model":"'"$model"'"}}}'
+}
 gate() {
   while IFS= read -r gate; do
     case "$gate" in
@@ -648,17 +659,7 @@ while IFS= read -r line; do
       say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"mode":"'"$mode"'"}}}'
       say '{"type":"system","subtype":"status","status":null,"permissionMode":"'"$mode"'"}'
       continue ;;
-    *'"subtype":"set_model"'*)
-      request="${line##*\"request_id\":\"}"; request="${request%%\"*}"
-      case "$line" in
-        *'"model":"no-such-model"'*)
-          say '{"type":"control_response","response":{"subtype":"error","request_id":"'"$request"'","error":"Model '"'no-such-model'"' not found"}}'
-          continue ;;
-        *'"model":"'*) model="${line##*\"model\":\"}"; model="full-${model%%\"*}" ;;
-        *) model='claude-test-1' ;;
-      esac
-      say '{"type":"control_response","response":{"subtype":"success","request_id":"'"$request"'","response":{"model":"'"$model"'"}}}'
-      continue ;;
+    *'"subtype":"set_model"'*) set_model "$line"; continue ;;
     *) continue ;;
   esac
   init
@@ -863,6 +864,7 @@ while IFS= read -r line; do
       text_start; delta 'Thinking'
       while IFS= read -r next; do
         case "$next" in
+          *'"subtype":"set_model"'*) set_model "$next" ;;
           *'"subtype":"interrupt"'*)
             say '{"type":"control_response","response":{"subtype":"success","request_id":"interrupt-1","response":{"still_queued":[]}}}'
             say '{"type":"result","subtype":"error_during_execution","is_error":true,"duration_ms":7}'
