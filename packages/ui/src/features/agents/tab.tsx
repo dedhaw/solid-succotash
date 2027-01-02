@@ -1,8 +1,8 @@
 /**
  * The "agent" tab kind: a chat with a harness in one workspace (AgentView).
- * The tab shows the harness, its status and the chat's title, never the
- * branch, and carries the button that opens the model menu. See
- * docs/ui-shell.md.
+ * The tab shows the harness's mark, the model, the agent's status and the
+ * chat's title, never the branch, and carries the button that opens the model
+ * menu. See docs/ui-shell.md.
  */
 import { ChevronDown } from "lucide-react";
 import type { ReactNode } from "react";
@@ -19,12 +19,14 @@ import { runningModel } from "./runningModel";
 import { sessionState } from "./types";
 
 /**
- * The harness a tab talks to, with its status dot and mark, then the title of
- * its chat, which tells two tabs of one harness apart. The title is the first to
+ * The agent a tab talks to: its status dot, the harness's mark and the model
+ * it is on, then the title of its chat, which tells two tabs on one model
+ * apart. The harness's name is not written out: the mark stands for it, and
+ * it is said to a screen reader and in the tooltip. The title is the first to
  * give way in a narrow strip (`.ag-tab-chat`); pointing at the label says it
  * in full. No control inside, so it can sit in a button: the sidebar's Agents
- * rows show exactly this. A tab in the strip adds the model the agent is on
- * and what opens the model menu (`menu`), both right after the harness.
+ * rows show exactly this. The tab in front adds what opens the model menu
+ * (`menu`), right after the model.
  */
 export function AgentName({
   tab,
@@ -71,7 +73,6 @@ export function AgentName({
   const status = goesOn ? "working" : state === "failed" ? "done" : state;
   const name = providerName(providers, id);
   const title = chatTitle(chat, name);
-  const shown = tab.name ?? name;
   const asked = chat
     ? (chat.requested_model ?? null)
     : terminal
@@ -79,9 +80,12 @@ export function AgentName({
       : modelFor(tab.id, id, { models, picked, pickedModel });
   const model = runningModel(models, id, chat, asked);
   /** All of it, for whatever part of the label is cut short. */
-  const lines = [title ? `${shown}: ${title}` : shown];
+  const first = tab.name ?? name;
+  const lines = [title ? `${first}: ${title}` : first];
+  // A name the user typed took the harness's place in the first line.
+  if (tab.name) lines.push(`Agent: ${name}`);
   if (chat?.pull_step && state !== "needs") lines.push(pullStepText(chat.pull_step));
-  if (menu) lines.push(`Model: ${model}`);
+  lines.push(`Model: ${model}`);
   if (worktree) lines.push(`Worktree: ${worktree}`);
   const full = lines.join("\n");
   return (
@@ -90,16 +94,20 @@ export function AgentName({
         <span className="st-dot" data-status={status} data-unseen={chat?.unseen || undefined} />
         {chat?.unseen ? <span className="sr-only">Finished, not looked at yet: </span> : null}
       </span>
-      <AgentLogo name={name} />
-      {/* A name the user typed wins over the harness's. */}
-      <span className="st-tab-title" data-named={tab.name ? "" : undefined} title={full}>
-        {shown}
+      {/* The mark stands for the harness; its name is for a screen reader and the tooltip. */}
+      <span className="ag-tab-mark" title={full}>
+        <AgentLogo name={name} />
+        <span className="sr-only">{`${name}, `}</span>
       </span>
-      {menu ? (
-        <span className="ag-tab-model" title={full}>
-          {model}
+      {/* A name the user typed comes first, and is the tab's title. */}
+      {tab.name ? (
+        <span className="st-tab-title" data-named="" title={full}>
+          {tab.name}
         </span>
       ) : null}
+      <span className="ag-tab-model" title={full}>
+        {model}
+      </span>
       {menu}
       {title ? (
         <span className="ag-tab-chat" title={full}>
@@ -115,7 +123,7 @@ export function AgentName({
   );
 }
 
-/** The harness in the tab and, on the tab in front, its model and the model menu's button. */
+/** The agent in the tab and, on the tab in front, the model menu's button. */
 function AgentLabel({ tab, active, worktree }: TabLabelProps) {
   return (
     <AgentName
