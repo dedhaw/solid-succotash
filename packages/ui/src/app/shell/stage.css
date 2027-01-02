@@ -263,9 +263,9 @@
   color: var(--text-soft);
 }
 
-/* An agent's has a status dot and a mark before its name. */
+/* An agent's has a status dot and a mark before its model: room for "Sonnet 5.5". */
 .st-tab[data-kind="agent"]:not(.st-active, [data-anim]) {
-  min-width: 108px;
+  min-width: 124px;
 }
 
 /* With its worktree's chip a tab needs more to say who it is. */

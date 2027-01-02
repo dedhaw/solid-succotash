@@ -2447,7 +2447,9 @@ the Environment's Agents tab, "needs you", the notification history, a tab's
 chat history, Settings > Agent accounts and Terminal agents. `AgentLogo`
 (`features/agents/AgentLogo.tsx`) draws it, in the desktop app and on the
 phone alike. It is decoration (`aria-hidden`); the name is always said beside
-it.
+it. On an agent tab, and the sidebar row that mirrors it, the name beside the
+mark is not drawn: the mark and the model name the tab, and the name is there
+for a screen reader (`.sr-only`) and in the tooltip.
 
 Claude Code, Codex and Antigravity get their maker's own mark on the maker's
 own background. The agent is matched by its name or id (`brandOf`):
@@ -2748,7 +2750,7 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   slash menu, and the command `agents.rename` ("Rename chat") write
   `/rename ` and the title in use into the text bar, to be changed and sent
   with Enter. Without a chat there is nothing to rename, and a line says so.
-  The title shows on the tab after the harness (`.ag-tab-chat`; `chatTitle`
+  The title shows on the tab after the model (`.ag-tab-chat`; `chatTitle`
   leaves out a title that is empty or only repeats the harness's name), in
   the Environment tray's Agents tab (where a name typed for the tab wins), and
   in the Agents rows of a narrow screen's sidebar. In a
@@ -3062,8 +3064,9 @@ One agent tab is one chat in one workspace (`AgentView.tsx`; the tab kind is
   is answered.
 - **Model**: it is a selector on the text bar's top-left while the agent
   has the whole stage (not in a pane beside others, nor on a phone); under a
-  tab strip the tab in front has the provider, its model and the menu button
-  together, before the chat's title. With both, the menu opens beside the
+  tab strip every agent tab has the provider's mark and its model (not the
+  provider's name), and the tab in front the menu button right after them,
+  before the chat's title. With both, the menu opens beside the
   one pressed. Both say the model the agent is on
   (`runningModel.ts`): the chat's `model`, in words ("claude-opus-5-5" is
   "Opus 5.5"); until the agent has reported one, and for a terminal agent,
